@@ -13,7 +13,12 @@ plugin registered. All of them are built by the shared factory in
 tests/plugin_support.py.
 """
 
+import os
+import shutil
+import tempfile
 from pathlib import Path
+
+import pytest
 
 from config.plugins import PLUGINS_DIR
 
@@ -37,48 +42,85 @@ multiconn_plugin = plugin_fixture(
 )
 
 
-import pytest
+def _clear_dir(directory: Path) -> None:
+    """Remove any entries inside ``directory``, recreating it if deleted."""
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.path)
+                else:
+                    os.unlink(entry.path)
+    except FileNotFoundError:
+        directory.mkdir(parents=True, exist_ok=True)
 
 
-@pytest.fixture(autouse=True)
-def _isolated_inference_provider_files(tmp_path, monkeypatch):
+@pytest.fixture(scope="session", autouse=True)
+def _isolated_inference_provider_files():
     """Keep every test away from the real data-dir provider files.
 
     ``chat.llm.config.list_model_specs()`` (reached by anything that
     resolves a model id or lists available models) reads the provider
     configuration store, and that store synthesizes -- and persists -- an
     instance entry for any credential file it finds. Pointing the config
-    file, the credential store and the OpenRouter catalog cache at
-    tmp_path makes model resolution deterministic (Vertex registry only,
-    nothing disabled) and prevents tests from writing into data/.
+    file, the credential store, the catalog caches, model selection, and
+    limits at a single session-scoped temp directory makes model
+    resolution deterministic (Vertex registry only, nothing disabled),
+    prevents tests from writing into data/, and avoids creating a
+    per-test ``tmp_path`` directory for every pure unit test.
     """
-    import config.inference_providers as ip
-    import chat.llm.fireworks_catalog as fireworks_catalog
-    import chat.llm.nearai_catalog as nearai_catalog
-    import chat.llm.trustedrouter_catalog as trustedrouter_catalog
     import chat.llm.anthropic_catalog as anthropic_catalog
+    import chat.llm.fireworks_catalog as fireworks_catalog
     import chat.llm.gemini_catalog as gemini_catalog
+    import chat.llm.nearai_catalog as nearai_catalog
     import chat.llm.openai_catalog as openai_catalog
     import chat.llm.openrouter_catalog as catalog
-
-    monkeypatch.setattr(ip, "INFERENCE_PROVIDERS_FILE", tmp_path / "inference_providers.json")
-    monkeypatch.setattr(ip, "INFERENCE_CREDENTIALS_DIR", tmp_path / "inference_credentials")
-    monkeypatch.setattr(catalog, "OPENROUTER_CATALOG_FILE", tmp_path / "openrouter_catalog.json")
-    monkeypatch.setattr(fireworks_catalog, "FIREWORKS_CATALOG_FILE", tmp_path / "fireworks_catalog.json")
-    monkeypatch.setattr(nearai_catalog, "NEARAI_CATALOG_FILE", tmp_path / "nearai_catalog.json")
-    monkeypatch.setattr(
-        trustedrouter_catalog, "TRUSTEDROUTER_CATALOG_FILE", tmp_path / "trustedrouter_catalog.json"
-    )
-    monkeypatch.setattr(anthropic_catalog, "ANTHROPIC_CATALOG_FILE", tmp_path / "anthropic_catalog.json")
-    monkeypatch.setattr(gemini_catalog, "GEMINI_CATALOG_FILE", tmp_path / "gemini_catalog.json")
-    monkeypatch.setattr(openai_catalog, "OPENAI_CATALOG_FILE", tmp_path / "openai_catalog.json")
-    # Same for the admin Model Selection store (read by public_model_catalog
-    # and the turn-level usage check): tmp_path means "file absent", i.e.
-    # the historical default top-level picks.
+    import chat.llm.trustedrouter_catalog as trustedrouter_catalog
+    import config.inference_providers as ip
+    import config.limits as limits
     import config.model_selection as model_selection
 
-    monkeypatch.setattr(model_selection, "MODEL_SELECTION_FILE", tmp_path / "model_selection.json")
-    # And the admin Limits store: absent = the default upload cap.
-    import config.limits as limits
+    session_dir = Path(tempfile.mkdtemp(prefix="quest_test_providers_"))
+    patches = (
+        (ip, "INFERENCE_PROVIDERS_FILE", session_dir / "inference_providers.json"),
+        (ip, "INFERENCE_CREDENTIALS_DIR", session_dir / "inference_credentials"),
+        (catalog, "OPENROUTER_CATALOG_FILE", session_dir / "openrouter_catalog.json"),
+        (fireworks_catalog, "FIREWORKS_CATALOG_FILE", session_dir / "fireworks_catalog.json"),
+        (nearai_catalog, "NEARAI_CATALOG_FILE", session_dir / "nearai_catalog.json"),
+        (trustedrouter_catalog, "TRUSTEDROUTER_CATALOG_FILE", session_dir / "trustedrouter_catalog.json"),
+        (anthropic_catalog, "ANTHROPIC_CATALOG_FILE", session_dir / "anthropic_catalog.json"),
+        (gemini_catalog, "GEMINI_CATALOG_FILE", session_dir / "gemini_catalog.json"),
+        (openai_catalog, "OPENAI_CATALOG_FILE", session_dir / "openai_catalog.json"),
+        # Same for the admin Model Selection store (read by public_model_catalog
+        # and the turn-level usage check): absent file = historical default
+        # top-level picks.
+        (model_selection, "MODEL_SELECTION_FILE", session_dir / "model_selection.json"),
+        # And the admin Limits store: absent = the default upload cap.
+        (limits, "LIMITS_FILE", session_dir / "limits.json"),
+    )
+    mp = pytest.MonkeyPatch()
+    for mod, attr, target in patches:
+        mp.setattr(mod, attr, target)
+    try:
+        yield session_dir, patches
+    finally:
+        mp.undo()
+        shutil.rmtree(session_dir, ignore_errors=True)
 
-    monkeypatch.setattr(limits, "LIMITS_FILE", tmp_path / "limits.json")
+
+@pytest.fixture(autouse=True)
+def _clean_isolated_inference_provider_files(_isolated_inference_provider_files):
+    """Ensure the session-scoped provider dir starts and ends empty per test.
+
+    ``os.scandir`` is a single directory scan when nothing was written (~99%
+    of tests), while any file or subdirectory created by a test is removed
+    on teardown so tests remain strictly isolated.
+    """
+    session_dir, patches = _isolated_inference_provider_files
+    try:
+        yield
+    finally:
+        _clear_dir(session_dir)
+        for mod, attr, target in patches:
+            if getattr(mod, attr) is not target:
+                setattr(mod, attr, target)
