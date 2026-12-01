@@ -437,12 +437,15 @@ async def lifespan(app: FastAPI):
     except asyncio.CancelledError:
         pass
 
-    # Shutdown: cancel all in-progress scheduled execution tasks
-    from chat import scheduler
-    await scheduler.shutdown()
-
     # Shutdown: close the Slack Socket Mode client (no-op if never started)
+    # before draining runs so no new Slack turns or debounce resumes arrive.
     await slack_socket_mode.shutdown()
+
+    # Shutdown: cancel and drain every in-flight conversation run across all
+    # origins (WS sends, wait-handle resumes, scheduled routines, Slack runs,
+    # cross-user subagents, and inference API runs).
+    from chat.run_manager import run_manager
+    await run_manager.shutdown_all()
 
     # Wait-handle suspends are entirely DB-driven -- there are no
     # in-process futures to drain. Pending rows survive the restart: the
@@ -469,6 +472,14 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(analytics_store.close_store)
     except Exception:
         logger.exception("Closing the analytics store failed; continuing")
+
+    # Shutdown: dispose the SQLAlchemy async connection pool after every
+    # background task and conversation run has drained.
+    try:
+        from db.engine import async_engine
+        await async_engine.dispose()
+    except Exception:
+        logger.exception("Disposing async_engine failed; continuing")
 
 # Swagger UI / ReDoc live at /api-docs and /api-redoc instead of FastAPI's
 # default /docs and /redoc: /docs and /docs/<id> are the SPA's Quest Docs

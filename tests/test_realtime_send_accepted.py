@@ -85,7 +85,7 @@ def _patch_send_path(
 
 async def _drive_send(conn, envelope: dict) -> None:
     await socket_mod._handle_send_message(conn, envelope)
-    task = socket_mod._active_send_runs.get(envelope["conversation_id"])
+    task = socket_mod.get_active_send_run(envelope["conversation_id"])
     if task is not None:
         await task
 

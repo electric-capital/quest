@@ -253,7 +253,7 @@ def send(env, monkeypatch):
         await socket_mod._handle_send_message(
             conn, {"conversation_id": conversation_id, "message": message, **extra},
         )
-        task = socket_mod._active_send_runs.pop(conversation_id, None)
+        task = socket_mod.get_active_send_run(conversation_id)
         if task is not None:
             await task
         return ws.sent

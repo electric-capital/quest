@@ -39,6 +39,11 @@ from chat.gemini_api.tool_dispatch import (
     _dispatch_tool_call,
     invalid_tool_arguments_result,
 )
+from chat.gemini_api.turn_core import (
+    execute_model_turn,
+    validate_sub_agent_model,
+    wrap_message_with_metadata,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +144,6 @@ async def _run_sub_agent(
         The sub-agent's response string.
     """
     sub_agent_text_parts = []
-    max_turns, warning_threshold = get_sub_agent_turn_limits(model)
 
     # A 1st-level sub-agent may spawn one 2nd-level sub-agent only when the
     # conversation flag is on. 2nd-level sub-agents are always leaves.
@@ -167,40 +171,21 @@ async def _run_sub_agent(
         except Exception:
             logger.debug("Failed to emit sub_agent_finished event", exc_info=True)
 
-    # Defense-in-depth: refuse disallowed sub-agent models before any session
-    # creation or API calls, so no tokens are spent. The spawn arms normally
-    # reject these earlier with a clean tool result, so this guard should never
-    # fire in normal operation -- it exists to make _run_sub_agent() safe by
-    # construction for any future caller. We return an error-shaped string
-    # (rather than raise) so the parent receives a clear message.
-    if model in SUB_AGENT_DISALLOWED_MODELS:
+    # Defense-in-depth: canonicalize deprecated aliases and enforce sub-agent
+    # disallowed models, level-2 allowlist, and admin Model Selection rules
+    # (config.model_selection.is_model_allowed) before any session creation or
+    # API calls.
+    model, model_error = validate_sub_agent_model(model, level=level, public=False)
+    if model_error is not None:
         logger.warning(
-            "Sub-agent '%s' requested disallowed model '%s' (conversation=%s, user=%s)",
-            agent_name, model, conversation_id, user["email"],
+            "Sub-agent '%s' (level=%d) requested disallowed model '%s' "
+            "(conversation=%s, user=%s): %s",
+            agent_name, level, model, conversation_id, user["email"], model_error,
         )
-        await _emit_finished("error", error=f"Model '{model}' is not permitted for sub-agents.")
-        return f"(Sub-agent error: model '{model}' is not permitted for sub-agents; choose a different model)"
+        await _emit_finished("error", error=model_error)
+        return f"(Sub-agent error: {model_error})"
 
-    # Defense-in-depth: a 2nd-level (nested) sub-agent must use one of the two
-    # cheapest models (NESTED_SUB_AGENT_ALLOWED_MODELS). The nested-spawn
-    # dispatch branch normally rejects a disallowed model earlier with a clean
-    # tool result, so this guard should never fire in normal operation -- it
-    # makes _run_sub_agent(level=2) safe by construction.
-    if level == 2 and model not in NESTED_SUB_AGENT_ALLOWED_MODELS:
-        allowed = ", ".join(sorted(NESTED_SUB_AGENT_ALLOWED_MODELS))
-        logger.warning(
-            "Nested (2nd-level) sub-agent '%s' requested non-allowed model '%s' "
-            "(conversation=%s, user=%s)",
-            agent_name, model, conversation_id, user["email"],
-        )
-        await _emit_finished(
-            "error",
-            error=f"Model '{model}' is not permitted for 2nd-level sub-agents.",
-        )
-        return (
-            f"(Sub-agent error: model '{model}' is not permitted for 2nd-level "
-            f"sub-agents; choose one of: {allowed})"
-        )
+    max_turns, warning_threshold = get_sub_agent_turn_limits(model)
 
     # Build sub-agent system prompt
     from api.instructions import get_user_connected_services
@@ -246,12 +231,42 @@ async def _run_sub_agent(
         tools=sub_agent_tools,
     )
 
-    current_message: Any = prompt
+    # Wrap the initial task prompt in the same <message_metadata> XML envelope
+    # that get_sub_agent_system_prompt documents.
+    current_message: Any = wrap_message_with_metadata(prompt, timezone)
     turn_count = 0
+
+    async def _on_model_fallback(event_data: dict, text_parts: list[str]) -> None:
+        if text_parts:
+            partial = "".join(text_parts)
+            if partial.strip():
+                sub_agent_text_parts.append(partial)
+            text_parts.clear()
+        logger.info(
+            "[sub-agent:%s] Refusal fallback switched model (%s -> %s, conversation=%s, user=%s)",
+            agent_name,
+            event_data.get("from_model"),
+            event_data.get("to_model"),
+            conversation_id,
+            user["email"],
+        )
+        if on_event is not None:
+            try:
+                payload: dict[str, Any] = {
+                    "type": "model_fallback",
+                    "agent_name": agent_name,
+                    **event_data,
+                }
+                if parent_tool_id:
+                    payload["parent_tool_id"] = parent_tool_id
+                if nested_parent_id:
+                    payload["nested_parent_id"] = nested_parent_id
+                await on_event(payload)
+            except Exception:
+                logger.debug("Failed to emit sub-agent model_fallback event", exc_info=True)
 
     while True:
         turn_count += 1
-        sub_turn_start = time.time()
         if turn_count > max_turns:
             logger.warning("Sub-agent '%s' exceeded maximum turns (%d) (user=%s, conversation=%s)", agent_name, max_turns, user["email"], conversation_id)
             await _emit_finished("success")
@@ -259,51 +274,31 @@ async def _run_sub_agent(
                 return "\n".join(sub_agent_text_parts)
             return "(Sub-agent exceeded maximum number of turns without completing)"
 
-        text_parts = []
-        function_calls = []
-
-        # Stream the sub-agent's response (NOT emitted to frontend)
-        async for event in provider.send_message_stream(session, current_message):
-            if event.type == "text":
-                text_parts.append(event.text)
-            elif event.type == "tool_call":
-                function_calls.append(event)
-
-        # Extract usage for this turn
-        sub_turn_usage = provider.get_usage(session)
+        # Execute one turn via the shared turn core (streaming, refusal-fallback
+        # handling, Gemini MIME error recovery, and usage recording).
+        turn_result = await execute_model_turn(
+            provider=provider,
+            session=session,
+            current_message=current_message,
+            conversation_id=conversation_id,
+            user=user,
+            model=model,
+            call_type=ApiCallType.SUB_AGENT,
+            level=level,
+            agent_name=agent_name,
+            on_model_fallback=_on_model_fallback,
+            record_api_call_fn=record_api_call,
+        )
+        text_parts = turn_result.text_parts
+        function_calls = turn_result.function_calls
+        sub_turn_usage = turn_result.usage
+        sub_provider_name = turn_result.provider_name
         sub_turn_input = sub_turn_usage.input_tokens
         sub_turn_output = sub_turn_usage.output_tokens
         sub_turn_cached = sub_turn_usage.cached_tokens
         sub_turn_cache_creation = sub_turn_usage.cache_creation_tokens
         sub_turn_cache_read = sub_turn_usage.cache_read_tokens
-        sub_turn_duration_ms = int((time.time() - sub_turn_start) * 1000)
-
-        # Compute new_input_tokens using the sub-agent's own provider
-        # (which may differ from the parent's provider).
-        try:
-            sub_provider_name = get_provider_for_model(model)
-        except ValueError:
-            sub_provider_name = "gemini"  # fallback
         sub_turn_new_input = compute_new_input_tokens(sub_turn_usage, sub_provider_name)
-
-        try:
-            await record_api_call(
-                conversation_id=conversation_id,
-                user_id=user["id"],
-                model=model,
-                call_type=ApiCallType.SUB_AGENT,
-                input_tokens=sub_turn_input,
-                output_tokens=sub_turn_output,
-                duration_ms=sub_turn_duration_ms,
-                agent_name=agent_name,
-                cached_tokens=sub_turn_cached,
-                provider=sub_provider_name,
-                backend=get_backend_for_model(model),
-                level=level,
-                raw_usage=sub_turn_usage.raw_usage,
-            )
-        except Exception:
-            logger.warning("Failed to record sub-agent API call usage", exc_info=True)
 
         if usage_accumulator is not None:
             usage_accumulator["input_tokens"] = usage_accumulator.get("input_tokens", 0) + sub_turn_input
@@ -433,8 +428,9 @@ async def _run_sub_agent(
                     nested_status = "error"
                 else:
                     nested_prompt = args.get("prompt", "")
-                    nested_model = args.get("model", "")
-                    nested_model = _DEPRECATED_MODELS.get(nested_model, nested_model)
+                    nested_model, nested_error = validate_sub_agent_model(
+                        args.get("model", ""), level=2, public=False,
+                    )
 
                     # Emit the nested-agent node (RUNNING). It is a
                     # sub_agent_tool_use under THIS 1st-level agent's row,
@@ -457,19 +453,13 @@ async def _run_sub_agent(
                         except Exception:
                             logger.debug("Failed to emit nested-agent node sub_agent_tool_use", exc_info=True)
 
-                    if nested_model not in NESTED_SUB_AGENT_ALLOWED_MODELS:
-                        allowed = ", ".join(sorted(NESTED_SUB_AGENT_ALLOWED_MODELS))
+                    if nested_error is not None:
                         logger.info(
                             "[sub-agent:%s] Rejected non-allowed nested model '%s' for "
-                            "'%s' (conversation=%s, user=%s)",
-                            agent_name, nested_model, nested_name, conversation_id, user["email"],
+                            "'%s' (conversation=%s, user=%s): %s",
+                            agent_name, nested_model, nested_name, conversation_id, user["email"], nested_error,
                         )
-                        nested_result = json.dumps({
-                            "error": (
-                                f"Model '{nested_model}' is not permitted for 2nd-level "
-                                f"sub-agents. Specify a `model` of one of: {allowed}."
-                            )
-                        })
+                        nested_result = json.dumps({"error": nested_error})
                         nested_status = "error"
                     else:
                         # Resolve the nested sub-agent's provider (may differ).
@@ -755,22 +745,13 @@ async def _run_parallel_sub_agents(
         task_id = task_spec["id"]
         agent_name = task_spec.get("name", "Sub-Agent")
         agent_prompt = task_spec.get("prompt", "")
-        agent_model = task_spec.get("model") or parent_model
-        agent_model = _DEPRECATED_MODELS.get(agent_model, agent_model)
-
-        # Reject disallowed sub-agent models (e.g. Gemini 3.1 Pro) with a clean,
-        # per-task error result so the model can re-spawn with an allowed model.
-        # Runs after the _DEPRECATED_MODELS remap so the deprecated alias is also
-        # blocked, and before the spawn so no tokens are spent. Mirrors the
-        # except-block's sub_agent_finished(error) emit so the UI badge resolves.
-        if agent_model in SUB_AGENT_DISALLOWED_MODELS:
+        agent_model, error_msg = validate_sub_agent_model(
+            task_spec.get("model") or parent_model, level=1, public=False,
+        )
+        if error_msg is not None:
             logger.info(
-                "Rejected disallowed sub-agent model '%s' for task '%s' (id=%s, user=%s)",
-                agent_model, agent_name, task_id, user["email"],
-            )
-            error_msg = (
-                f"Model '{agent_model}' is not permitted for sub-agents. "
-                f"Specify a different `model` for this task."
+                "Rejected disallowed sub-agent model '%s' for task '%s' (id=%s, user=%s): %s",
+                agent_model, agent_name, task_id, user["email"], error_msg,
             )
             if on_event and parent_tool_id:
                 try:
@@ -934,13 +915,13 @@ async def _run_parallel_sub_agents_template(
     Returns:
         JSON string with results keyed by agent name.
     """
-    # Validate model
-    if model not in TEMPLATE_BATCH_ALLOWED_MODELS:
-        allowed = ", ".join(sorted(TEMPLATE_BATCH_ALLOWED_MODELS))
-        return json.dumps({
-            "error": f"Model '{model}' is not allowed for template batching. "
-                     f"Allowed models: {allowed}"
-        })
+    # Canonicalize deprecated aliases and validate template batch model +
+    # admin Model Selection policy.
+    model, model_error = validate_sub_agent_model(
+        model, level=1, template_batch=True, public=False,
+    )
+    if model_error is not None:
+        return json.dumps({"error": model_error})
 
     # Validate agents list is non-empty
     if not agents:

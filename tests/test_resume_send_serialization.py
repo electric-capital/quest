@@ -220,12 +220,13 @@ async def _drain(loop_turns=10):
 
 def test_maybe_kick_resume_defers_while_send_run_active(monkeypatch):
     from chat.wait_handles import resume as resume_mod
-    from chat.realtime import socket as socket_mod
+    from chat.run_manager import run_manager
 
     async def scenario():
+        run_manager.clear()
         kicked = []
 
-        async def fake_run_resume(app, user, conversation_id):
+        async def fake_run_resume(app, user, conversation_id, **kwargs):
             kicked.append(conversation_id)
 
         monkeypatch.setattr(resume_mod, "_run_resume", fake_run_resume)
@@ -239,7 +240,7 @@ def test_maybe_kick_resume_defers_while_send_run_active(monkeypatch):
             await send_gate.wait()
 
         send_task = asyncio.create_task(fake_send())
-        monkeypatch.setitem(socket_mod._active_send_runs, "conv-1", send_task)
+        run_manager.reserve("conv-1", origin="web", task=send_task, streaming=True)
 
         got = resume_mod.maybe_kick_resume(None, {"id": 1}, "conv-1")
         assert got is None
@@ -250,6 +251,7 @@ def test_maybe_kick_resume_defers_while_send_run_active(monkeypatch):
         await send_task
         await _drain()
         assert kicked == ["conv-1"]  # re-kicked once the send finished
+        run_manager.clear()
 
     asyncio.run(scenario())
 
@@ -359,6 +361,11 @@ def test_run_resume_cancel_marks_interrupted(monkeypatch):
         monkeypatch.setattr(
             session_mod, "remove_chat_session", lambda *a, **k: None,
         )
+        async def _noop_cancel(*a, **k):
+            return None
+        monkeypatch.setattr(
+            session_mod, "cancel_pending_wait_handles_for_conversation", _noop_cancel,
+        )
 
         task = asyncio.create_task(
             resume_mod._run_resume(None, {"id": 1}, "conv-cancel"),
@@ -413,16 +420,15 @@ def _stub_stop_dependencies(monkeypatch, socket_mod, *, owner_id=1):
 
 
 def test_handle_stop_cancels_active_resume(monkeypatch):
-    from chat.wait_handles import resume as resume_mod
     from chat.realtime import socket as socket_mod
+    from chat.run_manager import run_manager
 
     async def scenario():
+        run_manager.clear()
         acked, cancelled, stopped = _stub_stop_dependencies(monkeypatch, socket_mod)
 
         resume_task = asyncio.create_task(asyncio.Event().wait())
-        monkeypatch.setitem(
-            resume_mod._active_resumes, "conv-stop", resume_task,
-        )
+        run_manager.reserve("conv-stop", origin="resume", task=resume_task, streaming=True)
 
         conn = SimpleNamespace(user_id=1)
         await socket_mod._handle_stop(conn, {"conversation_id": "conv-stop"})
@@ -434,6 +440,7 @@ def test_handle_stop_cancels_active_resume(monkeypatch):
         assert cancelled == [(1, "conv-stop")]
         assert stopped == [(1, "conv-stop")]
         assert acked and acked[-1]["type"] == "stop_acknowledged"
+        run_manager.clear()
 
     asyncio.run(scenario())
 
@@ -442,18 +449,17 @@ def test_handle_stop_ignores_another_users_conversation(monkeypatch):
     """The run registries are keyed by conversation id alone: a stop for a
     conversation the caller does not own cancels nothing and is ignored
     silently."""
-    from chat.wait_handles import resume as resume_mod
     from chat.realtime import socket as socket_mod
+    from chat.run_manager import run_manager
 
     async def scenario():
+        run_manager.clear()
         acked, cancelled, stopped = _stub_stop_dependencies(
             monkeypatch, socket_mod, owner_id=2,
         )
 
         resume_task = asyncio.create_task(asyncio.Event().wait())
-        monkeypatch.setitem(
-            resume_mod._active_resumes, "conv-stop", resume_task,
-        )
+        run_manager.reserve("conv-stop", origin="resume", task=resume_task, streaming=True)
 
         conn = SimpleNamespace(user_id=1)
         await socket_mod._handle_stop(conn, {"conversation_id": "conv-stop"})
@@ -463,18 +469,21 @@ def test_handle_stop_ignores_another_users_conversation(monkeypatch):
         assert (acked, cancelled, stopped) == ([], [], [])
         resume_task.cancel()
         await asyncio.gather(resume_task, return_exceptions=True)
+        run_manager.clear()
 
     asyncio.run(scenario())
 
 
 def test_maybe_kick_resume_rekicks_after_inflight_resume(monkeypatch):
     from chat.wait_handles import resume as resume_mod
+    from chat.run_manager import run_manager
 
     async def scenario():
+        run_manager.clear()
         calls = []
         first_gate = asyncio.Event()
 
-        async def fake_run_resume(app, user, conversation_id):
+        async def fake_run_resume(app, user, conversation_id, **kwargs):
             calls.append(conversation_id)
             if len(calls) == 1:
                 await first_gate.wait()
@@ -499,8 +508,9 @@ def test_maybe_kick_resume_rekicks_after_inflight_resume(monkeypatch):
         assert calls == ["conv-2", "conv-2"]
 
         # Let the re-kicked task finish so nothing leaks across tests.
-        leftover = resume_mod._active_resumes.get("conv-2")
+        leftover = resume_mod.get_active_resume("conv-2")
         if leftover is not None:
             await leftover
+        run_manager.clear()
 
     asyncio.run(scenario())

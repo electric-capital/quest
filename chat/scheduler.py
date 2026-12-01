@@ -46,9 +46,6 @@ MAX_MISSED_RECORDED = 24
 # Track last DST reconversion date (module-level state)
 _last_reconversion_date = None
 
-# Track active execution tasks so they can be cancelled during shutdown
-_active_execution_tasks: set[asyncio.Task] = set()
-
 
 async def scheduler_loop(app) -> None:
     """Main scheduler loop. Runs forever, polling for due schedules.
@@ -176,10 +173,13 @@ async def _skip_paused_schedule(
 
 def _spawn_run(app, schedule: dict, routine: dict, run_id: str) -> None:
     # Fire-and-forget as an asyncio task so we don't block the scheduler
-    # loop waiting for the model. Tracked so it can be cancelled on shutdown.
+    # loop waiting for the model. Tracked by ConversationRunManager (as a
+    # pre-conversation pending task until its conversation is allocated, then
+    # keyed by conversation_id) so stop/reconnect/shutdown all see it.
+    from chat.run_manager import run_manager
+
     task = asyncio.create_task(_execute_scheduled_run(app, schedule, routine, run_id))
-    _active_execution_tasks.add(task)
-    task.add_done_callback(_active_execution_tasks.discard)
+    run_manager.track_pending_task(task)
 
 
 async def _poll_and_execute(app, now: datetime | None = None) -> None:
@@ -353,41 +353,33 @@ def _fmt_delta(delta: timedelta) -> str:
 
 
 async def shutdown() -> None:
-    """Cancel all active execution tasks and wait for them to finish.
+    """Cancel all active scheduled runs and wait for them to finish.
 
-    Called during server shutdown to ensure all in-progress scheduled runs
-    are cleanly terminated.
+    Delegates to :data:`chat.run_manager.run_manager`.
     """
-    tasks = list(_active_execution_tasks)
-    if not tasks:
+    from chat.run_manager import run_manager
+
+    cancelled = await run_manager.shutdown_all(origins={"scheduler"})
+    if not cancelled:
         logger.info("[scheduler] No active execution tasks to cancel")
-        return
-
-    logger.info("[scheduler] Cancelling %d active execution task(s)", len(tasks))
-    for task in tasks:
-        task.cancel()
-
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-    cancelled_count = sum(1 for r in results if isinstance(r, asyncio.CancelledError))
-    logger.info(
-        "[scheduler] Shutdown complete: %d task(s) cancelled, %d already finished",
-        cancelled_count, len(tasks) - cancelled_count,
-    )
 
 
 async def _execute_scheduled_run(app, schedule: dict, routine: dict, run_id: str) -> None:
-    """Execute a single claimed scheduled run.
+    """Execute a single claimed scheduled run via :class:`RunHarness`.
 
-    Creates a new conversation in the project, then calls run_conversation_turn()
-    directly (headless -- no WebSocket stream). ``run_id`` is the ledger row
-    the poll loop claimed; this closes it as completed / failed /
-    interrupted.
+    Creates a new conversation in the project, registers it in
+    :data:`chat.run_manager.run_manager`, and drives ``run_conversation_turn``
+    through ``RunHarness`` so opening a running scheduled conversation streams
+    live, reports ``run_active: true``, blocks concurrent sends, and supports
+    ``stop`` cancellation.
     """
-    from db.schedule_store import set_run_conversation, finish_run
+    from db.schedule_store import set_run_conversation, finish_run, get_schedule_for_routine
     from db.user_store import get_user_by_id
-    from chat.storage import ChatStorage
+    from chat.storage import ChatStorage, utc_timestamp
     from chat.gemini_api import run_conversation_turn
-    from chat.routine_runs import drive_routine_run
+    from chat.routine_runs import drive_routine_run, run_ended_suspended
+    from chat.run_harness import RunHarness, resolve_user_timezone
+    from chat.run_manager import run_manager
 
     schedule_id = schedule["id"]
     routine_id = routine["id"]
@@ -402,47 +394,58 @@ async def _execute_scheduled_run(app, schedule: dict, routine: dict, run_id: str
         routine_name, project_id, user_id, schedule["schedule_type"],
     )
 
-    conversation_id = None
-    # Shared messages list for persistence. Defined outside the try so the
-    # failure path below can persist partial progress + the durable error
-    # message without risking a NameError.
-    messages_out: list[dict] = []
-
     try:
-        # Look up the user record (needed by run_conversation_turn)
         user = await get_user_by_id(user_id)
         if not user:
             logger.error("[scheduler] User %d not found for schedule %s, skipping", user_id, schedule_id)
             await finish_run(schedule_id, run_id, "failed")
             return
 
-        # Create a new conversation in the project
         conversation_id, _created_at = await ChatStorage.create_project_conversation(
             user_id, project_id, routine_id=routine_id, model=routine_model,
         )
         await set_run_conversation(schedule_id, run_id, conversation_id)
 
-        # Save the user message (the routine prompt)
-        from chat.storage import utc_timestamp
-        user_timestamp = utc_timestamp()
         await ChatStorage.append_message(
             conversation_id=conversation_id,
             role="user",
             content=prompt,
-            timestamp=user_timestamp,
+            timestamp=utc_timestamp(),
         )
+    except asyncio.CancelledError:
+        try:
+            await finish_run(schedule_id, run_id, "interrupted")
+        except Exception:
+            logger.exception(
+                "[scheduler] Failed to mark cancelled pre-conversation run interrupted (schedule=%s)",
+                schedule_id,
+            )
+        raise
+    except Exception:
+        await finish_run(schedule_id, run_id, "failed")
+        logger.exception(
+            "[scheduler] Failed scheduled run setup: routine=%s, schedule=%s",
+            routine_name, schedule_id,
+        )
+        return
 
-        # No-op event handler (no WebSocket to stream to)
-        async def noop_event(event: dict) -> None:
-            pass
+    user_tz = schedule.get("timezone") or resolve_user_timezone(user)
+    entry = run_manager.reserve(
+        conversation_id,
+        origin="scheduler",
+        user_id=user_id,
+        task=asyncio.current_task(),
+        streaming=False,
+        meta={"schedule_id": schedule_id, "run_id": run_id},
+    )
+    ended_suspended = False
 
-        # Determine the user's timezone for the Gemini call
-        user_tz = schedule.get("timezone") or "UTC"
+    def _is_user_stop() -> bool:
+        return entry is not None and entry.cancel_reason == "user_stop"
 
-        # Run the conversation to completion. The routine driver re-runs
-        # one follow-up turn when the model ends without calling
-        # routine_completed (chat/routine_runs.py); every turn appends to
-        # messages_out, which is persisted below in order.
+    async def _drive(messages_out: list[dict], on_event) -> None:
+        nonlocal ended_suspended
+
         async def run_turn(message: str) -> None:
             await run_conversation_turn(
                 app=app,
@@ -451,7 +454,7 @@ async def _execute_scheduled_run(app, schedule: dict, routine: dict, run_id: str
                 conversation_id=conversation_id,
                 timezone=user_tz,
                 model=routine_model,
-                on_event=noop_event,
+                on_event=on_event,
                 messages_out=messages_out,
                 project_id=project_id,
                 routine_id=routine_id,
@@ -461,27 +464,28 @@ async def _execute_scheduled_run(app, schedule: dict, routine: dict, run_id: str
             run_turn,
             prompt=prompt,
             messages_out=messages_out,
-            on_event=noop_event,
+            on_event=on_event,
             conversation_id=conversation_id,
             log_prefix="[scheduler]",
         )
-
-        # Persist the response messages. The conversation stays read: a
-        # routine's own run never marks it unread (chat/unread.py).
-        await _persist_scheduler_messages(conversation_id, messages_out)
-
+        ended_suspended = run_ended_suspended(messages_out)
         await finish_run(schedule_id, run_id, "completed")
         logger.info(
             "[scheduler] Completed scheduled run: routine=%s, conversation=%s",
             routine_name, conversation_id,
         )
 
-    except asyncio.CancelledError:
-        # Server shutdown. Record the interruption so the next startup can
-        # retry the occurrence, and tell the conversation why it stopped.
+    async def _on_cancel(messages_out: list[dict], _is_shutdown: bool) -> None:
+        if _is_user_stop():
+            await finish_run(schedule_id, run_id, "failed")
+            logger.info(
+                "[scheduler] Scheduled run stopped by user: routine=%s, schedule=%s, conversation=%s",
+                routine_name, schedule_id, conversation_id,
+            )
+            return
+
         occurrence = None
         try:
-            from db.schedule_store import get_schedule_for_routine
             await finish_run(schedule_id, run_id, "interrupted")
             current = await get_schedule_for_routine(routine_id, include_runs=True) or schedule
             run = next((r for r in current.get("recent_runs", []) if r["id"] == run_id), None)
@@ -489,10 +493,7 @@ async def _execute_scheduled_run(app, schedule: dict, routine: dict, run_id: str
             will_retry = bool(run) and _retry_eligible(
                 current, occurrence, run["attempt"], datetime.now(timezone.utc),
             )
-            if conversation_id:
-                await _persist_scheduler_messages(
-                    conversation_id, messages_out + [_interruption_notice(will_retry)],
-                )
+            messages_out.append(_interruption_notice(will_retry))
         except Exception:
             logger.exception(
                 "[scheduler] Failed to record interruption (schedule=%s, conversation=%s)",
@@ -504,26 +505,32 @@ async def _execute_scheduled_run(app, schedule: dict, routine: dict, run_id: str
             routine_name, schedule_id, occurrence.isoformat() if occurrence else "?",
             conversation_id,
         )
-        raise
 
-    except Exception:
+    async def _on_error(_exc: Exception, _messages_out: list[dict]) -> None:
         await finish_run(schedule_id, run_id, "failed")
-        logger.exception(
-            "[scheduler] Failed scheduled run: routine=%s, schedule=%s, conversation=%s",
-            routine_name, schedule_id, conversation_id,
-        )
-        # Persist whatever the run produced before it died -- including the
-        # durable ``error`` message run_conversation_turn appends on failure -- so
-        # the conversation shows why the routine stopped instead of ending
-        # silently after the prompt.
-        if conversation_id:
-            try:
-                await _persist_scheduler_messages(conversation_id, messages_out)
-            except Exception:
-                logger.exception(
-                    "[scheduler] Failed to persist messages for failed run "
-                    "(conversation=%s)", conversation_id,
-                )
+
+    harness = RunHarness(
+        conversation_id=conversation_id,
+        user_id=user_id,
+        log_prefix="[scheduler]",
+        run_entry=entry,
+        publish_started=True,
+        publish_finished=True,
+        mirror_transient=True,
+        mark_unread=False,
+        cancel_wait_handles=lambda _is_shutdown: _is_user_stop(),
+        append_interrupted_marker=lambda _is_shutdown: _is_user_stop(),
+        evict_session=lambda: not ended_suspended,
+        re_raise_cancel=True,
+        re_raise_error=False,
+        on_cancel=_on_cancel,
+        on_error=_on_error,
+    )
+    try:
+        await harness.run(_drive)
+    finally:
+        if entry is not None:
+            run_manager.release(conversation_id, entry)
 
 
 async def _persist_scheduler_messages(

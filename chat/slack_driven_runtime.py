@@ -41,7 +41,6 @@ MAX_REPLY_CHARS = 3000
 # "task": asyncio.Task or None}. Lost on restart -- the wait-handle row
 # is the durable record of the suspension.
 _pending_debounces: dict[tuple[str, str], dict] = {}
-_active_runs: dict[str, asyncio.Task] = {}
 
 _web_client: Optional[AsyncWebClient] = None
 _typing_disabled: bool = False
@@ -66,20 +65,24 @@ def set_app_ref(app) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Run bookkeeping
+# Run bookkeeping (delegated to ConversationRunManager)
 # ---------------------------------------------------------------------------
 
 def register_run(conversation_id: str, task: asyncio.Task) -> None:
-    _active_runs[conversation_id] = task
+    from chat.run_manager import run_manager
+    run_manager.reserve(
+        conversation_id, origin="slack", task=task, streaming=True,
+    )
 
 
 def unregister_run(conversation_id: str) -> None:
-    _active_runs.pop(conversation_id, None)
+    from chat.run_manager import run_manager
+    run_manager.release(conversation_id)
 
 
 def is_run_active(conversation_id: str) -> bool:
-    task = _active_runs.get(conversation_id)
-    return task is not None and not task.done()
+    from chat.run_manager import run_manager
+    return run_manager.has_active_run(conversation_id)
 
 
 # ---------------------------------------------------------------------------
@@ -266,8 +269,6 @@ async def shutdown() -> None:
             task.cancel()
     _pending_debounces.clear()
 
-    # Cancel active runs
-    for task in list(_active_runs.values()):
-        if not task.done():
-            task.cancel()
-    _active_runs.clear()
+    # Cancel active Slack runs via ConversationRunManager
+    from chat.run_manager import run_manager
+    await run_manager.shutdown_all(origins={"slack"})

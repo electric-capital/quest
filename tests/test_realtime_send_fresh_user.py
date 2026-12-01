@@ -111,7 +111,7 @@ async def _drive_send(conn) -> None:
         "conversation_id": "conv-1",
         "message": "load system:github please",
     })
-    task = socket_mod._active_send_runs.get("conv-1")
+    task = socket_mod.get_active_send_run("conv-1")
     if task is not None:
         await task
 
@@ -180,7 +180,7 @@ def test_send_rejected_when_user_row_missing(monkeypatch):
         for msg in ws.sent
     )
     # No send task was registered.
-    assert socket_mod._active_send_runs.get("conv-1") is None
+    assert socket_mod.get_active_send_run("conv-1") is None
 
 
 def test_send_fails_closed_on_db_error(monkeypatch):

@@ -48,6 +48,7 @@ This doc is the map: where each piece lives, how a turn moves through them, and 
 | `chat/tables/` | Quest Tables | [Quest Tables](quest-tables.md) |
 | `chat/autoprojects/` | AutoProjects: brief, work log and fresh-context runs | [AutoProjects](autoprojects.md), [AutoProjects API](../api/autoprojects-api.md) |
 | `chat/artifact_access.py` | The access procedure shared by Quest Docs and Quest Tables | [Quest Docs -- Access Rule](quest-docs.md#access-rule) |
+| `chat/run_manager.py`, `chat/run_harness.py` | Per-conversation active-run registry, unified turn harness, shutdown draining | [Realtime](realtime.md) |
 | `chat/scheduler.py`, `chat/routine_runs.py` | Scheduled and one-click routine runs | [Scheduling](scheduling.md), [Routines](routines.md) |
 | `chat/slack_socket_mode.py`, `chat/slack_driven_runtime.py`, `chat/slack_notifier.py` | Slack-driven conversations, pending-request DMs | [Slack Socket Mode](slack-socket-mode.md), [Slack Pending-Request Notifier](slack-pending-request-notifier.md) |
 | `chat/notifications.py` | System notifications shown in the inbox's Other tab | [Notifications](notifications.md) |
@@ -71,7 +72,7 @@ This doc is the map: where each piece lives, how a turn moves through them, and 
 ### A chat turn
 
 1. The composer sends `{op: "send_message"}` on the persistent socket (`WebSocketManager.sendMessage()` -> `frontend/src/services/PersistentWebSocket.ts`). From the home composer, the opening message first creates the conversation over REST (`frontend/src/components/HomeComposer.tsx`).
-2. `_handle_send_message()` in `chat/realtime/socket.py` rejects the send while a run is active for the conversation, appends the user message, replies `send_message_accepted`, re-reads the user from the database and registers the run in `_active_send_runs`.
+2. `_handle_send_message()` in `chat/realtime/socket.py` atomically reserves the conversation in `ConversationRunManager` (`chat/run_manager.py`) before crossing any pre-flight `await`, appends the user message, replies `send_message_accepted`, re-reads the user from the database, and attaches the task driven by `RunHarness` (`chat/run_harness.py`).
 3. `_run_send_message()` runs `run_conversation_turn()` (`chat/gemini_api/conversation.py`), which resolves the model (`resolve_model()` in `chat/llm/config.py`), builds the system prompt (`chat/gemini_api/system_prompt.py`) and gets the in-memory chat session (`get_or_create_chat()` in `chat/gemini_api/session.py`).
 4. The provider streams. Tool calls go through `_dispatch_tool_call()` (`chat/gemini_api/tool_dispatch.py`) or the loop-level handlers in `TURN_TOOL_HANDLERS` (`chat/gemini_api/turn_tools.py`).
 5. Events whose type is in `FLUSH_EVENT_TYPES` are appended to `chat_history.json` with a `seq` by `make_flush_callback()` (`chat/_flush_helper.py`) and announced as `message_appended`; text deltas and sub-agent updates go out as transient events. The client fetches the tail over REST, and `send_message_finished` ends the turn.

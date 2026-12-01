@@ -53,8 +53,10 @@ def test_drive_run_uses_identity_with_blank_api_key(monkeypatch):
     monkeypatch.setattr(user_store, "get_user_by_id", _get_user_by_id)
     monkeypatch.setattr(conversation_store, "get_conversation_meta", _get_meta)
     monkeypatch.setattr(run_store, "get_run", _get_run)
+    import chat.run_harness as run_harness_mod
+
     monkeypatch.setattr(
-        user_subagent, "make_flush_callback",
+        run_harness_mod, "make_flush_callback",
         lambda *a, **k: (_noop_flush, None),
     )
 

@@ -632,10 +632,20 @@ def _patch_resume(monkeypatch, run_impl):
 
         return flush, asyncio.Lock()
 
+    import chat.gemini_api.session as session_mod
+    import chat.routes._helpers as helpers_mod
+    from chat.run_manager import run_manager
+
+    async def _noop_cancel(*_a, **_k):
+        return None
+
+    run_manager.clear()
     monkeypatch.setattr(resume_mod, "_unresolved_blocking_handle_ids", no_handles)
     monkeypatch.setattr(resume_mod, "_stopped_handle_ids", no_handles)
-    monkeypatch.setattr(resume_mod, "_streaming_resumes", set())
     monkeypatch.setattr(resume_mod, "make_flush_callback", fake_make_flush)
+    monkeypatch.setattr(helpers_mod, "_save_interrupted_sdk_history", lambda *a, **k: None)
+    monkeypatch.setattr(session_mod, "remove_chat_session", lambda *a, **k: None)
+    monkeypatch.setattr(session_mod, "cancel_pending_wait_handles_for_conversation", _noop_cancel)
     monkeypatch.setattr(conv_store_mod, "get_conversation_meta", fake_meta)
     monkeypatch.setattr(conv_store_mod, "get_conversation_flags", fake_flags)
     monkeypatch.setattr(gemini_mod, "run_conversation_turn", run_impl)

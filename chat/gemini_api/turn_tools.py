@@ -47,6 +47,7 @@ from chat.gemini_api.sub_agent import (
     _run_parallel_sub_agents,
     _run_parallel_sub_agents_template,
 )
+from chat.gemini_api.turn_core import validate_sub_agent_model
 from chat.llm.config import get_provider_for_model, get_provider_instance, model_instance_id
 from chat.llm.tool_schemas import PUBLIC_ACTION_REQUEST_TYPES
 
@@ -797,30 +798,20 @@ async def _handle_agent_task(
     args = call.args
     agent_name = args.get("name", "Sub-Agent")
     agent_prompt = args.get("prompt", "")
-    agent_model = args.get("model") or ctx.model  # Fall back to parent's model
-    agent_model = _DEPRECATED_MODELS.get(agent_model, agent_model)
+    agent_model, model_error = validate_sub_agent_model(
+        args.get("model") or ctx.model, level=1, public=ctx.is_public,
+    )
 
     if turn.agent_task_calls > MAX_AGENT_TASKS_PER_TURN:
         return json.dumps({
             "error": f"Too many agent_task calls in a single turn: {turn.agent_task_calls} (maximum is {MAX_AGENT_TASKS_PER_TURN}). Use agent_task_parallel instead."
         })
-    if agent_model in SUB_AGENT_DISALLOWED_MODELS:
-        # Gemini 3.1 Pro is not permitted for sub-agents (it is
-        # reserved for top-level conversations). Return a clean,
-        # model-readable error so the model can re-spawn with an
-        # allowed model on the same turn. Runs after the
-        # _DEPRECATED_MODELS remap so the deprecated alias is also
-        # blocked, and before any spawn so no tokens are spent.
+    if model_error is not None:
         logger.info(
-            "[agent_task] Rejected disallowed sub-agent model '%s' for '%s' (conversation=%s, user=%s)",
-            agent_model, agent_name, ctx.conversation_id, ctx.user["email"],
+            "[agent_task] Rejected disallowed sub-agent model '%s' for '%s' (conversation=%s, user=%s): %s",
+            agent_model, agent_name, ctx.conversation_id, ctx.user["email"], model_error,
         )
-        return json.dumps({
-            "error": f"Model '{agent_model}' is not permitted for sub-agents. "
-                     f"Specify a different `model` (e.g. a faster/cheaper model "
-                     f"such as gemini-3.5-flash-lite, or another capable model like "
-                     f"claude-opus-4-8)."
-        })
+        return json.dumps({"error": model_error})
 
     # Resolve sub-agent provider (may differ from parent)
     try:

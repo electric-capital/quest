@@ -205,9 +205,9 @@ The `legacy_shared_workspace` and `converted_from_standalone` flags in `chat_his
 
 ## In-Memory Chat Session Store
 
-`_active_chats` in `chat/gemini_api/session.py` holds one live provider session per `(user_id, conversation_id)`, so users are isolated and each conversation keeps its own state. `get_or_create_chat()` returns it or builds one via `provider.create_session()` with the system prompt, the run's tool tier and, on Gemini, automatic function calling disabled. Sub-agent sessions never enter the store.
+`_active_chats` in `chat/gemini_api/session.py` is a bounded LRU + idle-TTL cache (`MAX_ACTIVE_CHATS`, `SESSION_TTL_SECONDS`) of live provider sessions keyed by `(user_id, conversation_id)`. `get_or_create_chat()` fingerprints entries by `(model, thinking_effort, system_prompt, tools_hash)` and auto-rebuilds (carrying over same-provider history) on changes; TTL-evicted entries reload from `sdk_history.json`. Sub-agent sessions bypass the store, and `RunHarness` (`chat/run_harness.py`) evicts sessions on terminal one-shot runs (`inference_api`, `scheduler`, terminal `user_subagent`, finished `autoproject`).
 
-`remove_chat_session()` drops one session (e.g. after a cancelled turn or a compaction) and `invalidate_user_sessions()` drops all of a user's (settings changes, every connect / disconnect path); grep their callers. The next message rebuilds the session from disk with a fresh prompt.
+`remove_chat_session()` drops one session (e.g. after cancel or compaction) and `invalidate_user_sessions()` drops all of a user's; grep their callers. The next message rebuilds from disk.
 
 ### SDK History Persistence
 
@@ -231,7 +231,7 @@ The spawn arms in `chat/gemini_api/turn_tools.py` call `_run_sub_agent()` / `_ru
 - `agent_task_parallel` runs a batch concurrently (`asyncio.gather()`, at most `MAX_PARALLEL_TASKS`, non-empty unique task ids). `run_one_task()` isolates failures, and the result maps each task id to `status`, `name` and `response` or `error`.
 - `agent_task_parallel_template` renders one `prompt_template` per entry of `agents` (`_run_parallel_sub_agents_template()`, at most `MAX_PARALLEL_TEMPLATE_TASKS`), with a required `model` from `TEMPLATE_BATCH_ALLOWED_MODELS`.
 
-A sub-agent runs its own streaming loop on an ephemeral session with `get_sub_agent_system_prompt()` and the `SUB_AGENT_TOOLS` tier, shares the conversation workspace (and `proj://` in a project) and the parent's user, and dispatches shared tools through `_dispatch_tool_call()`, on the `model` argument or the parent's (any provider). It ends on `agent_task_response`, whose response returns with no further model request; later calls in that response are skipped. Without that call its accumulated text is returned. An exception becomes a JSON error tool result. Beyond the parent's context it takes the nesting parameters below and `parent_tool_id`, grouping events under the spawning call.
+A sub-agent shares the single-turn engine in `chat/gemini_api/turn_core.py` (`execute_model_turn()`, `wrap_message_with_metadata()`, `validate_sub_agent_model()`) with `run_conversation_turn()`, running on an ephemeral session with `get_sub_agent_system_prompt()` and the `SUB_AGENT_TOOLS` tier. It wraps its prompt in `<message_metadata>`, handles `model_fallback` and Gemini MIME-type recovery through the shared turn core, shares the conversation workspace (and `proj://` in a project) and the parent's user, and dispatches shared tools through `_dispatch_tool_call()`, on the `model` argument or the parent's (any provider). It ends on `agent_task_response`, whose response returns with no further model request; later calls in that response are skipped. Without that call its accumulated text is returned. An exception becomes a JSON error tool result. Beyond the parent's context it takes the nesting parameters below and `parent_tool_id`, grouping events under the spawning call.
 
 Bounds: `get_sub_agent_turn_limits(model)` (`chat/gemini_api/constants.py`) sets a hard turn cap and an earlier warning turn, lower for models with a small registry `max_input_tokens`; a context warning fires at `SUB_AGENT_CONTEXT_WARNING_THRESHOLD` of `max_input_tokens` (via `compute_total_context_tokens()`). Both warnings ride `provider.inject_turn_warning()` and tell the sub-agent to return its findings immediately.
 
@@ -239,7 +239,7 @@ Events: the sub-agent's tool calls stream as transient `sub_agent_tool_use` / `s
 
 ### Sub-Agent Model Restriction
 
-Sub-agents may not run on the models in `SUB_AGENT_DISALLOWED_MODELS` (`chat/gemini_api/constants.py`, whose comment says why), whether chosen or inherited. The check runs after the `_DEPRECATED_MODELS` remap, so a retired alias is blocked too, and before anything spawns: `_handle_agent_task()` (`chat/gemini_api/turn_tools.py`), `_run_parallel_sub_agents()` for both parallel tools, and a guard at the top of `_run_sub_agent()`. A disallowed model returns a model-readable error suggesting an alternative, so the model re-spawns on the same turn. `TEMPLATE_BATCH_ALLOWED_MODELS` excludes these models structurally.
+`validate_sub_agent_model()` (`chat/gemini_api/turn_core.py`) runs across every spawn path (`_handle_agent_task()` in `chat/gemini_api/turn_tools.py`, `_run_parallel_sub_agents()`, `_run_parallel_sub_agents_template()`, nested `agent_task_nested`, and the guard at the top of `_run_sub_agent()`). It remaps `_DEPRECATED_MODELS`, enforces `SUB_AGENT_DISALLOWED_MODELS`, `TEMPLATE_BATCH_ALLOWED_MODELS`, `NESTED_SUB_AGENT_ALLOWED_MODELS` (at level 2), and `config.model_selection.is_model_allowed()`, returning a model-readable error before creating a session so the parent can re-spawn with an allowed model on the same turn.
 
 ### Nested Sub-Agents
 

@@ -35,6 +35,14 @@ from chat.gemini_api.tool_dispatch import (
     invalid_tool_arguments_result,
 )
 from chat.gemini_api.run_context import RunContext
+from chat.gemini_api.turn_core import (
+    canonicalize_model,
+    check_model_policy,
+    execute_model_turn,
+    flush_partial_text as _flush_partial_text,
+    stream_model_turn,
+    wrap_message_with_metadata as _wrap_message_with_metadata,
+)
 from chat.gemini_api.turn_tools import (
     _PUBLIC_BLOCKED_LOOP_TOOLS,
     _WAIT_FOR_HANDLES_MAX_IDS,
@@ -152,158 +160,28 @@ async def _build_user_message_with_attachments(
     return parts
 
 
-def _wrap_message_with_metadata(
-    message: str,
-    user_timezone: str,
-    loaded_skills_content: str = "",
-    attached_filenames: list[str] | None = None,
-) -> str:
-    """Wrap a user message in an XML envelope containing UTC and local time metadata.
-
-    The wrapped message is sent to the LLM so it has accurate time context.
-    The original raw message is stored in chat history separately (by the caller).
-
-    Args:
-        message: The raw user message string.
-        user_timezone: IANA timezone string (e.g. 'America/New_York'). Falls back
-            to UTC if the timezone is invalid or empty.
-        loaded_skills_content: Optional skill content to inject as a
-            ``<conversation_skills_loaded>`` section between metadata and message.
-        attached_filenames: Optional list of workspace-relative filenames the user
-            attached to THIS message (uploaded to the workspace before the run).
-            When present and non-empty, they are listed inside the
-            ``<message_metadata>`` block so the model knows what was just attached
-            and can read them via its workspace file tools. This is a per-message,
-            this-turn-only hint -- NOT a workspace enumeration; later turns omit it.
-
-    Returns:
-        A string with XML metadata header followed by the original message.
-    """
-    now_utc = datetime.now(dt_timezone.utc)
-    utc_readable = now_utc.strftime("%A, %B %d, %Y %H:%M:%S UTC")
-
-    if user_timezone and user_timezone in available_timezones():
-        tz = ZoneInfo(user_timezone)
-        now_local = now_utc.astimezone(tz)
-        local_readable = now_local.strftime("%A, %B %d, %Y %I:%M:%S %p %Z")
-        local_line = f"User Local Time: {local_readable} ({user_timezone})"
-    else:
-        local_line = f"User Local Time: (unknown timezone)"
-
-    metadata_lines = [
-        "<message_metadata>",
-        f"UTC Time: {utc_readable}",
-        local_line,
-    ]
-    # Only emit the attached-files line on the turn the user actually attached
-    # files (caller-supplied names; no workspace scan). Filter to non-empty
-    # strings so a malformed/empty entry never produces a dangling line.
-    if attached_filenames:
-        clean_names = [n for n in attached_filenames if isinstance(n, str) and n]
-        if clean_names:
-            metadata_lines.append(
-                "Files attached to this message (in this chat's workspace, "
-                "readable via your file tools): " + ", ".join(clean_names)
-            )
-    metadata_lines.append("</message_metadata>")
-
-    parts = [
-        "\n".join(metadata_lines),
-    ]
-
-    if loaded_skills_content:
-        parts.append(
-            f"<conversation_skills_loaded>\n"
-            f"The user has loaded the following skills into this conversation. "
-            f"These skills apply to the ENTIRE conversation from this point forward, "
-            f"not just this message. Treat them as persistent instructions for all "
-            f"subsequent messages.\n\n"
-            f"{loaded_skills_content}\n"
-            f"</conversation_skills_loaded>"
-        )
-
-    parts.append(
-        f"<message>\n"
-        f"{message}\n"
-        f"</message>"
-    )
-
-    return "\n\n".join(parts)
-
-
-def _flush_partial_text(
-    text_parts: list[str], structured_messages: list[dict],
-) -> None:
-    """Append accumulated streamed text as a structured message.
-
-    Used when a turn unwinds early (cancel or stream failure) so the
-    partial response is persisted instead of silently discarded.
-    """
-    if not text_parts:
-        return
-    partial_text = "".join(text_parts)
-    if partial_text.strip():
-        structured_messages.append({
-            "type": "text",
-            "role": "assistant",
-            "content": partial_text,
-            "timestamp": utc_timestamp(),
-        })
-
-
 async def _stream_turn(
     ctx: RunContext,
     current_message: Any,
 ) -> tuple[list[str], list[Any]]:
-    """Stream one model turn, forwarding text deltas to ``ctx.on_event``.
+    """Stream one model turn, forwarding text deltas and fallback notices to ``ctx.on_event``.
 
-    Returns ``(text_parts, function_calls)`` on normal completion. On ANY
-    error -- including ``CancelledError`` -- the partial streamed text is
-    flushed into ``ctx.structured_messages`` before the exception
-    propagates, so content the client already saw as deltas survives in
-    the durable transcript.
+    Delegates to :func:`chat.gemini_api.turn_core.stream_model_turn`.
     """
-    text_parts: list[str] = []
-    function_calls: list[Any] = []
-    try:
-        async for event in ctx.provider.send_message_stream(ctx.chat, current_message):
-            if event.type == "text":
-                text_parts.append(event.text)
-                await ctx.on_event({"type": "text", "content": event.text})
-            elif event.type == "tool_call":
-                function_calls.append(event)
-            elif event.type == "model_fallback":
-                # The Anthropic refusal-fallback middleware switched models
-                # mid-turn: the requested model's safety classifiers
-                # declined and a fallback model is continuing the response.
-                # Flush the pre-switch partial text first so the notice row
-                # lands between the declined model's partial output and the
-                # fallback's answer, then persist the marker the UI renders
-                # as a system notice. "model_fallback" is in
-                # FLUSH_EVENT_TYPES, so on_event flushes both messages and
-                # fans out ``message_appended``.
-                _flush_partial_text(text_parts, ctx.structured_messages)
-                text_parts.clear()
-                ctx.structured_messages.append({
-                    "type": "model_fallback",
-                    "role": "assistant",
-                    **event.data,
-                    "timestamp": utc_timestamp(),
-                })
-                await ctx.on_event({"type": "model_fallback", **event.data})
-    except asyncio.CancelledError:
-        # Flush any accumulated text_parts into structured_messages so
-        # the caller (via messages_out / shared_messages) can persist the
-        # partial response.
-        _flush_partial_text(text_parts, ctx.structured_messages)
-        raise
-    except Exception:
-        # Preserve whatever text already streamed before the failure so
-        # it survives alongside the durable error message appended by the
-        # top-level handler (or ahead of a retry).
-        _flush_partial_text(text_parts, ctx.structured_messages)
-        raise
-    return text_parts, function_calls
+    async def _on_text(chunk: str) -> None:
+        await ctx.on_event({"type": "text", "content": chunk})
+
+    async def _on_fallback(data: dict, _text_parts: list[str]) -> None:
+        await ctx.on_event({"type": "model_fallback", **data})
+
+    return await stream_model_turn(
+        ctx.provider,
+        ctx.chat,
+        current_message,
+        on_text_delta=_on_text,
+        on_model_fallback=_on_fallback,
+        structured_messages=ctx.structured_messages,
+    )
 
 
 async def _persist_sdk_history(conversation_id: str, chat: Any, provider: Any) -> None:
@@ -597,9 +475,7 @@ async def run_conversation_turn(
     try:
         # Load config and resolve model
         config = load_server_config()
-        model = model or config["gemini"]["model"]
-        # Remap deprecated models to their replacements
-        model = _DEPRECATED_MODELS.get(model, model)
+        model = canonicalize_model(model or config["gemini"]["model"])
 
         # The requested thinking level only counts when the model lists it.
         from chat.llm.config import resolve_model, resolve_thinking_effort
@@ -722,18 +598,10 @@ async def run_conversation_turn(
         is_public = bool(project_data and project_data.get("public"))
 
         # Admin Model Selection usage rules (config/model_selection.py):
-        # a model can be unticked for private and/or public conversations.
-        # The composer already hides disallowed models, so this only fires
-        # for a conversation that was on the model before the admin
-        # changed the rule (or a hand-crafted send); the durable error
-        # tells the user to switch models.
-        from config.model_selection import is_model_allowed
-        if not is_model_allowed(model, public=is_public):
-            raise RuntimeError(
-                f"The model {get_model_display_name(model)} is not allowed in "
-                f"{'public' if is_public else 'private'} conversations. "
-                "Pick another model from the model menu and send again."
-            )
+        # enforced uniformly via turn_core.check_model_policy.
+        policy_error = check_model_policy(model, public=is_public)
+        if policy_error is not None:
+            raise RuntimeError(policy_error)
 
         # Resolve auto-loaded skills from the autoloads table. Cross-user
         # subagent conversations skip every autoload tier and instead load
@@ -1338,87 +1206,36 @@ async def run_conversation_turn(
         if skill_ids:
             ChatStorage.add_loaded_skill_ids(conversation_id, skill_ids)
 
+        async def _on_text_delta(chunk: str) -> None:
+            await ctx.on_event({"type": "text", "content": chunk})
+
+        async def _on_model_fallback(data: dict, _text_parts: list[str]) -> None:
+            await ctx.on_event({"type": "model_fallback", **data})
+
         while True:
             turn_count += 1
-            turn_start_time = time.time()
 
-            # Stream the response via the provider interface.
-            # _stream_turn flushes partial text into structured_messages on
-            # any error (incl. CancelledError) before it propagates.
-            # For Gemini, catch ClientError for MIME-type recovery.
-            try:
-                text_parts, function_calls = await _stream_turn(ctx, current_message)
-            except Exception as e:
-                # Gemini-specific MIME type recovery: if the error is a
-                # ClientError with INVALID_ARGUMENT and we have file parts
-                # in the message, strip them and retry.
-                error_str = str(e)
-                is_mime_error = (
-                    "INVALID_ARGUMENT" in error_str
-                    and isinstance(current_message, list)
-                    and any(getattr(p, 'file_data', None) for p in current_message
-                            if hasattr(p, 'file_data'))
-                )
-                if not is_mime_error:
-                    raise
-
-                logger.warning(
-                    "LLM API rejected file part(s) in message — stripping "
-                    "file URI parts and retrying (conversation=%s, user=%s): %s",
-                    conversation_id, user["email"], e,
-                )
-
-                # Build a cleaned message: keep function_response parts,
-                # replace file parts with a text error note.
-                from chat.llm.gemini_provider import GeminiProvider
-                if isinstance(provider, GeminiProvider):
-                    from google.genai import types
-                    cleaned_parts = []
-                    for part in current_message:
-                        if getattr(part, 'file_data', None):
-                            mime = getattr(part.file_data, 'mime_type', 'unknown')
-                            cleaned_parts.append(types.Part.from_text(
-                                text=f"[File upload error: the file ({mime}) was uploaded "
-                                f"but the content generation API rejected it with: "
-                                f"{error_str}. Advise the user to use run_script to "
-                                f"extract contents programmatically instead.]"
-                            ))
-                        else:
-                            cleaned_parts.append(part)
-                    current_message = cleaned_parts
-                else:
-                    raise
-
-                # Retry the turn with cleaned message (no file URI parts).
-                turn_start_time = time.time()
-                text_parts, function_calls = await _stream_turn(ctx, current_message)
-
-            # Record per-turn usage to the database
-            turn_usage = provider.get_usage(chat)
-            turn_input_tokens = turn_usage.input_tokens
-            turn_output_tokens = turn_usage.output_tokens
-            turn_cached_tokens = turn_usage.cached_tokens
-            usage_acc.add_turn(turn_usage, provider_name)
-
-            turn_duration_ms = int((time.time() - turn_start_time) * 1000)
-
-            try:
-                await record_api_call(
-                    conversation_id=conversation_id,
-                    user_id=user["id"],
-                    model=model,
-                    call_type=ApiCallType.TOP_LEVEL,
-                    input_tokens=turn_input_tokens,
-                    output_tokens=turn_output_tokens,
-                    duration_ms=turn_duration_ms,
-                    cached_tokens=turn_cached_tokens,
-                    provider=provider_name,
-                    backend=get_backend_for_model(model),
-                    level=1,
-                    raw_usage=turn_usage.raw_usage,
-                )
-            except Exception:
-                logger.warning("Failed to record API call usage", exc_info=True)
+            # Execute one model turn via the shared turn core (streaming,
+            # refusal-fallback notice persistence, Gemini MIME-type recovery,
+            # and per-turn usage recording).
+            turn_result = await execute_model_turn(
+                provider=provider,
+                session=chat,
+                current_message=current_message,
+                conversation_id=conversation_id,
+                user=user,
+                model=model,
+                call_type=ApiCallType.TOP_LEVEL,
+                level=1,
+                provider_name=provider_name,
+                on_text_delta=_on_text_delta,
+                on_model_fallback=_on_model_fallback,
+                structured_messages=ctx.structured_messages,
+                record_api_call_fn=record_api_call,
+            )
+            text_parts = turn_result.text_parts
+            function_calls = turn_result.function_calls
+            usage_acc.add_turn(turn_result.usage, provider_name)
 
             # Save accumulated text as a structured message
             if text_parts:

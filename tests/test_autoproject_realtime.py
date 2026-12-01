@@ -228,7 +228,7 @@ class _FakeWebSocket:
 @pytest.mark.parametrize("caller", ["stranger", "owner"])
 def test_ws_stop_acts_only_on_the_callers_own_conversation(env, monkeypatch, caller):
     from chat.realtime import socket as socket_mod
-    from chat.wait_handles import resume as wait_resume
+    from chat.run_manager import ActiveRun, run_manager
 
     async def body():
         autoproject = await service.create_autoproject(env.owner, title="Mine")
@@ -239,11 +239,15 @@ def test_ws_stop_acts_only_on_the_callers_own_conversation(env, monkeypatch, cal
             kind="autoproject_question", tool_id="q", payload={"question": "?"},
         )
         live = asyncio.create_task(asyncio.sleep(30))
-        resume = asyncio.create_task(asyncio.sleep(30))
-        monkeypatch.setitem(socket_mod._active_send_runs, run["conversation_id"], live)
-        monkeypatch.setattr(
-            wait_resume, "get_active_resume",
-            lambda cid: resume if cid == run["conversation_id"] else None,
+        monkeypatch.setitem(
+            run_manager._runs,
+            run["conversation_id"],
+            ActiveRun(
+                conversation_id=run["conversation_id"],
+                origin="web",
+                task=live,
+                streaming=True,
+            ),
         )
 
         user = env.stranger if caller == "stranger" else env.owner
@@ -255,13 +259,12 @@ def test_ws_stop_acts_only_on_the_callers_own_conversation(env, monkeypatch, cal
         status = (await autoproject_store.get_run(run["id"]))["status"]
         handle_status = (await tool_wait_handle_store.get_handle(question["id"]))["status"]
         if caller == "stranger":
-            assert not live.cancelled() and not resume.cancelled()
+            assert not live.cancelled()
             assert status == "waiting" and handle_status == "pending"
             assert ws.sent == []
             live.cancel()
-            resume.cancel()
         else:
-            assert live.cancelled() and resume.cancelled()
+            assert live.cancelled()
             assert status == "stopped" and handle_status == "cancelled"
             assert ws.sent == [
                 {"type": "stop_acknowledged", "conversation_id": run["conversation_id"]},

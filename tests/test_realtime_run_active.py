@@ -18,7 +18,7 @@ import pytest
 from chat.realtime import socket as socket_mod
 from chat.realtime.bus import Bus
 from chat.realtime.replay_buffer import ReplayBuffer
-from chat.wait_handles import resume as resume_mod
+from chat.run_manager import run_manager
 
 
 class _FakeWebSocket:
@@ -52,10 +52,10 @@ def _patch_meta(monkeypatch: pytest.MonkeyPatch, *, last_seq: int = 0) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _clean_registries(monkeypatch):
-    monkeypatch.setattr(socket_mod, "_active_send_runs", {}, raising=True)
-    monkeypatch.setattr(resume_mod, "_active_resumes", {}, raising=True)
-    monkeypatch.setattr(resume_mod, "_streaming_resumes", set(), raising=True)
+def _clean_registries():
+    run_manager.clear()
+    yield
+    run_manager.clear()
 
 
 def _subscribed_ack(ws: _FakeWebSocket) -> dict:
@@ -83,7 +83,7 @@ def test_ack_reports_live_send_run(monkeypatch):
         async def _run() -> None:
             await started.wait()
         task = asyncio.create_task(_run())
-        socket_mod._active_send_runs["conv-1"] = task
+        run_manager.reserve("conv-1", origin="web", task=task, streaming=True)
         try:
             await socket_mod._handle_subscribe(conn, {"conversation_id": "conv-1", "last_seq": 0})
             return _subscribed_ack(ws)
@@ -106,7 +106,7 @@ def test_finished_send_run_is_not_live(monkeypatch):
             return None
         task = asyncio.create_task(_run())
         await task
-        socket_mod._active_send_runs["conv-1"] = task
+        run_manager.reserve("conv-1", origin="web", task=task, streaming=True)
         await socket_mod._handle_subscribe(conn, {"conversation_id": "conv-1", "last_seq": 0})
         return _subscribed_ack(ws)
 
@@ -145,11 +145,11 @@ def test_resume_counts_only_once_streaming():
         async def _resume() -> None:
             await gate.wait()
         task = asyncio.create_task(_resume())
-        resume_mod._active_resumes["conv-1"] = task
+        run_manager.reserve("conv-1", origin="resume", task=task, streaming=False)
         await asyncio.sleep(0)
         verdicts.append(socket_mod.is_run_active("conv-1"))  # held: not live
 
-        resume_mod._streaming_resumes.add("conv-1")
+        run_manager.set_streaming("conv-1", True)
         verdicts.append(socket_mod.is_run_active("conv-1"))  # streaming: live
 
         gate.set()
@@ -160,7 +160,7 @@ def test_resume_counts_only_once_streaming():
     assert asyncio.run(scenario()) == [False, True, False]
 
 
-def test_stale_streaming_marker_without_task_is_not_live():
-    """The marker alone never reports a run: the task must still be live."""
-    resume_mod._streaming_resumes.add("conv-1")
+def test_pre_task_reservation_without_task_is_not_live():
+    """A pre-spawn reservation without an attached task never reports streaming."""
+    run_manager.reserve("conv-1", origin="web", streaming=True)
     assert socket_mod.is_run_active("conv-1") is False

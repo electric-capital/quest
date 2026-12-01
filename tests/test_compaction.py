@@ -515,24 +515,30 @@ def test_compact_conversation_refusal_keeps_doc_notes_seen(
 # ---------------------------------------------------------------------------
 
 
-# Each puts a run task into one registry the run drivers keep; monkeypatch
-# removes it again at teardown.
-def _register_send_run(monkeypatch, conversation_id, task):
-    from chat.realtime import socket as realtime_socket
+# Each puts a run task into ConversationRunManager under one origin;
+# monkeypatch restores the registry cleanly at teardown.
+def _register_run_origin(monkeypatch, conversation_id, task, origin):
+    from chat.run_manager import ActiveRun, run_manager
 
-    monkeypatch.setitem(realtime_socket._active_send_runs, conversation_id, task)
+    entry = ActiveRun(
+        conversation_id=conversation_id,
+        origin=origin,
+        task=task,
+        streaming=True,
+    )
+    monkeypatch.setitem(run_manager._runs, conversation_id, entry)
+
+
+def _register_send_run(monkeypatch, conversation_id, task):
+    _register_run_origin(monkeypatch, conversation_id, task, "web")
 
 
 def _register_resume(monkeypatch, conversation_id, task):
-    from chat.wait_handles import resume as wait_resume
-
-    monkeypatch.setitem(wait_resume._active_resumes, conversation_id, task)
+    _register_run_origin(monkeypatch, conversation_id, task, "resume")
 
 
 def _register_slack_run(monkeypatch, conversation_id, task):
-    from chat import slack_driven_runtime
-
-    monkeypatch.setitem(slack_driven_runtime._active_runs, conversation_id, task)
+    _register_run_origin(monkeypatch, conversation_id, task, "slack")
 
 
 RUN_REGISTRIES = {

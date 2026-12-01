@@ -299,8 +299,10 @@ def test_run_inference_scrubs_owner_api_key_from_the_run(monkeypatch):
     monkeypatch.setattr(
         ChatStorage, "append_message", staticmethod(_append_message),
     )
+    import chat.run_harness as run_harness_mod
+
     monkeypatch.setattr(
-        inference_api, "make_flush_callback",
+        run_harness_mod, "make_flush_callback",
         lambda *a, **k: (_noop_flush, None),
     )
 
