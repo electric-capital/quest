@@ -79,66 +79,22 @@
   color: var(--accent-text);
 }
 
-/* Working state: circular animated spinner button. */
+/* Working state: pill with the animated Quest hexagon logo and "Working" label. */
 .autoproject-floating-jump--working {
-  width: 40px;
-  height: 40px;
-  padding: 0;
-  border-radius: 50%;
+  padding-left: 0.6rem;
   border-color: rgb(var(--accent-rgb) / 0.35);
+  color: var(--text);
 }
 
 .autoproject-floating-jump--working:hover {
   border-color: rgb(var(--accent-rgb) / 0.65);
 }
 
-.autoproject-floating-spinner {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-}
-
-.autoproject-floating-spinner-ring {
+.autoproject-floating-logo {
+  flex-shrink: 0;
+  width: 19px;
+  height: 19px;
   display: block;
-  animation: autoproject-floating-spin 0.9s linear infinite;
-}
-
-.autoproject-floating-spinner-track {
-  stroke: rgb(var(--accent-rgb) / 0.2);
-}
-
-.autoproject-floating-spinner-arc {
-  stroke: var(--accent);
-}
-
-.autoproject-floating-spinner-core {
-  position: absolute;
-  width: 4.5px;
-  height: 4.5px;
-  border-radius: 50%;
-  background-color: var(--accent);
-  animation: autoproject-floating-pulse 1.4s ease-in-out infinite;
-}
-
-@keyframes autoproject-floating-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes autoproject-floating-pulse {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.4;
-    transform: scale(0.8);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -148,11 +104,6 @@
     transform: none;
     transition: background-color 0.15s, border-color 0.15s, color 0.15s;
   }
-
-  .autoproject-floating-spinner-ring,
-  .autoproject-floating-spinner-core {
-    animation: none;
-  }
 }
 
 @media (max-width: 768px) {
@@ -160,10 +111,5 @@
     left: 1rem;
     bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
     height: 40px;
-  }
-
-  .autoproject-floating-jump--working {
-    width: 42px;
-    height: 42px;
   }
 }

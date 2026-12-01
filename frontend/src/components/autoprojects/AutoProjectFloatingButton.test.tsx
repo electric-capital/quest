@@ -23,7 +23,7 @@ describe('AutoProjectFloatingButton', () => {
     expect(onJumpToLatest).not.toHaveBeenCalled();
   });
 
-  it('renders an animated spinner in working mode and invokes onJumpToLatest', () => {
+  it('renders the animated Quest logo with a Working label in working mode and invokes onJumpToLatest', () => {
     const onJumpToComposer = vi.fn();
     const onJumpToLatest = vi.fn();
     render(
@@ -35,7 +35,9 @@ describe('AutoProjectFloatingButton', () => {
     );
     const btn = screen.getByRole('button', { name: 'Working — jump to latest update' });
     expect(btn.classList.contains('autoproject-floating-jump--working')).toBe(true);
-    expect(btn.querySelector('.autoproject-floating-spinner')).toBeTruthy();
+    expect(btn.textContent).toBe('Working');
+    expect(btn.querySelector('.autoproject-floating-logo.quest-logo--animated')).toBeTruthy();
+    expect(btn.querySelectorAll('.quest-logo-wedge')).toHaveLength(6);
     fireEvent.click(btn);
     expect(onJumpToLatest).toHaveBeenCalledTimes(1);
     expect(onJumpToComposer).not.toHaveBeenCalled();

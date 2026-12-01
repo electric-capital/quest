@@ -1,4 +1,5 @@
 import { MessageSquare } from 'lucide-react'
+import { QuestLogo } from '../QuestLogo'
 import './AutoProjectFloatingButton.css'
 
 /**
@@ -11,7 +12,8 @@ import './AutoProjectFloatingButton.css'
  * - `waiting`: the active run waits on an approval or connect card (composer
  *   locked); jumps to the latest update where the card sits.
  * - `working`: the agent is actively running (or a start/answer is in flight);
- *   turns into an animated spinner that jumps to the latest update.
+ *   shows the animated Quest logo spinner with a "Working" label and scrolls
+ *   to the latest update when clicked.
  */
 export type AutoProjectFloatingButtonMode = 'composer' | 'answer' | 'waiting' | 'working'
 
@@ -37,8 +39,9 @@ function buttonLabel(mode: AutoProjectFloatingButtonMode): string {
 /**
  * Floating bottom-left action button on the AutoProject page
  * (AutoProjectMainColumn): jumps to the in-flow composer while idle or
- * answering a question, and turns into an animated spinner while the agent is
- * working that scrolls to the latest update when clicked.
+ * answering a question, and switches to an animated Quest logo spinner
+ * labelled "Working" while the agent is working that scrolls to the latest
+ * update when clicked.
  */
 export function AutoProjectFloatingButton({
   mode,
@@ -60,21 +63,10 @@ export function AutoProjectFloatingButton({
       data-mode={mode}
     >
       {working ? (
-        <span className="autoproject-floating-spinner" aria-hidden="true">
-          <svg className="autoproject-floating-spinner-ring" viewBox="0 0 24 24" width="22" height="22" fill="none">
-            <circle className="autoproject-floating-spinner-track" cx="12" cy="12" r="9" strokeWidth="2.25" />
-            <circle
-              className="autoproject-floating-spinner-arc"
-              cx="12"
-              cy="12"
-              r="9"
-              strokeWidth="2.25"
-              strokeLinecap="round"
-              strokeDasharray="18 40"
-            />
-          </svg>
-          <span className="autoproject-floating-spinner-core" />
-        </span>
+        <>
+          <QuestLogo animated className="autoproject-floating-logo" />
+          <span>Working</span>
+        </>
       ) : mode === 'waiting' ? (
         <>
           <span className="autoproject-floating-dot" aria-hidden="true" />

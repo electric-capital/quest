@@ -423,7 +423,8 @@ describe('AutoProjectMainColumn floating composer / working button', () => {
     const { scrollTo } = setupScroller(container);
 
     const btn = screen.getByRole('button', { name: 'Working — jump to latest update' });
-    expect(btn.querySelector('.autoproject-floating-spinner')).toBeTruthy();
+    expect(btn.textContent).toBe('Working');
+    expect(btn.querySelector('.quest-logo--animated')).toBeTruthy();
     fireEvent.click(btn);
     // Recent first: r2 is at the top (1000 - 12 = 988).
     expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 988 }));

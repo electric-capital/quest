@@ -1,0 +1,30 @@
+/* Animated wedge wave for <QuestLogo animated />: each of the six hexagon
+ * pieces lights up in clockwise order and fades back into a quiet glow. */
+
+.quest-logo--animated .quest-logo-wedge {
+  opacity: 0.22;
+  animation: quest-logo-wedge-wave 1.44s ease-in-out infinite;
+  animation-delay: calc((var(--wedge-index) - 6) * 0.24s);
+}
+
+@keyframes quest-logo-wedge-wave {
+  0% {
+    opacity: 0.22;
+  }
+  18% {
+    opacity: 1;
+  }
+  54% {
+    opacity: 0.22;
+  }
+  100% {
+    opacity: 0.22;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .quest-logo--animated .quest-logo-wedge {
+    animation: none;
+    opacity: var(--wedge-base-opacity, 0.5);
+  }
+}
