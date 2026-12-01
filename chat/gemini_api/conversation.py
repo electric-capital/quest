@@ -522,9 +522,11 @@ async def run_conversation_turn(
     provider = None
 
     try:
-        # Load config and resolve model
+        # Load config and resolve model (applying deprecated aliases and
+        # admin-configured retirement replacements)
         config = load_server_config()
-        model = canonicalize_model(model or config["gemini"]["model"])
+        raw_model = model or config["gemini"]["model"]
+        model = canonicalize_model(raw_model)
 
         # The requested thinking level only counts when the model lists it.
         from chat.llm.config import resolve_model, resolve_thinking_effort
@@ -538,10 +540,18 @@ async def run_conversation_turn(
         thinking_effort = resolved_effort
 
         # Persist the effective model (and the level it was picked with) to
-        # the conversation record (no-op if already set)
-        from db.conversation_store import update_conversation_model
+        # the conversation record. When a retirement replacement occurred
+        # (either server-side here or already hydrated by the UI), overwrite
+        # the retired model on the row so subsequent opens stay on the
+        # replacement.
+        from db.conversation_store import set_conversation_model, update_conversation_model
         try:
-            await update_conversation_model(conversation_id, model, thinking_effort)
+            if model != raw_model:
+                await set_conversation_model(conversation_id, model, thinking_effort)
+            else:
+                await update_conversation_model(
+                    conversation_id, model, thinking_effort, replace_retired=True,
+                )
         except Exception:
             pass  # Non-fatal; model metadata is best-effort
 

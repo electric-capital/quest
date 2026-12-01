@@ -321,4 +321,50 @@ describe('ModelSelector', () => {
       expect(within(sheet).getByText('retired-model (no credentials)')).toBeTruthy();
     });
   });
+
+  describe('model retirement bubble', () => {
+    it('shows the replacement bubble, dismisses on close or menu open, and auto-dismisses', () => {
+      vi.useFakeTimers();
+      try {
+        const onDismiss = vi.fn();
+        renderSelector({
+          selectedModel: 'sonnet',
+          replacementNotice: { fromModel: 'opus', toModel: 'sonnet' },
+          onDismissReplacementNotice: onDismiss,
+        });
+
+        const status = screen.getByRole('status');
+        expect(status.textContent).toContain('Claude Opus retired');
+        expect(status.textContent).toContain('Claude Sonnet');
+
+        // Explicit close button dismisses immediately
+        fireEvent.click(screen.getByRole('button', { name: 'Dismiss model replacement notice' }));
+        expect(onDismiss).toHaveBeenCalledTimes(1);
+
+        // Opening the model menu also dismisses
+        fireEvent.click(trigger());
+        expect(onDismiss).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('auto-dismisses the replacement bubble after the timeout', () => {
+      vi.useFakeTimers();
+      try {
+        const onDismiss = vi.fn();
+        renderSelector({
+          selectedModel: 'sonnet',
+          replacementNotice: { fromModel: 'opus', toModel: 'sonnet' },
+          onDismissReplacementNotice: onDismiss,
+        });
+        act(() => vi.advanceTimersByTime(5999));
+        expect(onDismiss).not.toHaveBeenCalled();
+        act(() => vi.advanceTimersByTime(1));
+        expect(onDismiss).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
 });

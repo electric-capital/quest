@@ -8,6 +8,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useCodeAndMathLoaded } from '../hooks/useCodeAndMath';
 import { useConversation } from '../hooks/useConversation';
 import { useMarkConversationViewed } from '../hooks/useConversationUnread';
+import { useAppConfig } from '../contexts/AppConfigContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useConversationModels } from '../contexts/ConversationModelsContext';
 import { useConversationSkills } from '../contexts/ConversationSkillsContext';
@@ -19,9 +20,12 @@ import type { MessageContent, ToolUseMessage as ToolUseMessageType, ToolResultMe
 import { MessageContentRenderer, markdownComponents, MarkdownWorkspaceContext } from './Message';
 import { ToolCallGroup } from './ToolCallGroup';
 import type { ToolCallGroupItem } from './ToolCallGroup';
-import { getProviderForModel } from '../constants/models';
+import {
+  getModelReplacement, getProviderForModel, resolveThinkingEffortFor,
+} from '../constants/models';
 import type { ModelVisibility } from '../constants/models';
 import { Composer } from './Composer';
+import type { ModelReplacementNotice } from './ModelSelector';
 import { ConvertToProjectModal } from './ConvertToProjectModal';
 import { ExpensiveResumeWarning } from './ExpensiveResumeWarning';
 import { UploadProgress, describeUpload, uploadPercent, type UploadStatus } from './UploadProgress';
@@ -167,18 +171,43 @@ export const ChatPanel = React.memo(function ChatPanel({ conversationId, onProje
     scrollToMessageIndex, setScrollToMessageIndex,
   } = useNavigationState();
   const { setQueuedSkillsForConversation, setLoadedSkillsForConversation } = useConversationSkills();
+  const { availableModelIds } = useAppConfig();
   const { enabledFeatures } = useAuth();
   const autoprojectsEnabled = enabledFeatures.includes(AUTOPROJECTS_FEATURE);
   const selectedModel = getModelForConversation(conversationId);
+
+  // Temporary bubble shown above the model switcher when an existing
+  // conversation's stored model is retired and automatically switched to its
+  // configured replacement. Shown once per conversation open.
+  const [modelReplacementNotice, setModelReplacementNotice] = useState<ModelReplacementNotice | null>(null);
+  const shownReplacementForConvRef = useRef<string | null>(null);
+  useEffect(() => {
+    setModelReplacementNotice(null);
+    shownReplacementForConvRef.current = null;
+  }, [conversationId]);
+  const dismissModelReplacementNotice = useCallback(() => {
+    setModelReplacementNotice(null);
+  }, []);
 
   // Callback to hydrate loaded skills when conversation is loaded from the server
   const handleLoadedSkills = useCallback((convId: string, skillIds: string[]) => {
     setLoadedSkillsForConversation(convId, skillIds);
   }, [setLoadedSkillsForConversation]);
 
-  // Callback to hydrate the per-conversation pick when loaded from the server
+  // Callback to hydrate the per-conversation pick when loaded from the server.
+  // If the stored model has a retirement replacement, hydrate the replacement
+  // (keeping its thinking effort only when the replacement lists it).
   const handleModelLoaded = useCallback((convId: string, model: string, thinkingEffort: string | null) => {
-    hydrateModelForConversation(convId, model, thinkingEffort);
+    const replacement = getModelReplacement(model);
+    if (replacement) {
+      hydrateModelForConversation(
+        convId,
+        replacement,
+        resolveThinkingEffortFor(replacement, thinkingEffort),
+      );
+    } else {
+      hydrateModelForConversation(convId, model, thinkingEffort);
+    }
   }, [hydrateModelForConversation]);
 
   // Public-project detection: when the loaded conversation reveals a
@@ -410,6 +439,27 @@ export const ChatPanel = React.memo(function ChatPanel({ conversationId, onProje
     }
   }, [isLoaded, messages.length, isProviderLocked, lockConversationProvider, conversationId, selectedModel]);
 
+  // When a revived conversation's stored model is retired with a configured
+  // replacement, switch the composer's selection to the replacement and surface
+  // a temporary bubble above the model switcher once per open. Watching
+  // availableModelIds ensures this also fires if config settles after load.
+  useEffect(() => {
+    if (!isLoaded || isReadOnly || !conversationModel) return;
+    const replacement = getModelReplacement(conversationModel);
+    if (!replacement) return;
+    if (shownReplacementForConvRef.current === conversationId) return;
+    shownReplacementForConvRef.current = conversationId;
+    hydrateModelForConversation(
+      conversationId,
+      replacement,
+      resolveThinkingEffortFor(replacement, getThinkingEffortForConversation(conversationId)),
+    );
+    setModelReplacementNotice({ fromModel: conversationModel, toModel: replacement });
+  }, [
+    isLoaded, isReadOnly, conversationId, conversationModel, availableModelIds,
+    hydrateModelForConversation, getThinkingEffortForConversation,
+  ]);
+
   // Scroll to a specific message when scrollToMessageIndex is set (from search navigation)
   useEffect(() => {
     if (scrollToMessageIndex !== null && isLoaded && containerRef.current) {
@@ -574,6 +624,7 @@ export const ChatPanel = React.memo(function ChatPanel({ conversationId, onProje
       _imageFiles?: File[],
       thinkingEffort: string | null = null,
     ) => {
+      setModelReplacementNotice(null);
       if (messages.length === 0) {
         persistDefaultModel(model, modelVisibility, thinkingEffort);
       }
@@ -981,6 +1032,8 @@ export const ChatPanel = React.memo(function ChatPanel({ conversationId, onProje
         slackThreadUrl={slackThreadUrl}
         isPublicProject={isPublicProject}
         readOnlyNotice={readOnlyNotice}
+        modelReplacementNotice={modelReplacementNotice}
+        onDismissModelReplacementNotice={dismissModelReplacementNotice}
       />
       )}
 

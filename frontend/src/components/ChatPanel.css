@@ -553,6 +553,75 @@
   min-width: 0;
 }
 
+/* Temporary floating bubble above the model switcher trigger when a revived
+   conversation's retired model was automatically switched to its replacement. */
+.model-replacement-bubble {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  width: max-content;
+  max-width: min(420px, calc(100vw - 2rem));
+  padding: 0.4rem 0.6rem;
+  border-radius: 8px;
+  background-color: #2a2a2a;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 0.75rem;
+  line-height: 1.35;
+  z-index: 102;
+  animation: model-bubble-in 0.16s ease-out;
+}
+
+.model-replacement-bubble::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 16px;
+  border-width: 5px;
+  border-style: solid;
+  border-color: #2a2a2a transparent transparent transparent;
+}
+
+.model-replacement-bubble-text strong {
+  color: rgba(255, 255, 255, 0.96);
+  font-weight: 600;
+}
+
+.model-replacement-bubble-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.55);
+  cursor: pointer;
+}
+
+.model-replacement-bubble-close:hover {
+  color: rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+@keyframes model-bubble-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .model-menu-trigger {
   display: flex;
   align-items: center;
@@ -1044,6 +1113,30 @@
     background-color: #ffffff;
     border-color: rgba(0, 0, 0, 0.1);
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  }
+
+  .model-replacement-bubble {
+    background-color: #ffffff;
+    border-color: rgba(0, 0, 0, 0.12);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+    color: rgba(0, 0, 0, 0.78);
+  }
+
+  .model-replacement-bubble::after {
+    border-color: #ffffff transparent transparent transparent;
+  }
+
+  .model-replacement-bubble-text strong {
+    color: rgba(0, 0, 0, 0.92);
+  }
+
+  .model-replacement-bubble-close {
+    color: rgba(0, 0, 0, 0.45);
+  }
+
+  .model-replacement-bubble-close:hover {
+    color: rgba(0, 0, 0, 0.85);
+    background: rgba(0, 0, 0, 0.06);
   }
 
   .model-menu-item:hover,

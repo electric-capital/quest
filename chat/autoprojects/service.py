@@ -194,16 +194,16 @@ class StartedRun:
 
 def _resolve_run_model(composer_model: Optional[str], autoproject: dict) -> str:
     """The run's model: the composer's pick, else the AutoProject's default, else
-    the server default, with the deprecated-model remap applied the way
-    ``run_conversation_turn`` applies it (so the run row records the model
-    that actually runs)."""
-    from chat.gemini_api.constants import _DEPRECATED_MODELS
+    the server default, with deprecated-model and retirement remapping applied
+    the way ``run_conversation_turn`` applies it (so the run row records the
+    model that actually runs)."""
+    from chat.gemini_api.turn_core import canonicalize_model
     from config.server_config import load_server_config
 
     model = composer_model or autoproject.get("model")
     if not model:
         model = load_server_config()["gemini"]["model"]
-    return _DEPRECATED_MODELS.get(model, model)
+    return canonicalize_model(model)
 
 
 async def start_run(

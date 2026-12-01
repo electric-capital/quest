@@ -47,11 +47,18 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import {
   formatModelPick, formatThinkingEffort, getModelDisplayName, getModelInfo, getTopLevelModels,
-  isDeprecatedModel, isModelAllowedFor,
+  isDeprecatedModel, isModelAllowedFor, isRetiredModel,
 } from '../constants/models';
 import type { ModelInfo, ModelVisibility } from '../constants/models';
 import { useFlyoutGrace } from '../hooks/useFlyoutGrace';
 import { useIsMobile } from '../hooks/useIsMobile';
+
+export interface ModelReplacementNotice {
+  fromModel: string;
+  toModel: string;
+}
+
+const REPLACEMENT_BUBBLE_MS = 6000;
 
 export interface ModelSelectorProps {
   /** Currently selected model id ('' allowed in the read-only case). */
@@ -83,6 +90,12 @@ export interface ModelSelectorProps {
    * open even though the sheet takes focus away from the textarea.
    */
   onOpenChange?: (open: boolean) => void;
+  /**
+   * Temporary bubble anchored above the trigger when a revived conversation's
+   * retired model was automatically switched to its replacement.
+   */
+  replacementNotice?: ModelReplacementNotice | null;
+  onDismissReplacementNotice?: () => void;
 }
 
 /** Where the third-level thinking flyout sits: right of the "All models"
@@ -104,6 +117,8 @@ export function ModelSelector({
   labelOverride,
   visibility = 'private',
   onOpenChange,
+  replacementNotice = null,
+  onDismissReplacementNotice,
 }: ModelSelectorProps) {
   const isMobile = useIsMobile();
   const [isOpen, setIsOpen] = useState(false);
@@ -126,8 +141,20 @@ export function ModelSelector({
   const sheetScrollTargetRef = useRef<HTMLButtonElement>(null);
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
+  const onDismissReplacementRef = useRef(onDismissReplacementNotice);
+  onDismissReplacementRef.current = onDismissReplacementNotice;
+
+  // Auto-dismiss the temporary model-replacement bubble after a short pause.
+  useEffect(() => {
+    if (!replacementNotice) return;
+    const timer = window.setTimeout(() => {
+      onDismissReplacementRef.current?.();
+    }, REPLACEMENT_BUBBLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [replacementNotice]);
 
   const open = useCallback(() => {
+    onDismissReplacementRef.current?.();
     const active = document.activeElement;
     restoreFocusRef.current = isMobile && active instanceof HTMLElement && active !== document.body
       ? active
@@ -247,11 +274,13 @@ export function ModelSelector({
   const selectionMissing = selectedModel !== ''
     && !models.some((m) => m.id === selectedModel);
   const selectedInfo = getModelInfo(selectedModel);
-  const missingSuffix = isDeprecatedModel(selectedModel)
-    ? ' (deprecated)'
-    : selectedInfo && !isModelAllowedFor(selectedInfo, visibility)
-      ? ' (not allowed here)'
-      : ' (no credentials)';
+  const missingSuffix = isRetiredModel(selectedModel)
+    ? ' (retired)'
+    : isDeprecatedModel(selectedModel)
+      ? ' (deprecated)'
+      : selectedInfo && !isModelAllowedFor(selectedInfo, visibility)
+        ? ' (not allowed here)'
+        : ' (no credentials)';
   const triggerLabel = labelOverride
     ?? (formatModelPick(selectedModel, selectedThinkingEffort) + (selectionMissing ? missingSuffix : ''));
 
@@ -353,6 +382,26 @@ export function ModelSelector({
 
   return (
     <div className="model-menu-container" ref={containerRef}>
+      {replacementNotice && !isOpen && (
+        <div
+          className="model-replacement-bubble"
+          role="status"
+          aria-live="polite"
+        >
+          <span className="model-replacement-bubble-text">
+            {getModelDisplayName(replacementNotice.fromModel)} retired — switched to{' '}
+            <strong>{getModelDisplayName(replacementNotice.toModel)}</strong>
+          </span>
+          <button
+            type="button"
+            className="model-replacement-bubble-close"
+            onClick={() => onDismissReplacementNotice?.()}
+            aria-label="Dismiss model replacement notice"
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
       <button
         type="button"
         id="model-select"

@@ -40,8 +40,9 @@ logger = logging.getLogger(__name__)
 
 
 def canonicalize_model(model: str) -> str:
-    """Remap any deprecated model alias to its canonical replacement ID."""
-    return _DEPRECATED_MODELS.get(model, model)
+    """Remap deprecated aliases and admin-retired models to their replacements."""
+    resolved = _DEPRECATED_MODELS.get(model, model)
+    return model_selection.resolve_model_replacement(resolved)
 
 
 def check_model_policy(model: str, *, public: bool = False) -> Optional[str]:

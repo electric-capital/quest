@@ -46,7 +46,7 @@
 
 .model-selection-table th,
 .model-selection-table td {
-  padding: 0.375rem 0.5rem;
+  padding: 0.375rem 0.35rem;
   text-align: left;
   vertical-align: middle;
   border-bottom: 1px solid var(--border);
@@ -81,28 +81,197 @@
 }
 
 .model-selection-col-model {
-  width: 30%;
+  width: 34%;
+  min-width: 10.5rem;
   max-width: 0; /* let the id line ellipsize instead of widening the column */
 }
 
 .model-selection-col-slot {
-  width: 4.5rem;
+  width: 3.75rem;
   white-space: nowrap;
 }
 
 .model-selection-col-descriptor {
-  min-width: 9rem;
+  min-width: 7.5rem;
 }
 
 .model-selection-col-effort {
-  width: 7rem;
-  min-width: 7rem;
+  width: 6.25rem;
+  min-width: 6.25rem;
   white-space: nowrap;
 }
 
 .model-selection-col-check {
-  width: 3.5rem;
+  width: 3rem;
   text-align: center !important;
+}
+
+.model-selection-col-actions {
+  width: 1.75rem;
+  text-align: right !important;
+  padding-left: 0.125rem !important;
+  padding-right: 0.125rem !important;
+}
+
+/* Row kebab menu (matches InferenceProvidersSection's kebab styling) */
+.model-selection-kebab {
+  position: relative;
+  display: inline-flex;
+  justify-content: flex-end;
+}
+
+.model-selection-kebab-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.model-selection-kebab-btn:hover:not(:disabled),
+.model-selection-kebab-btn[aria-expanded="true"] {
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
+.model-selection-kebab-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.model-selection-kebab-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 30;
+  min-width: 120px;
+  padding: 0.25rem;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-raised);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+  text-align: left;
+}
+
+.model-selection-kebab-item {
+  display: block;
+  width: 100%;
+  padding: 0.4rem 0.6rem;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.8125rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.model-selection-kebab-item:hover:not(:disabled) {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.06));
+}
+
+/* Retired models section below the active table */
+.model-selection-retired {
+  margin-top: 1.5rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--border-strong);
+}
+
+.model-selection-retired-heading {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--text);
+  margin: 0 0 0.25rem;
+}
+
+.model-selection-retired-desc {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  margin: 0 0 0.75rem;
+}
+
+.model-selection-retired-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+
+.model-selection-retired-table th,
+.model-selection-retired-table td {
+  padding: 0.45rem 0.5rem;
+  text-align: left;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--border);
+}
+
+.model-selection-retired-table thead th {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.model-selection-retired-col-model {
+  width: 44%;
+  max-width: 0;
+}
+
+.model-selection-retired-col-replacement {
+  width: 44%;
+}
+
+.model-selection-retired-col-actions {
+  width: 12%;
+  text-align: right !important;
+  white-space: nowrap;
+}
+
+.model-selection-retired-badge {
+  flex: 0 0 auto;
+  display: inline-block;
+  padding: 0.0625rem 0.375rem;
+  border-radius: 999px;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.model-selection-retired-badge.in-use {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.model-selection-restore-btn {
+  padding: 0.25rem 0.6rem;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.model-selection-restore-btn:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--text-muted);
+}
+
+.model-selection-restore-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .model-selection-row.unavailable .model-selection-model-name {

@@ -746,6 +746,44 @@ def _instance_credentialed(instance_id: str, cache: dict[str, bool]) -> bool:
     return cache[instance_id]
 
 
+def session_state_group(model_or_spec: "str | ModelSpec | None") -> str | None:
+    """API session-state compatibility class for a model, or ``None`` if unknown.
+
+    Two models in the same class can share a serialized ``sdk_history.json``
+    session across a mid-conversation switch or retirement replacement without
+    losing history or failing API signature checks:
+
+    - ``openrouter`` -- every OpenAI chat-completions model (OpenRouter,
+      OpenAI, Fireworks, NEAR AI, TrustedRouter, self-hosted OpenAI/Ollama):
+      plain OpenAI-format JSON messages with no provider-bound signatures.
+    - ``gemini:vertex`` -- Gemini models on Vertex AI (thought signatures are
+      portable within Vertex, NOT across the Vertex / Developer API border).
+    - ``gemini:instance:<id>`` -- Gemini Developer API models on the same
+      configured instance.
+    - ``anthropic:vertex`` -- Claude models on Vertex AI (thinking blocks are
+      replayed or safely dropped server-side within Vertex, NOT portable to
+      the direct Anthropic API).
+    - ``anthropic:instance:<id>`` -- Claude models on the same direct
+      Anthropic API instance (newer Claude thinking blocks are account-bound).
+    """
+    spec = resolve_model(model_or_spec) if isinstance(model_or_spec, str) else model_or_spec
+    if spec is None:
+        return None
+    if spec.provider == "openrouter":
+        return "openrouter"
+    if spec.instance_id is None:
+        return f"{spec.provider}:vertex"
+    return f"{spec.provider}:instance:{spec.instance_id}"
+
+
+def are_models_session_compatible(source_model: str, target_model: str) -> bool:
+    """True when ``target_model`` can seamlessly continue an API session
+    started on ``source_model``."""
+    g1 = session_state_group(source_model)
+    g2 = session_state_group(target_model)
+    return g1 is not None and g1 == g2
+
+
 def get_configured_models() -> list[str]:
     """Return the model ids that are enabled AND whose credentials appear
     configured.
@@ -760,23 +798,26 @@ def get_configured_models() -> list[str]:
       endpoint -- ``instance_configured()``) and their per-model
       ``enabled`` flag.
 
-    Deprecated Vertex models are excluded regardless: they are still
-    runnable (existing conversations/routines keep working) but must not
-    be offered for new selection. That includes models whose
-    ``discontinued_on`` date has passed (no longer runnable at all).
+    Deprecated Vertex models and admin-retired models are excluded regardless:
+    they remain resolvable (existing conversations/routines keep working or
+    substitute their configured replacement) but must not be offered for new
+    selection. That includes models whose ``discontinued_on`` date has passed
+    (no longer runnable at all).
 
     This is the universe the health sweeps check (``run_startup_checks``);
     the picker goes through :func:`get_available_models`, which additionally
     drops models with a failing health verdict. Order matches
     :func:`list_model_specs`.
     """
+    from config.model_selection import is_model_retired, read_retired_models
     from config.server_config import load_server_config
 
     server_config = load_server_config()
+    retired = read_retired_models()
     key_cache: dict[str, bool] = {}
     configured = []
     for spec in list_model_specs():
-        if spec.deprecated or not spec.enabled:
+        if spec.deprecated or not spec.enabled or is_model_retired(spec.id, retired):
             continue
         if spec.instance_id is None:
             section = VERTEX_FAMILIES[spec.provider]["section"]
@@ -819,24 +860,34 @@ def get_available_models() -> list[str]:
 def public_model_catalog() -> list[dict]:
     """Model metadata for the frontend (``models`` on GET /app/api/config).
 
-    Every known model incl. deprecated/disabled ones, so the UI can still
-    label and size old conversations; selection is governed separately by
-    ``available_models``. Each entry also carries the thinking levels the
-    composer's model menu offers for the model (``thinking_efforts``, with
-    ``default_thinking_effort`` the one a conversation runs at when none is
-    picked) and the admin's Model Selection settings
-    (``config/model_selection.py``): the private and public top-level menu
-    slots + ``descriptor``, the level a slotted pick is fixed to
-    (``slot_effort``, cleared when the model no longer lists it) and the
-    ``allow_private`` / ``allow_public`` usage flags the composer filters
-    its menu by.
+    Every known model incl. deprecated/disabled/retired ones, so the UI can
+    still label, size, and remap old conversations; selection is governed
+    separately by ``available_models``. Each entry also carries the thinking
+    levels the composer's model menu offers for the model
+    (``thinking_efforts``, with ``default_thinking_effort`` the one a
+    conversation runs at when none is picked) and the admin's Model Selection
+    settings (``config/model_selection.py``): the private and public top-level
+    menu slots + ``descriptor``, the level a slotted pick is fixed to
+    (``slot_effort``, cleared when the model no longer lists it), the
+    ``allow_private`` / ``allow_public`` usage flags, and retirement metadata
+    (``retired``, ``replacement_model``).
     """
-    from config.model_selection import read_model_selection, selection_for
+    from config.model_selection import (
+        is_model_retired,
+        read_model_selection,
+        read_retired_models,
+        replacement_for,
+        selection_for,
+    )
 
     selection = read_model_selection()
+    retired = read_retired_models()
     catalog = []
+    seen: set[str] = set()
     for spec in list_model_specs():
+        seen.add(spec.id)
         entry = selection_for(spec.id, selection)
+        is_retired = is_model_retired(spec.id, retired)
         catalog.append({
             "id": spec.id,
             "display_name": spec.display_name,
@@ -844,14 +895,43 @@ def public_model_catalog() -> list[dict]:
             "provider_label": spec.provider_label,
             "max_input_tokens": spec.max_input_tokens,
             "deprecated": spec.deprecated,
+            "retired": is_retired,
+            "replacement_model": replacement_for(spec.id, retired),
             "thinking_efforts": list(spec.thinking_efforts),
             "default_thinking_effort": spec.thinking_effort,
-            "slot": entry["slot"],
-            "public_slot": entry["public_slot"],
+            "slot": None if is_retired else entry["slot"],
+            "public_slot": None if is_retired else entry["public_slot"],
             "descriptor": entry["descriptor"],
             "slot_effort": resolve_thinking_effort(spec, entry["slot_effort"]),
             "allow_private": entry["allow_private"],
             "allow_public": entry["allow_public"],
+        })
+    # Also surface any retired model not present in list_model_specs()
+    # (e.g. an instance model that was removed from Inference Providers after
+    # conversations already used it), so the frontend still knows its name and
+    # configured replacement.
+    for retired_id in retired:
+        if retired_id in seen:
+            continue
+        seen.add(retired_id)
+        spec = resolve_model(retired_id)
+        catalog.append({
+            "id": retired_id,
+            "display_name": spec.display_name if spec else retired_id,
+            "provider": spec.provider if spec else "openrouter",
+            "provider_label": spec.provider_label if spec else "",
+            "max_input_tokens": spec.max_input_tokens if spec else 0,
+            "deprecated": True,
+            "retired": True,
+            "replacement_model": replacement_for(retired_id, retired),
+            "thinking_efforts": [],
+            "default_thinking_effort": None,
+            "slot": None,
+            "public_slot": None,
+            "descriptor": "",
+            "slot_effort": None,
+            "allow_private": True,
+            "allow_public": True,
         })
     return catalog
 

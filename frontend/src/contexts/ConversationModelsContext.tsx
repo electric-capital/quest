@@ -10,7 +10,7 @@
 
 import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
 import {
-  DEPRECATED_MODEL_MAP, DEFAULT_MODEL_ID, isModelSelectableFor, resolveFallbackModel, resolveThinkingEffortFor,
+  DEFAULT_MODEL_ID, isModelSelectableFor, resolveEffectiveModel, resolveFallbackModel, resolveThinkingEffortFor,
 } from '../constants/models';
 import type { ModelPick, ModelVisibility } from '../constants/models';
 import { HOME_DRAFT_KEY } from '../constants/drafts';
@@ -46,7 +46,7 @@ export function resolveDefaultPick(
 ): ModelPick {
   for (const { model: raw, thinkingEffort } of candidates) {
     if (!raw) continue;
-    const remapped = DEPRECATED_MODEL_MAP[raw] || raw;
+    const remapped = resolveEffectiveModel(raw);
     if (isModelSelectableFor(remapped, visibility, availableIds)) {
       return { model: remapped, thinkingEffort: resolveThinkingEffortFor(remapped, thinkingEffort) };
     }
@@ -242,7 +242,7 @@ export function ConversationModelsProvider({ children }: { children: React.React
 
   const getModelForConversation = useCallback((conversationId: string) => {
     const raw = conversationModels[conversationId] || defaultModel;
-    return DEPRECATED_MODEL_MAP[raw] || raw;
+    return resolveEffectiveModel(raw);
   }, [conversationModels, defaultModel]);
 
   const getThinkingEffortForConversation = useCallback((conversationId: string) => {

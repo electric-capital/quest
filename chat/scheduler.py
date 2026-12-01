@@ -387,7 +387,10 @@ async def _execute_scheduled_run(app, schedule: dict, routine: dict, run_id: str
     project_id = routine["project_id"]
     user_id = routine["user_id"]
     prompt = routine["prompt"]
+    from chat.gemini_api.turn_core import canonicalize_model
     routine_model = routine.get("model")
+    if routine_model:
+        routine_model = canonicalize_model(routine_model)
 
     logger.info(
         "[scheduler] Executing scheduled run: routine=%s, project=%s, user=%d, type=%s",

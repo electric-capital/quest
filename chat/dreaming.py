@@ -218,6 +218,7 @@ def resolve_dream_model(settings: dict) -> tuple[str, Optional[str], bool]:
     than skipping the night. The thinking level is kept only when the
     chosen model lists it. Raises DreamingUnavailable with no candidate.
     """
+    from chat.gemini_api.turn_core import canonicalize_model
     from chat.llm.config import resolve_model, resolve_thinking_effort
 
     candidates = dreamable_models()
@@ -227,9 +228,10 @@ def resolve_dream_model(settings: dict) -> tuple[str, Optional[str], bool]:
             "and allowed in private conversations."
         )
     pinned = settings.get("model")
+    effective_pinned = canonicalize_model(pinned) if pinned else None
     automatic = True
-    if pinned and pinned in candidates:
-        model = pinned
+    if effective_pinned and effective_pinned in candidates:
+        model = effective_pinned
         automatic = False
     else:
         if pinned:

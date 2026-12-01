@@ -38,7 +38,7 @@ import { ConvertToProjectModal } from './ConvertToProjectModal';
 import { ProjectSettingsModal } from './ProjectSettingsModal';
 import { NewRoutineModal } from './NewRoutineModal';
 import { RoutineSettingsModal } from './RoutineSettingsModal';
-import { DEPRECATED_MODEL_MAP } from '../constants/models';
+import { resolveEffectiveModel } from '../constants/models';
 import { seedNewConversation } from '../utils/newConversation';
 import { useTopLevelConversations } from '../hooks/useTopLevelConversations';
 import { useProjectConversations } from '../hooks/useProjectConversations';
@@ -416,7 +416,7 @@ export const Sidebar = React.memo(function Sidebar({
 
       // 3. Set the model for this conversation if the routine specifies one
       if (routine.model) {
-        const effectiveModel = DEPRECATED_MODEL_MAP[routine.model] || routine.model;
+        const effectiveModel = resolveEffectiveModel(routine.model);
         setModelForConversation(response.id, effectiveModel);
       }
 

@@ -39,15 +39,17 @@ async def _dreaming_view(user: dict) -> dict:
     from chat.llm.config import get_available_models, get_configured_models, list_model_specs
     from config.dreaming import read_dreaming_settings
     from config.feature_gates import FEATURE_DREAMING, dreaming_enabled_for, is_feature_enabled
+    from config.model_selection import is_model_retired, read_retired_models
     from db.dream_run_store import list_recent_runs
     from db.user_store import get_users_by_ids
 
     settings = read_dreaming_settings()
+    retired = read_retired_models()
     configured = set(get_configured_models())
     available = set(get_available_models())
     models = []
     for spec in list_model_specs():
-        if spec.deprecated or not spec.enabled:
+        if spec.deprecated or not spec.enabled or is_model_retired(spec.id, retired):
             continue
         reason = _unavailable_reason(spec, configured, available)
         models.append({
@@ -116,13 +118,13 @@ async def admin_update_dreaming(
     _require_admin(user)
     from chat.llm.config import resolve_model, resolve_thinking_effort
     from config.dreaming import normalize_settings, save_dreaming_settings
-    from config.model_selection import is_model_allowed
+    from config.model_selection import is_model_allowed, is_model_retired
 
     settings = normalize_settings(body.model_dump())
     spec = None
     if settings["model"] is not None:
         spec = resolve_model(settings["model"])
-        if spec is None or spec.deprecated:
+        if spec is None or spec.deprecated or is_model_retired(spec.id):
             raise HTTPException(
                 status_code=400,
                 detail={"error": "unknown_model", "message": f"Unknown model: {settings['model']}"},
