@@ -16,7 +16,7 @@ All work lands on `main` through pull requests -- never commit directly to `main
 
 ## Key Files
 
-- `tests/test_syntax.py` -- Parametrized pytest syntax check: walks the project tree and compiles every `.py` file with `py_compile`, one test per file
+- `tests/test_syntax.py` -- Pytest syntax check: walks the project tree and compiles every `.py` file in memory with `compile()`, grouped by top-level directory
 - `tests/` -- Core functional test modules, one per feature area (e.g. `test_edit_workspace_file.py` for the edit tool); browse the directory for the current set
 - `plugins/<name>/tests/` -- Each plugin's own test suite (see "Plugin tests" below)
 - `tests/migration_support.py` -- The `deployment` fixture behind the `tests/test_*_migration.py` end-to-end Alembic tests: a prod-mode deployment in a temp data dir (env, `config.paths`, encryption key cache, ORM store bindings) that `alembic.command` runs against in the test process with `PRAGMA synchronous=OFF` and a per-worker snapshot cache for explicit past revisions (`"head"` and `cached=False` run uncached); the module docstring has the mechanics
@@ -31,9 +31,9 @@ All work lands on `main` through pull requests -- never commit directly to `main
 uv run pytest tests/
 ```
 
-`tests/test_syntax.py` walks the project tree starting from the repository root, compiles every `.py` file with `py_compile.compile(doraise=True)`, and skips the excluded directories defined in its `EXCLUDED_DIRS`: `.venv`, `venv`, `__pycache__`, `.git`, `node_modules`, `data`, `.pytest_cache`, `devplans`. Compiled `.pyc` output goes to a temporary directory that is cleaned up automatically.
+`tests/test_syntax.py` walks the project tree starting from the repository root, compiles every `.py` file in memory with Python's built-in `compile(..., "exec", dont_inherit=True)` (no `.pyc` files written to disk), and skips the excluded directories defined in its `EXCLUDED_DIRS`. Files are grouped by top-level directory, and all syntax or encoding errors within a group are collected and reported together.
 
-Don't do you own py_compile checks. Those are not whitelisted commands and so will interrupt the user.
+Don't run standalone `py_compile` commands; those are not whitelisted commands and will interrupt the user. Run `tests/test_syntax.py` via pytest instead.
 
 ## Pytest Test Suite
 
@@ -179,7 +179,7 @@ The `v*` tag namespace is reserved for releases and protected on GitHub by the "
 
 ## Design Decisions
 
-**Why py_compile instead of a linter?**
+**Why built-in `compile()` instead of a linter?**
 Fast, zero-dependency syntax gate catching parse errors before production. Linting is a separate concern. Standard library only means it runs anywhere Python is installed.
 
 **Why exclude `data/` and `devplans/`?**

@@ -28,7 +28,7 @@ This document covers both the Simple API and the Raw API.
 | `tests/test_email_html_sanitizer.py` | Test suite for `sanitize_email_html()` / `convert_markdown_to_html()`: remote-image removal (markdown and raw `<img>`, `data:`/protocol-relative/`srcset`), `cid:` images kept, `style`/`<style>`/`<script>`/`<iframe>`/`<svg>`/conditional-comment removal, link scheme allow-list, formatting preservation, an end-to-end `/api/gmail-simple/send-self` MIME check, and an end-to-end `/api/gmail-simple/drafts` check that an attached image gets a `Content-ID` + inline disposition and the `cid:` reference survives in the HTML |
 | `tests/test_url_replacement.py` | Test suite for `replace_urls_with_identifiers()` covering simple links, images, linked images, bare URLs, threshold behavior, deduplication, edge cases, realistic newsletter conversion output, and a full-pipeline integration test through the three helpers |
 | `tests/test_gmail_draft_workspace_attachment.py` | Test suite for `_resolve_workspace_attachment()` covering the standalone and project-conversation cases (both read the conversation workspace), path-traversal and symlink-escape rejection, missing/non-regular files, MIME sniffing, and the `filename` override sanitization + basename fallback |
-| `tests/test_syntax.py` | Parametrized syntax validation test that runs as part of the pytest suite |
+| `tests/test_syntax.py` | Syntax validation test that runs as part of the pytest suite |
 | `auth/session.py` | `get_current_user` auth dependency (imported by `api/gmail/`) |
 | `auth/google_credentials.py` | `get_valid_service_credentials()` (service credential resolution using `google_services_oauth` exclusively), `make_authenticated_request()` |
 | `auth/config.py` | `GOOGLE_SERVICE_SCOPES` constant |
