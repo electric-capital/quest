@@ -189,9 +189,9 @@ async def _run_sub_agent(
 
     # Build sub-agent system prompt
     from api.instructions import get_user_connected_services
-    from chat.project_db import with_project_db_service
+    from chat.project_db import with_project_db_service_async
     from config.user_connections import build_connected_accounts_paragraph
-    connected_services = with_project_db_service(
+    connected_services = await with_project_db_service_async(
         get_user_connected_services(user), project_id,
     )
     # The sub-agent shares the parent's conversation: its prompt carries the

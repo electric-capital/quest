@@ -422,7 +422,9 @@ async def _run_resume(
                 log_prefix="[wait-resume]",
                 user=user,
             )
-        elif routine_id and not _routine_already_completed(conversation_id):
+        elif routine_id and not await asyncio.to_thread(
+            _routine_already_completed, conversation_id,
+        ):
             from chat.routine_runs import drive_routine_run
             await drive_routine_run(
                 run_turn,

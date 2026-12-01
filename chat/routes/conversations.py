@@ -338,7 +338,7 @@ async def get_conversation(conversation_id: str, user: dict = Depends(get_curren
 
     meta = await require_owned_conversation(user_id, conversation_id)
 
-    conversation = ChatStorage.get_conversation(conversation_id)
+    conversation = await read_conversation_with_retry(conversation_id)
     if not conversation:
         raise HTTPException(
             status_code=404,
@@ -379,7 +379,9 @@ async def get_conversation(conversation_id: str, user: dict = Depends(get_curren
     # Surface the sidebar title fields so the chat header can render the
     # same title (and its rename / archive state) the sidebar row shows.
     conversation["custom_name"] = meta.get("custom_name")
-    conversation["title"] = ChatStorage._resolve_list_title(conversation_id, meta)
+    conversation["title"] = ChatStorage._resolve_list_title(
+        conversation_id, meta, chat_data=conversation,
+    )
     conversation["archived"] = bool(meta.get("archived"))
 
     # For Slack-driven conversations, look up and expose the channel/thread

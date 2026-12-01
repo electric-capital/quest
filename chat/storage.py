@@ -26,10 +26,11 @@ chat_history.json write path: every writer replaces the file atomically
 with compact JSON (``write_json_atomic``), and every read-modify-write
 holds the conversation's file lock (``_transcript_file_lock``). Message appends run
 their read-modify-write in a worker thread, one at a time per
-conversation in call order (``_transcript_append_lock``); the few
-synchronous writers (notice flags, action-request status)
-take the same file lock on the event loop, so they never interleave with
-a threaded append.
+conversation in call order (``_transcript_append_lock``); async callers of
+the other writers (notice flags, action-request / connect-request /
+autoproject-question status) use the ``*_async`` wrappers so they also
+acquire the file lock off the event loop, never interleaving with a
+threaded append or stalling the loop on mutex contention.
 """
 
 import asyncio
@@ -861,15 +862,21 @@ class ChatStorage:
         return conversations
 
     @staticmethod
-    def _resolve_list_title(conversation_id: str, meta: Dict) -> str:
+    def _resolve_list_title(
+        conversation_id: str,
+        meta: Dict,
+        *,
+        chat_data: Optional[Dict] = None,
+    ) -> str:
         """Pick the sidebar title for a conversation row.
 
         ``custom_name`` wins when set; otherwise the cached ``auto_title``
         (populated by ``append_message`` on first user message). Legacy rows
         where ``auto_title`` is NULL but ``last_message_seq > 0`` fall back
-        to a file read so titles remain correct across the rollout window.
-        Rows with no on-disk file (corrupted) and no cached title display
-        the placeholder ``"New Chat"``.
+        to reading ``chat_data`` (when already loaded) or the on-disk file so
+        titles remain correct across the rollout window. Rows with no on-disk
+        file (corrupted) and no cached title display the placeholder
+        ``"New Chat"``.
         """
         custom = meta.get("custom_name")
         if custom:
@@ -883,12 +890,13 @@ class ChatStorage:
         # row that hasn't received its first user message.
         if not meta.get("last_message_seq"):
             return "New Chat"
-        chat_file = ChatStorage._get_chat_history_file(conversation_id)
-        try:
-            with open(chat_file, "r") as f:
-                chat_data = json.load(f)
-        except (FileNotFoundError, json.JSONDecodeError, KeyError):
-            return "New Chat"
+        if chat_data is None:
+            chat_file = ChatStorage._get_chat_history_file(conversation_id)
+            try:
+                with open(chat_file, "r") as f:
+                    chat_data = json.load(f)
+            except (FileNotFoundError, json.JSONDecodeError, KeyError):
+                return "New Chat"
         messages = chat_data.get("messages") or []
         for msg in messages:
             if msg.get("role") == "user":
@@ -1188,6 +1196,24 @@ class ChatStorage:
         )
 
     @staticmethod
+    async def update_connect_request_message_async(
+        conversation_id: str,
+        wait_handle_id: str,
+        status: str,
+    ) -> None:
+        """Async wrapper around :meth:`update_connect_request_message`.
+
+        Runs the ``_transcript_file_lock`` acquisition and file rewrite in a
+        worker thread so it never stalls the asyncio event loop.
+        """
+        await asyncio.to_thread(
+            ChatStorage.update_connect_request_message,
+            conversation_id=conversation_id,
+            wait_handle_id=wait_handle_id,
+            status=status,
+        )
+
+    @staticmethod
     def update_autoproject_question_message(
         conversation_id: str,
         wait_handle_id: str,
@@ -1207,6 +1233,20 @@ class ChatStorage:
                 msg.get("type") == "autoproject_question"
                 and msg.get("wait_handle_id") == wait_handle_id
             ),
+            fields,
+        )
+
+    @staticmethod
+    async def update_autoproject_question_message_async(
+        conversation_id: str,
+        wait_handle_id: str,
+        fields: Dict,
+    ) -> None:
+        """Async wrapper around :meth:`update_autoproject_question_message`."""
+        await asyncio.to_thread(
+            ChatStorage.update_autoproject_question_message,
+            conversation_id,
+            wait_handle_id,
             fields,
         )
 
@@ -1271,6 +1311,28 @@ class ChatStorage:
                 and msg.get("request_id") == request_id
             ),
             fields,
+        )
+
+    @staticmethod
+    async def update_action_request_message_async(
+        conversation_id: str,
+        request_id: int,
+        status: str,
+        result: Optional[Dict] = None,
+        feedback: Optional[str] = None,
+    ) -> None:
+        """Async wrapper around :meth:`update_action_request_message`.
+
+        Runs the ``_transcript_file_lock`` acquisition and file rewrite in a
+        worker thread so it never stalls the asyncio event loop.
+        """
+        await asyncio.to_thread(
+            ChatStorage.update_action_request_message,
+            conversation_id=conversation_id,
+            request_id=request_id,
+            status=status,
+            result=result,
+            feedback=feedback,
         )
 
     # ------------------------------------------------------------------
@@ -1391,6 +1453,24 @@ class ChatStorage:
                 return False
             write_json_atomic(chat_file, chat_data)
             return True
+
+    @staticmethod
+    async def set_conversation_flags_async(
+        conversation_id: str,
+        flags: Dict[str, bool],
+        only_if_unset: Optional[str] = None,
+    ) -> bool:
+        """Async wrapper around :meth:`set_conversation_flags`.
+
+        Runs the ``_transcript_file_lock`` acquisition and read-modify-write in
+        a worker thread so it never stalls the asyncio event loop.
+        """
+        return await asyncio.to_thread(
+            ChatStorage.set_conversation_flags,
+            conversation_id,
+            flags,
+            only_if_unset=only_if_unset,
+        )
 
     # ------------------------------------------------------------------
     # Loaded skills (per-conversation, manually loaded by user)
@@ -1989,41 +2069,20 @@ class ChatStorage:
     # ------------------------------------------------------------------
 
     @staticmethod
-    async def search_conversations(
-        user_id: int,
+    def _scan_conversations_for_query(
+        meta_rows: List[Dict],
         query: str,
-        max_results: int = 50,
-        max_per_conversation: int = 3,
-        include_routines: bool = False,
+        max_results: int,
+        max_per_conversation: int,
     ) -> Dict:
-        """Search across all conversations for a user by substring match.
+        """Synchronous transcript scan backing :meth:`search_conversations`.
 
-        Scans chat_history.json files for messages containing the query
-        (case-insensitive). Returns matching snippets with metadata.
-
-        Args:
-            user_id: User's integer ID.
-            query: Search query string (minimum 2 characters).
-            max_results: Maximum total results to return.
-            max_per_conversation: Maximum matches per conversation.
-            include_routines: Whether to scan conversations a routine
-                created (``routine_id`` set). Off by default so a routine
-                that runs daily does not fill the results with
-                near-identical hits. AutoProject run conversations are
-                never scanned (``list_conversations_meta`` default): a run
-                is read on its AutoProject's page.
-
-        Returns:
-            Dict with 'results', 'total_matches', and 'query' keys.
+        Runs in a worker thread via ``asyncio.to_thread`` so scanning a user's
+        full ``chat_history.json`` corpus never blocks the asyncio event loop.
         """
         import html as html_module
-        from db.conversation_store import list_conversations_meta
 
         query_lower = query.lower()
-        meta_rows = await list_conversations_meta(
-            user_id, include_archived=True, include_routines=include_routines,
-        )
-
         all_results = []
         total_matches = 0
 
@@ -2129,6 +2188,48 @@ class ChatStorage:
             "total_matches": total_matches,
             "query": query,
         }
+
+    @staticmethod
+    async def search_conversations(
+        user_id: int,
+        query: str,
+        max_results: int = 50,
+        max_per_conversation: int = 3,
+        include_routines: bool = False,
+    ) -> Dict:
+        """Search across all conversations for a user by substring match.
+
+        Scans chat_history.json files for messages containing the query
+        (case-insensitive) in a worker thread. Returns matching snippets with
+        metadata.
+
+        Args:
+            user_id: User's integer ID.
+            query: Search query string (minimum 2 characters).
+            max_results: Maximum total results to return.
+            max_per_conversation: Maximum matches per conversation.
+            include_routines: Whether to scan conversations a routine
+                created (``routine_id`` set). Off by default so a routine
+                that runs daily does not fill the results with
+                near-identical hits. AutoProject run conversations are
+                never scanned (``list_conversations_meta`` default): a run
+                is read on its AutoProject's page.
+
+        Returns:
+            Dict with 'results', 'total_matches', and 'query' keys.
+        """
+        from db.conversation_store import list_conversations_meta
+
+        meta_rows = await list_conversations_meta(
+            user_id, include_archived=True, include_routines=include_routines,
+        )
+        return await asyncio.to_thread(
+            ChatStorage._scan_conversations_for_query,
+            meta_rows,
+            query,
+            max_results,
+            max_per_conversation,
+        )
 
     @staticmethod
     async def create_project_conversation(
@@ -2272,6 +2373,44 @@ class ChatStorage:
         project_dir = ChatStorage.get_project_dir(project_id)
         if project_dir.exists():
             shutil.rmtree(project_dir)
+
+    @staticmethod
+    async def delete_project_workspace_async(project_id: str) -> None:
+        """Async wrapper around :meth:`delete_project_workspace`.
+
+        Runs recursive ``shutil.rmtree`` in a worker thread so deleting a large
+        project workspace never stalls the asyncio event loop.
+        """
+        await asyncio.to_thread(ChatStorage.delete_project_workspace, project_id)
+
+    @staticmethod
+    def delete_project_workspaces(project_ids: List[str]) -> None:
+        """Delete the workspace directories for multiple projects."""
+        for project_id in project_ids:
+            ChatStorage.delete_project_workspace(project_id)
+
+    @staticmethod
+    async def delete_project_workspaces_async(project_ids: List[str]) -> None:
+        """Delete multiple project workspace directories in a worker thread."""
+        if not project_ids:
+            return
+        await asyncio.to_thread(ChatStorage.delete_project_workspaces, project_ids)
+
+    @staticmethod
+    def delete_conversation_dirs(conversation_ids: List[str]) -> None:
+        """Delete the on-disk chat directories for multiple conversations."""
+        import shutil
+        for conversation_id in conversation_ids:
+            conv_dir = ChatStorage.get_conversation_dir(conversation_id)
+            if conv_dir.exists():
+                shutil.rmtree(conv_dir)
+
+    @staticmethod
+    async def delete_conversation_dirs_async(conversation_ids: List[str]) -> None:
+        """Delete multiple conversation directories in a worker thread."""
+        if not conversation_ids:
+            return
+        await asyncio.to_thread(ChatStorage.delete_conversation_dirs, conversation_ids)
 
     @staticmethod
     async def list_project_conversations(project_id: str, include_archived: bool = False) -> List[Dict]:

@@ -7,7 +7,10 @@ from pathlib import Path
 
 import aiosqlite
 
-from chat.project_db import project_db_retired_message, project_has_legacy_db
+from chat.project_db import (
+    project_db_retired_message,
+    project_has_legacy_db_async,
+)
 from chat.storage import ChatStorage
 
 
@@ -165,7 +168,7 @@ async def _handle_project_db_query(project_id: str | None, query: str) -> str:
             )
         })
 
-    if not project_has_legacy_db(project_id):
+    if not await project_has_legacy_db_async(project_id):
         return json.dumps({"error": project_db_retired_message()})
 
     if not query or not query.strip():

@@ -1,6 +1,8 @@
 """Google credential management and authenticated API requests."""
 
+import asyncio
 import logging
+import weakref
 from typing import Optional
 
 import httpx
@@ -20,6 +22,134 @@ from auth.config import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Per-(event loop) map of (user_email, token_field) -> asyncio.Lock so
+# concurrent token refreshes for the same user coalesce instead of issuing
+# duplicate blocking HTTPS requests, and locks never leak across event loops.
+_refresh_locks_by_loop: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[str, str], asyncio.Lock]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _get_refresh_lock(email: str, field: str) -> asyncio.Lock:
+    """Return the per-(email, field) asyncio.Lock for the running event loop."""
+    loop = asyncio.get_running_loop()
+    locks = _refresh_locks_by_loop.setdefault(loop, {})
+    key = (email, field)
+    lock = locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        locks[key] = lock
+    return lock
+
+
+def _build_google_credentials(
+    oauth_data: dict,
+    client_config: dict,
+    scopes: list[str],
+) -> Credentials:
+    """Construct a ``google.oauth2.credentials.Credentials`` from stored data."""
+    expiry = None
+    if oauth_data.get("expiry"):
+        try:
+            expiry = dateutil_parser.isoparse(oauth_data["expiry"])
+        except Exception:
+            pass
+
+    return Credentials(
+        token=oauth_data.get("access_token"),
+        refresh_token=oauth_data.get("refresh_token"),
+        token_uri=oauth_data.get("token_uri", "https://oauth2.googleapis.com/token"),
+        client_id=client_config.get("client_id"),
+        client_secret=client_config.get("client_secret"),
+        scopes=scopes,
+        expiry=expiry,
+    )
+
+
+async def _get_valid_google_credentials(
+    user: dict,
+    *,
+    field: str,
+    use_stored_scopes: bool,
+    label: str,
+    force_refresh: bool = False,
+) -> Optional[Credentials]:
+    """Load and, when needed, refresh a user's Google OAuth credentials.
+
+    Runs the blocking ``creds.refresh(GoogleRequest())`` HTTPS exchange in a
+    worker thread via ``asyncio.to_thread`` under a per-(user, field)
+    ``asyncio.Lock`` so concurrent callers coalesce onto a single refresh and
+    never stall the asyncio event loop.
+    """
+    oauth_data = user.get(field)
+    if not oauth_data:
+        return None
+
+    client_config = load_client_config()
+    scopes = oauth_data.get("scopes", SCOPES) if use_stored_scopes else SCOPES
+    creds = _build_google_credentials(oauth_data, client_config, scopes)
+
+    if not (force_refresh or creds.expired):
+        return creds if creds.valid else None
+
+    if not creds.refresh_token:
+        if creds.expired:
+            logger.warning(
+                "[OAuth] %s expired but no refresh token available for %s",
+                label, user["email"],
+            )
+        return creds if creds.valid else None
+
+    email = user["email"]
+    initial_access_token = oauth_data.get("access_token")
+    lock = _get_refresh_lock(email, field)
+    async with lock:
+        # Re-read the user dict in case another coroutine already refreshed
+        # this token while we waited for the lock.
+        current_oauth = user.get(field) or oauth_data
+        current_scopes = (
+            current_oauth.get("scopes", SCOPES) if use_stored_scopes else SCOPES
+        )
+        creds = _build_google_credentials(current_oauth, client_config, current_scopes)
+        token_rotated = bool(
+            current_oauth.get("access_token")
+            and current_oauth.get("access_token") != initial_access_token
+        )
+        if not creds.expired and creds.valid and (not force_refresh or token_rotated):
+            return creds
+        if not creds.refresh_token:
+            if creds.expired:
+                logger.warning(
+                    "[OAuth] %s expired but no refresh token available for %s",
+                    label, email,
+                )
+            return creds if creds.valid else None
+
+        try:
+            reason = "forced" if force_refresh else "expired"
+            logger.info("[OAuth] Refreshing %s %s for %s", reason, label.lower(), email)
+            await asyncio.to_thread(creds.refresh, GoogleRequest())
+
+            updated_oauth = {
+                **(user.get(field) or {}),
+                "access_token": creds.token,
+                "expiry": creds.expiry.isoformat() if creds.expiry else None,
+            }
+            await update_user_field(email, **{field: updated_oauth})
+
+            # Update the in-memory user dict so subsequent calls in the
+            # same session see the refreshed token without re-querying the DB.
+            user[field] = updated_oauth
+            logger.info("[OAuth] %s refreshed successfully for %s", label, email)
+        except Exception as e:
+            logger.warning("[OAuth] %s refresh failed for %s: %s", label, email, e)
+            return None
+
+    if not creds.valid:
+        return None
+
+    return creds
 
 
 def get_login_oauth_flow(redirect_uri: str) -> Flow:
@@ -67,60 +197,13 @@ async def get_valid_credentials(user: dict, force_refresh: bool = False) -> Opti
         user: User dictionary with oauth data
         force_refresh: If True, force a token refresh even if not expired
     """
-    oauth_data = user.get("google_oauth")
-    if not oauth_data:
-        return None
-
-    # Load client credentials from credentials.json
-    client_config = load_client_config()
-
-    # Parse expiry from stored data
-    expiry = None
-    if oauth_data.get("expiry"):
-        try:
-            expiry = dateutil_parser.isoparse(oauth_data["expiry"])
-        except Exception:
-            pass
-
-    creds = Credentials(
-        token=oauth_data.get("access_token"),
-        refresh_token=oauth_data.get("refresh_token"),
-        token_uri=oauth_data.get("token_uri", "https://oauth2.googleapis.com/token"),
-        client_id=client_config.get("client_id"),
-        client_secret=client_config.get("client_secret"),
-        scopes=SCOPES,
-        expiry=expiry
+    return await _get_valid_google_credentials(
+        user,
+        field="google_oauth",
+        use_stored_scopes=False,
+        label="Token",
+        force_refresh=force_refresh,
     )
-
-    # Check if token is expired (or force refresh) and refresh if possible
-    if (force_refresh or creds.expired) and creds.refresh_token:
-        try:
-            reason = "forced" if force_refresh else "expired"
-            logger.info("[OAuth] Refreshing %s token for %s", reason, user["email"])
-            creds.refresh(GoogleRequest())
-            # Update stored tokens
-            email = user["email"]
-            updated_oauth = {
-                **user.get("google_oauth", {}),
-                "access_token": creds.token,
-                "expiry": creds.expiry.isoformat() if creds.expiry else None,
-            }
-            await update_user_field(email, google_oauth=updated_oauth)
-
-            # Update the in-memory user dict so subsequent calls in the
-            # same session see the refreshed token without re-querying the DB.
-            user["google_oauth"] = updated_oauth
-            logger.info("[OAuth] Token refreshed successfully for %s", user["email"])
-        except Exception as e:
-            logger.warning("[OAuth] Token refresh failed for %s: %s", user["email"], e)
-            return None
-    elif creds.expired and not creds.refresh_token:
-        logger.warning("[OAuth] Token expired but no refresh token available for %s", user["email"])
-
-    if not creds.valid:
-        return None
-
-    return creds
 
 
 async def get_valid_service_credentials(user: dict, force_refresh: bool = False) -> Optional[Credentials]:
@@ -135,65 +218,13 @@ async def get_valid_service_credentials(user: dict, force_refresh: bool = False)
     Returns:
         Valid Credentials object, or None if authentication required
     """
-    # Use dedicated service tokens only
-    oauth_data = user.get("google_services_oauth")
-
-    if not oauth_data:
-        return None
-
-    client_config = load_client_config()
-
-    expiry = None
-    if oauth_data.get("expiry"):
-        try:
-            expiry = dateutil_parser.isoparse(oauth_data["expiry"])
-        except Exception:
-            pass
-
-    # Determine which scopes to use
-    scopes = oauth_data.get("scopes", SCOPES)
-
-    creds = Credentials(
-        token=oauth_data.get("access_token"),
-        refresh_token=oauth_data.get("refresh_token"),
-        token_uri=oauth_data.get("token_uri", "https://oauth2.googleapis.com/token"),
-        client_id=client_config.get("client_id"),
-        client_secret=client_config.get("client_secret"),
-        scopes=scopes,
-        expiry=expiry
+    return await _get_valid_google_credentials(
+        user,
+        field="google_services_oauth",
+        use_stored_scopes=True,
+        label="Service token",
+        force_refresh=force_refresh,
     )
-
-    if (force_refresh or creds.expired) and creds.refresh_token:
-        try:
-            reason = "forced" if force_refresh else "expired"
-            logger.info("[OAuth] Refreshing %s service token for %s", reason, user["email"])
-            creds.refresh(GoogleRequest())
-
-            # Update stored service tokens
-            email = user["email"]
-            field = "google_services_oauth"
-            current_oauth = user.get(field, {})
-            updated_oauth = {
-                **current_oauth,
-                "access_token": creds.token,
-                "expiry": creds.expiry.isoformat() if creds.expiry else None,
-            }
-            await update_user_field(email, **{field: updated_oauth})
-
-            # Update the in-memory user dict so subsequent calls in the
-            # same session see the refreshed token without re-querying the DB.
-            user[field] = updated_oauth
-            logger.info("[OAuth] Service token refreshed successfully for %s", user["email"])
-        except Exception as e:
-            logger.warning("[OAuth] Service token refresh failed for %s: %s", user["email"], e)
-            return None
-    elif creds.expired and not creds.refresh_token:
-        logger.warning("[OAuth] Service token expired but no refresh token for %s", user["email"])
-
-    if not creds.valid:
-        return None
-
-    return creds
 
 
 async def make_authenticated_request(

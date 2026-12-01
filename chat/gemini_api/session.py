@@ -6,6 +6,7 @@ via ``tool_wait_handles`` rows in the DB; the resume path in
 conversation continues across a server restart.
 """
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -383,7 +384,7 @@ async def cancel_pending_wait_handles_for_conversation(
     if cancelled:
         try:
             from chat.autoprojects.questions import mark_questions_cancelled
-            mark_questions_cancelled(cancelled)
+            await asyncio.to_thread(mark_questions_cancelled, cancelled)
         except Exception:
             logger.warning(
                 "[session] marking AutoProject questions cancelled failed "

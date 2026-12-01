@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import shutil
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -12,7 +11,7 @@ from chat.auth import get_current_user_cookie_or_apikey_checked
 from chat.conversation_access import require_owned_project
 from chat.docs import files as doc_files
 from chat.realtime import bus, events as realtime_events
-from chat.storage import ChatStorage
+from chat.storage import ChatStorage, read_conversation_with_retry
 from db import doc_store
 from db.project_store import (
     create_project,
@@ -194,8 +193,10 @@ async def create_project_from_conversation(
     # Files stay where they are. Make sure the conversation workspace dir
     # exists even for a conversation that never wrote a file; done before
     # the DB flip because it is harmless if the flip fails or races (409).
-    ChatStorage.get_conversation_workspace_root(body.conversation_id).mkdir(
-        parents=True, exist_ok=True,
+    await asyncio.to_thread(
+        ChatStorage.get_conversation_workspace_root(body.conversation_id).mkdir,
+        parents=True,
+        exist_ok=True,
     )
 
     updated = await set_conversation_project(user_id, body.conversation_id, project["id"])
@@ -212,7 +213,7 @@ async def create_project_from_conversation(
     # The flags are advisory (system prompt notice + legacy detection); a
     # failure to write them must never turn a completed conversion into a 500.
     try:
-        ChatStorage.set_conversation_flags(
+        await ChatStorage.set_conversation_flags_async(
             body.conversation_id,
             {"converted_from_standalone": True, "own_workspace": True},
         )
@@ -479,13 +480,12 @@ async def delete_user_project(
         )
 
     # Delete filesystem: project workspace
-    ChatStorage.delete_project_workspace(project_id)
+    await ChatStorage.delete_project_workspace_async(project_id)
 
     # Delete filesystem: each conversation's chat directory
-    for conv in conversations:
-        conv_dir = ChatStorage.get_conversation_dir(conv["id"])
-        if conv_dir.exists():
-            shutil.rmtree(conv_dir)
+    await ChatStorage.delete_conversation_dirs_async(
+        [conv["id"] for conv in conversations],
+    )
 
     return {"success": True}
 
@@ -616,7 +616,7 @@ async def get_project_conversation_endpoint(
             detail={"error": "not_found", "message": "Conversation not found in this project"},
         )
 
-    conversation = ChatStorage.get_conversation(conversation_id)
+    conversation = await read_conversation_with_retry(conversation_id)
     if not conversation:
         raise HTTPException(
             status_code=404,

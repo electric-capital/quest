@@ -17,6 +17,7 @@ Every handler shares one signature: ``async (ctx: ToolContext, args: dict)
 Provider-agnostic: uses LLMProvider interface for file upload operations.
 """
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass
@@ -619,7 +620,7 @@ async def _tool_load_gmail_attachment(ctx: ToolContext, args: dict) -> tuple[str
 async def _tool_list_skills(ctx: ToolContext, args: dict) -> str:
     return await _handle_list_skills(
         ctx.user["id"],
-        connected_services=_get_connected_services(ctx),
+        connected_services=await asyncio.to_thread(_get_connected_services, ctx),
         has_project=bool(ctx.project_id),
         is_autoproject_run=ctx.is_autoproject_run,
     )
@@ -628,7 +629,7 @@ async def _tool_list_skills(ctx: ToolContext, args: dict) -> str:
 async def _tool_search_skills(ctx: ToolContext, args: dict) -> str:
     return await _handle_search_skills(
         ctx.user["id"], args.get("keyword", ""),
-        connected_services=_get_connected_services(ctx),
+        connected_services=await asyncio.to_thread(_get_connected_services, ctx),
         has_project=bool(ctx.project_id),
         is_autoproject_run=ctx.is_autoproject_run,
     )
@@ -645,7 +646,7 @@ async def _tool_load_skills(ctx: ToolContext, args: dict) -> str:
     from chat.gemini_api.constants import get_proxy_base_url
     return await _handle_load_skills(
         ctx.user["id"], args.get("skill_ids", []),
-        connected_services=_get_connected_services(ctx),
+        connected_services=await asyncio.to_thread(_get_connected_services, ctx),
         has_project=bool(ctx.project_id),
         base_url=get_proxy_base_url(),
         api_key=ctx.user.get("api_key", ""),
