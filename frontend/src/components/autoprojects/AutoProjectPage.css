@@ -106,6 +106,10 @@
   border-bottom: 1px solid var(--border);
 }
 
+.autoproject-card-head--collapsed {
+  border-bottom: none;
+}
+
 .autoproject-card-title {
   margin: 0;
   font-size: 0.8125rem;
@@ -113,6 +117,46 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--text-secondary);
+}
+
+.autoproject-card-collapse-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: -0.25rem 0 -0.25rem -0.35rem;
+  padding: 0.25rem 0.45rem 0.25rem 0.25rem;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.autoproject-card-collapse-button:hover:not(:disabled) {
+  background-color: var(--hover);
+  color: var(--text);
+}
+
+.autoproject-card-collapse-button:disabled {
+  cursor: default;
+}
+
+.autoproject-card-collapse-button:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.autoproject-card-collapse-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.autoproject-card-collapse-button svg {
+  flex-shrink: 0;
+  color: var(--text-muted);
 }
 
 .autoproject-card-meta {

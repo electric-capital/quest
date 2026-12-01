@@ -237,7 +237,10 @@ DISABLED_BODY = {"detail": {
 
 DETAIL_KEYS = {
     "id", "title", "title_is_default", "archived", "brief", "brief_version",
-    "brief_updated_at", "brief_source", "brief_run_seq", "model", "thinking_effort",
+    "brief_updated_at", "brief_source", "brief_run_seq",
+    "agent_brief", "agent_brief_version", "agent_brief_updated_at",
+    "agent_brief_source", "agent_brief_run_seq",
+    "model", "thinking_effort",
     "run_count", "active_run", "event_seq", "unread_seq", "read_seq", "unread",
     "created_at", "updated_at", "last_activity_at",
 }
@@ -261,6 +264,12 @@ PER_ID_ROUTES = [
     ("GET", "/app/api/autoprojects/{id}/brief/versions/1", None),
     ("POST", "/app/api/autoprojects/{id}/brief/versions/1/restore",
      {"expected_brief_version": 1}),
+    ("PUT", "/app/api/autoprojects/{id}/agent-brief",
+     {"agent_brief": "x", "expected_agent_brief_version": 0}),
+    ("GET", "/app/api/autoprojects/{id}/agent-brief/versions", None),
+    ("GET", "/app/api/autoprojects/{id}/agent-brief/versions/1", None),
+    ("POST", "/app/api/autoprojects/{id}/agent-brief/versions/1/restore",
+     {"expected_agent_brief_version": 1}),
     ("GET", "/app/api/autoprojects/{id}/runs", None),
     ("POST", "/app/api/autoprojects/{id}/runs", None),
     ("DELETE", "/app/api/autoprojects/{id}/runs/{rid}", None),
@@ -586,7 +595,8 @@ class TestBrief:
         stored = _run(env.store.get_autoproject(uid(env), autoproject["id"]))
         assert env.published == [(uid(env), {
             "type": "autoproject_changed", "autoproject_id": autoproject["id"],
-            "event_seq": stored["event_seq"], "brief_version": 1, "active_run": None,
+            "event_seq": stored["event_seq"], "brief_version": 1,
+            "agent_brief_version": 0, "active_run": None,
         })]
 
     def test_stale_409_carries_current(self, env):
@@ -1192,6 +1202,13 @@ class TestOversizedIntegers:
         ("POST", "/app/api/autoprojects/{id}/brief/versions/1/restore",
          {"expected_brief_version": "BIG"}),
         ("PUT", "/app/api/autoprojects/{id}/brief", {"brief": "x", "expected_brief_version": "BIG"}),
+        ("GET", "/app/api/autoprojects/{id}/agent-brief/versions/{big}", None),
+        ("POST", "/app/api/autoprojects/{id}/agent-brief/versions/{big}/restore",
+         {"expected_agent_brief_version": 0}),
+        ("POST", "/app/api/autoprojects/{id}/agent-brief/versions/1/restore",
+         {"expected_agent_brief_version": "BIG"}),
+        ("PUT", "/app/api/autoprojects/{id}/agent-brief",
+         {"agent_brief": "x", "expected_agent_brief_version": "BIG"}),
         ("GET", "/app/api/autoprojects/{id}/runs?before_seq={big}", None),
         ("POST", "/app/api/autoprojects/{id}/read", {"seq": "BIG"}),
     ]
@@ -1210,7 +1227,76 @@ class TestOversizedIntegers:
         c = client(env)
         base = f"/app/api/autoprojects/{autoproject['id']}"
         assert c.get(f"{base}/brief/versions/{_MAX_INT}").status_code == 404
+        assert c.get(f"{base}/agent-brief/versions/{_MAX_INT}").status_code == 404
         assert c.get(f"{base}/runs", params={"before_seq": _MAX_INT}).status_code == 200
         assert c.post(f"{base}/read", json={"seq": _MAX_INT}).status_code == 200
         resp = c.put(f"{base}/brief", json={"brief": "x", "expected_brief_version": _MAX_INT})
         assert resp.status_code == 409 and detail(resp)["error"] == "stale_brief"
+        resp2 = c.put(
+            f"{base}/agent-brief",
+            json={"agent_brief": "x", "expected_agent_brief_version": _MAX_INT},
+        )
+        assert resp2.status_code == 409 and detail(resp2)["error"] == "stale_agent_brief"
+
+
+class TestAgentBrief:
+    def test_save_versions_conflict_and_restore(self, env):
+        from chat.autoprojects.constants import AUTOPROJECT_AGENT_BRIEF_MAX_CHARS
+
+        ap = make_autoproject(env)
+        c = client(env)
+        base = f"/app/api/autoprojects/{ap['id']}/agent-brief"
+
+        # Save v1
+        env.published.clear()
+        r1 = c.put(base, json={"agent_brief": "Folder: `f1`", "expected_agent_brief_version": 0})
+        assert r1.status_code == 200, r1.text
+        b1 = r1.json()
+        assert b1["agent_brief"] == "Folder: `f1`"
+        assert b1["agent_brief_version"] == 1
+        assert b1["agent_brief_source"] == "ui"
+        assert b1["agent_brief_run_seq"] is None
+        assert event_types(env) == ["autoproject_changed"]
+
+        # Stale write -> 409 stale_agent_brief with current
+        stale = c.put(base, json={"agent_brief": "Oops", "expected_agent_brief_version": 0})
+        assert stale.status_code == 409
+        d = stale.json()["detail"]
+        assert d["error"] == "stale_agent_brief"
+        assert d["current"]["agent_brief"] == "Folder: `f1`"
+        assert d["current"]["agent_brief_version"] == 1
+
+        # Too long -> 400 agent_brief_too_long
+        too_long = c.put(base, json={
+            "agent_brief": "x" * (AUTOPROJECT_AGENT_BRIEF_MAX_CHARS + 1),
+            "expected_agent_brief_version": 1,
+        })
+        assert too_long.status_code == 400
+        assert too_long.json()["detail"]["error"] == "agent_brief_too_long"
+
+        # Save v2
+        r2 = c.put(base, json={"agent_brief": "Folder: `f2`", "expected_agent_brief_version": 1})
+        assert r2.status_code == 200
+        assert r2.json()["agent_brief_version"] == 2
+
+        # List & get versions
+        versions = c.get(f"{base}/versions").json()["versions"]
+        assert [v["version"] for v in versions] == [2, 1]
+        v1 = c.get(f"{base}/versions/1")
+        assert v1.status_code == 200
+        assert v1.json()["content"] == "Folder: `f1`"
+        assert c.get(f"{base}/versions/99").status_code == 404
+
+        # Restore v1 -> v3
+        restored = c.post(f"{base}/versions/1/restore", json={"expected_agent_brief_version": 2})
+        assert restored.status_code == 200
+        body = restored.json()
+        assert body["agent_brief"] == "Folder: `f1`"
+        assert body["agent_brief_version"] == 3
+        assert body["agent_brief_source"] == "restore:1"
+
+        # AutoProject detail reflects current agent brief
+        det = c.get(f"/app/api/autoprojects/{ap['id']}").json()
+        assert det["agent_brief"] == "Folder: `f1`"
+        assert det["agent_brief_version"] == 3
+        assert det["agent_brief_source"] == "restore:1"

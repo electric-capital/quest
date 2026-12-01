@@ -667,17 +667,22 @@ _ROUTINE_NAMING_SECTION = """**Routine run:** This conversation is a routine run
 # in the ``## AutoProject`` section near the end of the prompt.
 _AUTOPROJECT_RUN_NAMING_SECTION = """**AutoProject run:** This conversation is one run of an AutoProject and has no name of its own: do not try to set a conversation name; go straight to the work in the user's message. How to finish the run, ask the user and hand off to the next run is in the `## AutoProject` section at the end of this prompt. If the title shown there is still just the start of the first prompt, give this AutoProject a short title through `complete_autoproject_run`'s `autoproject_title` (it is ignored once a title has been set; changing a set title needs the user's approval through the `rename_autoproject` action request)."""
 
-# The two loop-level tools of an AutoProject run, appended to the numbered tool
-# list (which then counts fifteen). Their own function declarations carry the
-# parameters; the ``## AutoProject`` section says when to call them.
+# The three loop-level tools of an AutoProject run, appended to the numbered
+# tool list (which then counts sixteen). Their own function declarations carry
+# the parameters; the ``## AutoProject`` section says when to call them.
 _AUTOPROJECT_RUN_TOOL_LINES = (
     "\n14. **complete_autoproject_run(summary, result, notes, brief?, "
     "expected_brief_version?, autoproject_title?)** -- Finish this run: saves "
-    "its log entry, applies the brief and ends the run. Call it directly, "
-    "not through `tool_call`."
+    "its log entry, applies the user-facing brief and ends the run. Call it "
+    "directly, not through `tool_call`."
     "\n15. **ask_autoproject_question(question, options?)** -- Ask the user one "
     "question on the AutoProject page and wait for the answer. Call it directly, "
     "not through `tool_call`."
+    "\n16. **update_autoproject_agent_brief(agent_brief, "
+    "expected_agent_brief_version?)** -- Replace the AutoProject's agent-facing "
+    "brief (internal notes, IDs, folder locations, schemas and conventions for "
+    "future runs). Does not end the run. Call it directly, not through "
+    "`tool_call`."
 )
 
 

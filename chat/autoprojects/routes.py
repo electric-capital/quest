@@ -102,6 +102,15 @@ class RestoreBriefRequest(BaseModel):
     expected_brief_version: StrictInt = Field(ge=0, le=_MAX_INT)
 
 
+class SetAgentBriefRequest(BaseModel):
+    agent_brief: str
+    expected_agent_brief_version: StrictInt = Field(ge=0, le=_MAX_INT)
+
+
+class RestoreAgentBriefRequest(BaseModel):
+    expected_agent_brief_version: StrictInt = Field(ge=0, le=_MAX_INT)
+
+
 class AnswerQuestionRequest(BaseModel):
     answer: Any = None
 
@@ -308,6 +317,76 @@ async def restore_brief_version_endpoint(
     except AutoProjectStoreError as exc:
         raise autoproject_http_exception(exc) from exc
     return await views.build_brief_state(autoproject_id, state)
+
+
+# ---------------------------------------------------------------------------
+# Agent brief
+# ---------------------------------------------------------------------------
+
+
+@router.put("/autoprojects/{autoproject_id}/agent-brief")
+async def set_agent_brief_endpoint(
+    autoproject_id: str,
+    body: SetAgentBriefRequest,
+    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+):
+    """Save the user's agent-brief edit (allowed while a run is active)."""
+    await require_autoproject_for_route(user, autoproject_id)
+    try:
+        state = await service.set_agent_brief(
+            user,
+            autoproject_id,
+            body.agent_brief,
+            expected_agent_brief_version=body.expected_agent_brief_version,
+        )
+    except AutoProjectStoreError as exc:
+        raise autoproject_http_exception(exc) from exc
+    return await views.build_agent_brief_state(autoproject_id, state)
+
+
+@router.get("/autoprojects/{autoproject_id}/agent-brief/versions")
+async def list_agent_brief_versions_endpoint(
+    autoproject_id: str,
+    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+):
+    """The stored agent-brief versions, newest first."""
+    await require_autoproject_for_route(user, autoproject_id)
+    return {"versions": await views.build_agent_brief_versions(autoproject_id)}
+
+
+@router.get("/autoprojects/{autoproject_id}/agent-brief/versions/{version}")
+async def get_agent_brief_version_endpoint(
+    autoproject_id: str,
+    version: Annotated[int, Path(le=_MAX_INT)],
+    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+):
+    """One stored agent-brief version with its full text."""
+    await require_autoproject_for_route(user, autoproject_id)
+    try:
+        return await views.build_agent_brief_version(autoproject_id, version)
+    except AutoProjectStoreError as exc:
+        raise autoproject_http_exception(exc) from exc
+
+
+@router.post("/autoprojects/{autoproject_id}/agent-brief/versions/{version}/restore")
+async def restore_agent_brief_version_endpoint(
+    autoproject_id: str,
+    version: Annotated[int, Path(le=_MAX_INT)],
+    body: RestoreAgentBriefRequest,
+    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+):
+    """Write a stored agent-brief version's text as a new version."""
+    await require_autoproject_for_route(user, autoproject_id)
+    try:
+        state = await service.restore_agent_brief(
+            user,
+            autoproject_id,
+            version,
+            expected_agent_brief_version=body.expected_agent_brief_version,
+        )
+    except AutoProjectStoreError as exc:
+        raise autoproject_http_exception(exc) from exc
+    return await views.build_agent_brief_state(autoproject_id, state)
 
 
 # ---------------------------------------------------------------------------

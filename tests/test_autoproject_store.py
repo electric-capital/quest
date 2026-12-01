@@ -849,18 +849,21 @@ def test_freeze_run_context(env):
         other = await env.finished(ap["id"])
         run = await env.start(ap["id"])
         assert await store.get_run_context(run["id"]) is None
-        assert await store.freeze_run_context(run["id"], context="first", brief_version=2) == (
-            "first", 2,
-        )
+        assert await store.freeze_run_context(
+            run["id"], context="first", brief_version=2, agent_brief_version=1,
+        ) == ("first", 2, 1)
         # First writer wins, whatever later callers pass.
-        assert await store.freeze_run_context(run["id"], context="second", brief_version=5) == (
-            "first", 2,
-        )
-        assert await store.get_run_context(run["id"]) == ("first", 2)
+        assert await store.freeze_run_context(
+            run["id"], context="second", brief_version=5, agent_brief_version=4,
+        ) == ("first", 2, 1)
+        assert await store.get_run_context(run["id"]) == ("first", 2, 1)
         frozen = await store.get_run(run["id"])
-        assert frozen["context_brief_version"] == 2 and "context" not in frozen
+        assert frozen["context_brief_version"] == 2 and frozen["context_agent_brief_version"] == 1
+        assert "context" not in frozen
         # Freezing does not care about the run's status.
-        assert await store.freeze_run_context(other["id"], context="", brief_version=0) == ("", 0)
+        assert await store.freeze_run_context(other["id"], context="", brief_version=0) == (
+            "", 0, 0,
+        )
 
         with pytest.raises(store.AutoProjectRunNotFoundError):
             await store.freeze_run_context(str(uuid.uuid4()), context="x", brief_version=0)
@@ -870,6 +873,8 @@ def test_freeze_run_context(env):
             {"context": "x", "brief_version": -1},
             {"context": "x", "brief_version": True},
             {"context": "x", "brief_version": "1"},
+            {"context": "x", "brief_version": 0, "agent_brief_version": -1},
+            {"context": "x", "brief_version": 0, "agent_brief_version": True},
         ]
         for kwargs in bad:
             with pytest.raises(ValueError):

@@ -561,6 +561,48 @@ async def restore_brief(
     return state
 
 
+async def set_agent_brief(
+    user: dict, autoproject_id: str, agent_brief: Any, *, expected_agent_brief_version: int,
+) -> dict:
+    """The user's agent-brief edit (``PUT /autoprojects/{id}/agent-brief``),
+    allowed while a run is active. Publishes ``autoproject_changed``.
+
+    Returns:
+        ``{agent_brief, agent_brief_version, agent_brief_updated_at}`` after
+        the write.
+
+    Raises:
+        AutoProjectsDisabledError, AutoProjectNotFoundError, StaleAgentBriefError,
+        AutoProjectValidationError (``invalid_agent_brief``, ``agent_brief_too_long``).
+    """
+    await require_owned_autoproject(user, autoproject_id)
+    state = await autoproject_store.set_agent_brief(
+        autoproject_id,
+        agent_brief,
+        expected_agent_brief_version=expected_agent_brief_version,
+        source="ui",
+    )
+    await events.publish_autoproject_state(autoproject_id, list_changed=False)
+    return state
+
+
+async def restore_agent_brief(
+    user: dict, autoproject_id: str, version: int, *, expected_agent_brief_version: int,
+) -> dict:
+    """Write stored agent-brief version ``version`` as a new version (``POST
+    /autoprojects/{id}/agent-brief/versions/{version}/restore``). Publishes
+    ``autoproject_changed``.
+    """
+    await require_owned_autoproject(user, autoproject_id)
+    state = await autoproject_store.restore_agent_brief_version(
+        autoproject_id,
+        version,
+        expected_agent_brief_version=expected_agent_brief_version,
+    )
+    await events.publish_autoproject_state(autoproject_id, list_changed=False)
+    return state
+
+
 async def set_autoproject_archived(user: dict, autoproject_id: str, archived: bool) -> dict:
     """Archive or unarchive an AutoProject (``PUT /autoprojects/{id}/archive`` /
     ``unarchive``) and publish ``autoproject_changed`` and ``autoproject_list_changed``.

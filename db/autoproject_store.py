@@ -47,6 +47,7 @@ from sqlalchemy.orm import defer
 
 from chat.autoprojects.constants import (
     MAX_ACTIVE_AUTOPROJECTS_PER_USER,
+    AUTOPROJECT_AGENT_BRIEF_MAX_CHARS,
     AUTOPROJECT_BRIEF_MAX_CHARS,
     AUTOPROJECT_BRIEF_MAX_VERSIONS,
     AUTOPROJECT_CONTEXT_MAX_CHARS,
@@ -65,7 +66,14 @@ from chat.autoprojects.constants import (
     autoproject_not_found_message,
 )
 from db.engine import AsyncSessionLocal
-from db.models import Conversation, AutoProject, AutoProjectBriefVersion, AutoProjectRun, User
+from db.models import (
+    AutoProject,
+    AutoProjectAgentBriefVersion,
+    AutoProjectBriefVersion,
+    AutoProjectRun,
+    Conversation,
+    User,
+)
 
 # Fallback title when a first prompt has no text to cut one from.
 DEFAULT_AUTOPROJECT_TITLE = "Untitled AutoProject"
@@ -276,6 +284,31 @@ class BriefVersionNotFoundError(AutoProjectStoreError):
         self.version = version
 
 
+class StaleAgentBriefError(AutoProjectStoreError):
+    """``expected_agent_brief_version`` is not the agent brief's current version
+    (someone wrote it in between). ``current`` is ``{agent_brief,
+    agent_brief_version, agent_brief_updated_at}``."""
+
+    code = "stale_agent_brief"
+
+    def __init__(self, current: dict):
+        super().__init__(
+            "The agent brief was changed since it was loaded.",
+            details={"current": current},
+        )
+        self.current = current
+
+
+class AgentBriefVersionNotFoundError(AutoProjectStoreError):
+    """No stored agent brief version with that number (never written, or pruned)."""
+
+    code = "agent_brief_version_not_found"
+
+    def __init__(self, version: int):
+        super().__init__(f"Agent brief version not found: {version}")
+        self.version = version
+
+
 # ---------------------------------------------------------------------------
 # Validation (pure; callers may run these before writing anything)
 # ---------------------------------------------------------------------------
@@ -343,6 +376,25 @@ def validate_brief(content) -> str:
         raise AutoProjectValidationError("invalid_brief", "The brief must be a string.")
     return _check_len(
         content.strip(), AUTOPROJECT_BRIEF_MAX_CHARS, "brief_too_long", "The brief",
+    )
+
+
+def validate_agent_brief(content) -> str:
+    """Return the stripped agent brief (empty allowed).
+
+    Raises:
+        AutoProjectValidationError ``invalid_agent_brief`` (not a string) or
+            ``agent_brief_too_long`` (over ``AUTOPROJECT_AGENT_BRIEF_MAX_CHARS``).
+    """
+    if not isinstance(content, str):
+        raise AutoProjectValidationError(
+            "invalid_agent_brief", "The agent brief must be a string.",
+        )
+    return _check_len(
+        content.strip(),
+        AUTOPROJECT_AGENT_BRIEF_MAX_CHARS,
+        "agent_brief_too_long",
+        "The agent brief",
     )
 
 
@@ -468,6 +520,9 @@ def _autoproject_to_dict(autoproject: AutoProject) -> dict:
         "brief": autoproject.brief,
         "brief_version": autoproject.brief_version,
         "brief_updated_at": _iso(autoproject.brief_updated_at),
+        "agent_brief": autoproject.agent_brief,
+        "agent_brief_version": autoproject.agent_brief_version,
+        "agent_brief_updated_at": _iso(autoproject.agent_brief_updated_at),
         "model": autoproject.model,
         "thinking_effort": autoproject.thinking_effort,
         "archived": bool(autoproject.archived),
@@ -517,6 +572,8 @@ def _run_to_dict(run: AutoProjectRun, *, include_result: bool = True) -> dict:
         "model": run.model,
         "context_brief_version": run.context_brief_version,
         "brief_conflict_version": run.brief_conflict_version,
+        "context_agent_brief_version": run.context_agent_brief_version,
+        "agent_brief_conflict_version": run.agent_brief_conflict_version,
         "started_at": _iso(run.started_at),
         "finished_at": _iso(run.finished_at),
     })
@@ -539,6 +596,16 @@ def _brief_state(autoproject: AutoProject) -> dict:
         "brief": autoproject.brief,
         "brief_version": autoproject.brief_version,
         "brief_updated_at": _iso(autoproject.brief_updated_at),
+    }
+
+
+def _agent_brief_state(autoproject: AutoProject) -> dict:
+    """The agent brief part of an AutoProject: ``{agent_brief,
+    agent_brief_version, agent_brief_updated_at}``."""
+    return {
+        "agent_brief": autoproject.agent_brief,
+        "agent_brief_version": autoproject.agent_brief_version,
+        "agent_brief_updated_at": _iso(autoproject.agent_brief_updated_at),
     }
 
 
@@ -1282,40 +1349,76 @@ async def save_run_entry(
         return _run_to_dict(await db.get(AutoProjectRun, run_id, populate_existing=True))
 
 
-async def get_run_context(run_id: str) -> Optional[tuple[str, int]]:
+async def set_run_agent_brief_conflict(
+    run_id: str, conflict_version: Optional[int],
+) -> dict:
+    """Record (or clear) the ``agent_brief_version`` an
+    ``agent_brief_conflict`` result handed an active run.
+
+    ``status``, ``finished_at`` and the AutoProject's ``event_seq`` are left
+    alone. Raises ``AutoProjectRunNotFoundError`` or
+    ``AutoProjectRunFinishedError``.
+    """
+    value = None if conflict_version is None else int(conflict_version)
+    async with AsyncSessionLocal() as db:
+        result_proxy = await db.execute(
+            update(AutoProjectRun)
+            .where(
+                AutoProjectRun.id == run_id,
+                AutoProjectRun.status.in_(AUTOPROJECT_RUN_ACTIVE_STATUSES),
+            )
+            .values({AutoProjectRun.agent_brief_conflict_version: value})
+            .execution_options(synchronize_session=False)
+        )
+        if result_proxy.rowcount != 1:
+            await db.rollback()
+            run = await db.get(AutoProjectRun, run_id, populate_existing=True)
+            if run is None:
+                raise AutoProjectRunNotFoundError(run_id)
+            raise AutoProjectRunFinishedError(run_id, run.status)
+        await db.commit()
+        return _run_to_dict(await db.get(AutoProjectRun, run_id, populate_existing=True))
+
+
+async def get_run_context(run_id: str) -> Optional[tuple[str, int, int]]:
     """The run's frozen starting context as ``(context,
-    context_brief_version)``, or None when it is not frozen yet or the run
-    is missing."""
+    context_brief_version, context_agent_brief_version)``, or None when it is
+    not frozen yet or the run is missing."""
     async with AsyncSessionLocal() as db:
         row = (await db.execute(
-            select(AutoProjectRun.context, AutoProjectRun.context_brief_version)
+            select(
+                AutoProjectRun.context,
+                AutoProjectRun.context_brief_version,
+                AutoProjectRun.context_agent_brief_version,
+            )
             .where(AutoProjectRun.id == run_id)
         )).first()
     if row is None or row[0] is None or row[1] is None:
         return None
-    return row[0], row[1]
+    return row[0], row[1], (row[2] if row[2] is not None else 0)
 
 
 async def freeze_run_context(
-    run_id: str, *, context: str, brief_version: int,
-) -> tuple[str, int]:
+    run_id: str, *, context: str, brief_version: int, agent_brief_version: int = 0,
+) -> tuple[str, int, int]:
     """Freeze the run's starting context: the ``## AutoProject`` block its system
-    prompt is built with and the brief version that block shows.
+    prompt is built with and the brief and agent-brief versions that block shows.
 
-    One compare-and-set UPDATE that writes both columns only while
-    ``context`` is still NULL, so the first writer wins and the frozen pair
+    One compare-and-set UPDATE that writes the columns only while
+    ``context`` is still NULL, so the first writer wins and the frozen tuple
     never changes afterwards; a later (or concurrent, losing) caller gets
-    the pair that is stored. The run's status is not checked: freezing is
+    the tuple that is stored. The run's status is not checked: freezing is
     part of building a turn, whatever the run's state.
 
     Returns:
-        The ``(context, context_brief_version)`` stored on the row.
+        The ``(context, context_brief_version, context_agent_brief_version)``
+        stored on the row.
 
     Raises:
         AutoProjectRunNotFoundError.
         ValueError: ``context`` is not a string or is over
-            ``AUTOPROJECT_CONTEXT_MAX_CHARS``, or ``brief_version`` is not a
-            non-negative integer.
+            ``AUTOPROJECT_CONTEXT_MAX_CHARS``, or ``brief_version`` /
+            ``agent_brief_version`` is not a non-negative integer.
     """
     if not isinstance(context, str) or len(context) > AUTOPROJECT_CONTEXT_MAX_CHARS:
         raise ValueError(
@@ -1327,6 +1430,11 @@ async def freeze_run_context(
         or brief_version < 0
     ):
         raise ValueError("brief_version must be a non-negative integer.")
+    if (
+        isinstance(agent_brief_version, bool) or not isinstance(agent_brief_version, int)
+        or agent_brief_version < 0
+    ):
+        raise ValueError("agent_brief_version must be a non-negative integer.")
     async with AsyncSessionLocal() as db:
         result = await db.execute(
             update(AutoProjectRun)
@@ -1334,20 +1442,25 @@ async def freeze_run_context(
             .values({
                 AutoProjectRun.context: context,
                 AutoProjectRun.context_brief_version: brief_version,
+                AutoProjectRun.context_agent_brief_version: agent_brief_version,
             })
             .execution_options(synchronize_session=False)
         )
         if result.rowcount == 1:
             await db.commit()
-            return context, brief_version
+            return context, brief_version, agent_brief_version
         await db.rollback()
         row = (await db.execute(
-            select(AutoProjectRun.context, AutoProjectRun.context_brief_version)
+            select(
+                AutoProjectRun.context,
+                AutoProjectRun.context_brief_version,
+                AutoProjectRun.context_agent_brief_version,
+            )
             .where(AutoProjectRun.id == run_id)
         )).first()
         if row is None:
             raise AutoProjectRunNotFoundError(run_id)
-        return row[0], row[1]
+        return row[0], row[1], (row[2] if row[2] is not None else 0)
 
 
 async def delete_run(user_id: int, autoproject_id: str, run_id: str) -> str:
@@ -1766,6 +1879,180 @@ async def restore_brief_version(
         return await _write_brief(
             db, autoproject_id, validate_brief(content),
             expected_brief_version=expected_brief_version, source=f"restore:{int(version)}",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Agent brief
+# ---------------------------------------------------------------------------
+
+
+async def _write_agent_brief(
+    db, autoproject_id: str, content: str, *, expected_agent_brief_version: int, source: str,
+) -> dict:
+    """The one agent-brief write, inside the caller's session: conditional
+    UPDATE on the version token, the new version's row, then pruning to
+    ``AUTOPROJECT_BRIEF_MAX_VERSIONS``. Commits on success, rolls back on refusal.
+    """
+    now = _now()
+    result = await db.execute(
+        update(AutoProject)
+        .where(
+            AutoProject.id == autoproject_id,
+            AutoProject.agent_brief_version == expected_agent_brief_version,
+        )
+        .values({
+            AutoProject.agent_brief: content,
+            AutoProject.agent_brief_version: AutoProject.agent_brief_version + 1,
+            AutoProject.agent_brief_updated_at: now,
+            AutoProject.event_seq: AutoProject.event_seq + 1,
+            AutoProject.updated_at: now,
+        })
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        await db.rollback()
+        autoproject = await _reload_autoproject(db, autoproject_id)
+        if autoproject is None:
+            raise AutoProjectNotFoundError(autoproject_id)
+        raise StaleAgentBriefError(_agent_brief_state(autoproject))
+    new_version = expected_agent_brief_version + 1
+    db.add(AutoProjectAgentBriefVersion(
+        autoproject_id=autoproject_id,
+        version=new_version,
+        content=content,
+        source=source,
+        created_at=now,
+    ))
+    await db.flush()
+    kept = (
+        select(AutoProjectAgentBriefVersion.id)
+        .where(AutoProjectAgentBriefVersion.autoproject_id == autoproject_id)
+        .order_by(AutoProjectAgentBriefVersion.version.desc())
+        .limit(AUTOPROJECT_BRIEF_MAX_VERSIONS)
+    )
+    await db.execute(
+        delete(AutoProjectAgentBriefVersion)
+        .where(
+            AutoProjectAgentBriefVersion.autoproject_id == autoproject_id,
+            AutoProjectAgentBriefVersion.id.not_in(kept),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+    return _agent_brief_state(await _reload_autoproject(db, autoproject_id))
+
+
+async def set_agent_brief(
+    autoproject_id: str, content: str, *, expected_agent_brief_version: int, source: str,
+) -> dict:
+    """Write a new agent brief.
+
+    Mirrors :func:`set_brief` for ``agent_brief`` / ``agent_brief_version`` and
+    ``autoproject_agent_brief_versions``.
+
+    Returns:
+        ``{agent_brief, agent_brief_version, agent_brief_updated_at}`` after
+        the write.
+
+    Raises:
+        AutoProjectValidationError, StaleAgentBriefError, AutoProjectNotFoundError.
+        ValueError: malformed ``source`` or ``expected_agent_brief_version``.
+    """
+    clean = validate_agent_brief(content)
+    _validate_source(source)
+    _validate_expected_version(expected_agent_brief_version)
+    async with AsyncSessionLocal() as db:
+        return await _write_agent_brief(
+            db,
+            autoproject_id,
+            clean,
+            expected_agent_brief_version=expected_agent_brief_version,
+            source=source,
+        )
+
+
+async def list_agent_brief_versions(
+    autoproject_id: str, *, excerpt_chars: int = 200,
+) -> list[dict]:
+    """The stored agent-brief versions, newest first, as ``{version, source,
+    created_at, excerpt}``."""
+    async with AsyncSessionLocal() as db:
+        rows = (await db.execute(
+            select(
+                AutoProjectAgentBriefVersion.version,
+                AutoProjectAgentBriefVersion.source,
+                AutoProjectAgentBriefVersion.created_at,
+                AutoProjectAgentBriefVersion.content,
+            )
+            .where(AutoProjectAgentBriefVersion.autoproject_id == autoproject_id)
+            .order_by(AutoProjectAgentBriefVersion.version.desc())
+        )).all()
+    return [
+        {
+            "version": version,
+            "source": source,
+            "created_at": _iso(created_at),
+            "excerpt": cut_text(_collapse(content), excerpt_chars),
+        }
+        for version, source, created_at, content in rows
+    ]
+
+
+async def get_agent_brief_version(autoproject_id: str, version: int) -> Optional[dict]:
+    """One stored agent-brief version as ``{version, source, created_at,
+    content}``, or None (never written, or pruned)."""
+    async with AsyncSessionLocal() as db:
+        row = (await db.execute(
+            select(AutoProjectAgentBriefVersion).where(
+                AutoProjectAgentBriefVersion.autoproject_id == autoproject_id,
+                AutoProjectAgentBriefVersion.version == version,
+            )
+        )).scalar_one_or_none()
+        if row is None:
+            return None
+        return {
+            "version": row.version,
+            "source": row.source,
+            "created_at": _iso(row.created_at),
+            "content": row.content,
+        }
+
+
+async def get_agent_brief_version_source(autoproject_id: str, version: int) -> Optional[str]:
+    """The ``source`` of stored agent-brief version ``version``, or None."""
+    async with AsyncSessionLocal() as db:
+        return (await db.execute(
+            select(AutoProjectAgentBriefVersion.source).where(
+                AutoProjectAgentBriefVersion.autoproject_id == autoproject_id,
+                AutoProjectAgentBriefVersion.version == version,
+            )
+        )).scalar_one_or_none()
+
+
+async def restore_agent_brief_version(
+    autoproject_id: str, version: int, *, expected_agent_brief_version: int,
+) -> dict:
+    """Write stored agent-brief version ``version``'s text as a new version
+    with ``source = "restore:<version>"``."""
+    _validate_expected_version(expected_agent_brief_version)
+    async with AsyncSessionLocal() as db:
+        content = (await db.execute(
+            select(AutoProjectAgentBriefVersion.content).where(
+                AutoProjectAgentBriefVersion.autoproject_id == autoproject_id,
+                AutoProjectAgentBriefVersion.version == version,
+            )
+        )).scalar_one_or_none()
+        if content is None:
+            if await db.get(AutoProject, autoproject_id) is None:
+                raise AutoProjectNotFoundError(autoproject_id)
+            raise AgentBriefVersionNotFoundError(version)
+        return await _write_agent_brief(
+            db,
+            autoproject_id,
+            validate_agent_brief(content),
+            expected_agent_brief_version=expected_agent_brief_version,
+            source=f"restore:{int(version)}",
         )
 
 

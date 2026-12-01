@@ -52,21 +52,31 @@ const AUTOPROJECT_ENTRY_FIELDS: Array<[key: string, label: string]> = [
   ['brief', 'Brief'],
 ];
 
+const AUTOPROJECT_AGENT_BRIEF_FIELDS: Array<[key: string, label: string]> = [
+  ['agent_brief', 'Agent brief'],
+];
+
 /**
- * For complete_autoproject_run calls (direct or through tool_call), the entry's
- * text fields as labelled blocks, since a markdown result or brief reads
- * badly as an escaped JSON string; any other argument (e.g.
- * expected_brief_version) stays in `otherParams`. Null for every other tool.
+ * For complete_autoproject_run or update_autoproject_agent_brief calls (direct
+ * or through tool_call), the text fields as labelled blocks, since a markdown
+ * result or brief reads badly as an escaped JSON string; any other argument
+ * (e.g. expected_brief_version) stays in `otherParams`. Null for every other tool.
  */
 function extractAutoProjectEntryFields(
   toolName: string,
   toolInput: Record<string, unknown>,
 ): { fields: Array<{ label: string; text: string }>; otherParams: Record<string, unknown> } | null {
   const effectiveName = toolName === 'tool_call' ? toolInput.tool_name : toolName;
-  if (effectiveName !== 'complete_autoproject_run') return null;
+  const spec =
+    effectiveName === 'complete_autoproject_run'
+      ? AUTOPROJECT_ENTRY_FIELDS
+      : effectiveName === 'update_autoproject_agent_brief'
+        ? AUTOPROJECT_AGENT_BRIEF_FIELDS
+        : null;
+  if (!spec) return null;
   const otherParams = { ...innerToolArgs(toolName, toolInput) };
   const fields: Array<{ label: string; text: string }> = [];
-  for (const [key, label] of AUTOPROJECT_ENTRY_FIELDS) {
+  for (const [key, label] of spec) {
     const value = otherParams[key];
     if (typeof value !== 'string') continue;
     fields.push({ label, text: value });
@@ -77,11 +87,18 @@ function extractAutoProjectEntryFields(
 
 /**
  * Header label of an AutoProject run's own loop tools (complete_autoproject_run,
- * ask_autoproject_question; see chat/gemini_api/turn_tools.py), which read better
- * as steps of the run than as tool names. Null for every other tool.
+ * ask_autoproject_question, update_autoproject_agent_brief; see
+ * chat/gemini_api/turn_tools.py), which read better as steps of the run than as
+ * tool names. Null for every other tool.
  */
 function autoprojectLoopToolLabel(toolName: string, toolResult?: ToolResultMessageType): string | null {
   if (toolName === 'ask_autoproject_question') return 'Asked a question';
+  if (toolName === 'update_autoproject_agent_brief') {
+    if (!toolResult) return 'Updating the agent brief';
+    const parsed = tryParseJsonContainer(toolResult.tool_output);
+    const updated = parsed !== null && !Array.isArray(parsed) && parsed.status === 'updated';
+    return updated ? 'Updated the agent brief' : 'Tried to update the agent brief';
+  }
   if (toolName !== 'complete_autoproject_run') return null;
   if (!toolResult) return 'Finishing the update';
   // An accepted call returns {status: "completed", ...}; a refusal (a

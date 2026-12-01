@@ -36,7 +36,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getAutoProject, isAutoProjectDeleting, parseAutoProjectActiveRun } from '../api/autoprojectsApi';
 import { ApiClientError } from '../api/request';
-import type { AutoProject, AutoProjectActiveRun, AutoProjectBriefState, AutoProjectChangedEvent } from '../api/types';
+import type {
+  AutoProject,
+  AutoProjectActiveRun,
+  AutoProjectAgentBriefState,
+  AutoProjectBriefState,
+  AutoProjectChangedEvent,
+} from '../api/types';
 import { persistentWebSocket } from '../services/PersistentWebSocket';
 import { unreadStore } from '../store/unreadStore';
 import { AUTOPROJECTS_REFRESH_DEBOUNCE_MS } from './useAutoProjects';
@@ -62,6 +68,9 @@ export interface AutoProjectView {
   // Merge a PUT brief / restore response (ignored when its brief_version is
   // older than the shown one).
   applyBrief: (brief: AutoProjectBriefState) => void;
+  // Merge a PUT agent-brief / restore response (ignored when its
+  // agent_brief_version is older than the shown one).
+  applyAgentBrief: (agentBrief: AutoProjectAgentBriefState) => void;
 }
 
 /** What has been loaded, tagged with the AutoProject id it was loaded for. */
@@ -196,6 +205,27 @@ export function useAutoProject(autoprojectId: string | null): AutoProjectView {
     [autoprojectId, commit, refresh],
   );
 
+  const applyAgentBrief = useCallback(
+    (agentBrief: AutoProjectAgentBriefState) => {
+      const prev = stateRef.current;
+      if (autoprojectId === null || prev.id !== autoprojectId || !prev.autoproject) return;
+      if (agentBrief.agent_brief_version < prev.autoproject.agent_brief_version) return;
+      commit({
+        ...prev,
+        autoproject: {
+          ...prev.autoproject,
+          agent_brief: agentBrief.agent_brief,
+          agent_brief_version: agentBrief.agent_brief_version,
+          agent_brief_updated_at: agentBrief.agent_brief_updated_at,
+          agent_brief_source: agentBrief.agent_brief_source,
+          agent_brief_run_seq: agentBrief.agent_brief_run_seq,
+        },
+      });
+      if (pendingSeqRef.current !== null) void refresh();
+    },
+    [autoprojectId, commit, refresh],
+  );
+
   // autoproject_changed for this AutoProject: count it and re-fetch unless already shown.
   useEffect(() => {
     if (autoprojectId === null) return;
@@ -205,6 +235,8 @@ export function useAutoProject(autoprojectId: string | null): AutoProjectView {
         autoproject_id: autoprojectId,
         event_seq: typeof event.event_seq === 'number' ? event.event_seq : 0,
         brief_version: typeof event.brief_version === 'number' ? event.brief_version : 0,
+        agent_brief_version:
+          typeof event.agent_brief_version === 'number' ? event.agent_brief_version : 0,
         active_run: parseAutoProjectActiveRun(event.active_run),
       };
       setChanges((prev) =>
@@ -216,6 +248,7 @@ export function useAutoProject(autoprojectId: string | null): AutoProjectView {
         !shown ||
         change.event_seq !== shown.event_seq ||
         change.brief_version !== shown.brief_version ||
+        change.agent_brief_version !== (shown.agent_brief_version ?? 0) ||
         !sameActiveRun(change.active_run, shown.active_run)
       ) {
         requestRefresh();
@@ -258,5 +291,6 @@ export function useAutoProject(autoprojectId: string | null): AutoProjectView {
     changeSeq: currentChanges.seq,
     applyDetail,
     applyBrief,
+    applyAgentBrief,
   };
 }

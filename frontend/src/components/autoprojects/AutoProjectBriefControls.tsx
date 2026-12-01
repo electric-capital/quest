@@ -62,14 +62,16 @@ export function AutoProjectTimeAgo({ iso }: { iso: string }) {
 }
 
 export function autoprojectSaveErrorMessage(err: unknown, fallback: string): string {
-  if (apiErrorCode(err) === 'brief_too_long') {
+  const code = apiErrorCode(err)
+  if (code === 'brief_too_long' || code === 'agent_brief_too_long') {
+    const label = code === 'agent_brief_too_long' ? 'The agent brief' : 'The brief'
     const detail = apiErrorDetail(err)
     const cap = typeof detail?.cap === 'number' ? detail.cap : null
     const actual = typeof detail?.actual === 'number' ? detail.actual : null
     if (cap !== null && actual !== null && actual > cap) {
-      return `The brief is ${(actual - cap).toLocaleString()} characters over the limit of ${cap.toLocaleString()}.`
+      return `${label} is ${(actual - cap).toLocaleString()} characters over the limit of ${cap.toLocaleString()}.`
     }
-    return 'The brief is over the length limit.'
+    return `${label} is over the length limit.`
   }
   return errorMessage(err, fallback)
 }

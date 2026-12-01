@@ -2119,6 +2119,12 @@ export interface AutoProject {
   brief_source: AutoProjectBriefSource;
   // Seq of the run that wrote the current brief, when a run did.
   brief_run_seq: number | null;
+  // Agent-facing internal brief (IDs, folder locations, technical notes).
+  agent_brief: string;
+  agent_brief_version: number;
+  agent_brief_updated_at: string | null;
+  agent_brief_source: AutoProjectBriefSource;
+  agent_brief_run_seq: number | null;
   // Default model and thinking level for new runs; null = the server default.
   model: string | null;
   thinking_effort: string | null;
@@ -2140,6 +2146,15 @@ export interface AutoProjectBriefState {
   brief_updated_at: string | null;
   brief_source: AutoProjectBriefSource;
   brief_run_seq: number | null;
+}
+
+/** PUT /autoprojects/{id}/agent-brief and the restore route. */
+export interface AutoProjectAgentBriefState {
+  agent_brief: string;
+  agent_brief_version: number;
+  agent_brief_updated_at: string | null;
+  agent_brief_source: AutoProjectBriefSource;
+  agent_brief_run_seq: number | null;
 }
 
 /** One stored brief version (GET /autoprojects/{id}/brief/versions, newest first). */
@@ -2237,6 +2252,7 @@ export interface AutoProjectChangedEvent {
   autoproject_id: string;
   event_seq: number;
   brief_version: number;
+  agent_brief_version: number;
   // Null also on the last event of a delete.
   active_run: AutoProjectActiveRun | null;
 }

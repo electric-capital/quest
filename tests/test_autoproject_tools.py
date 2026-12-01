@@ -31,7 +31,11 @@ from db import autoproject_store, conversation_store, tool_wait_handle_store, us
 
 OWNER_EMAIL = "owner@example.com"
 STRANGER_EMAIL = "stranger@example.com"
-LOOP_TOOLS = ["complete_autoproject_run", "ask_autoproject_question"]
+LOOP_TOOLS = [
+    "complete_autoproject_run",
+    "ask_autoproject_question",
+    "update_autoproject_agent_brief",
+]
 READ_TOOLS = {"list_autoproject_runs", "read_autoproject_run"}
 
 
@@ -60,8 +64,11 @@ def test_run_tier_is_the_top_level_tier_plus_the_two_loop_tools():
     ask = specs["ask_autoproject_question"]["parameters"]
     assert ask["required"] == ["question"]
     assert set(ask["properties"]) == {"question", "options"}
-    # Neither tool takes an AutoProject or run id: the run is the caller's own.
-    for spec in (complete, ask):
+    agent_brief = specs["update_autoproject_agent_brief"]["parameters"]
+    assert agent_brief["required"] == ["agent_brief"]
+    assert set(agent_brief["properties"]) == {"agent_brief", "expected_agent_brief_version"}
+    # None of the tools take an AutoProject or run id: the run is the caller's own.
+    for spec in (complete, ask, agent_brief):
         assert not any("id" in name.split("_") for name in spec["properties"])
 
 

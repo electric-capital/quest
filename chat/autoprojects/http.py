@@ -35,12 +35,14 @@ _STATUS_BY_CODE: dict[str, int] = {
     "autoproject_run_not_found": 404,
     "question_not_found": 404,
     "brief_version_not_found": 404,
+    "agent_brief_version_not_found": 404,
     "autoprojects_cap_reached": 409,
     "autoproject_archived": 409,
     "autoproject_run_active": 409,
     "autoproject_run_finished": 409,
     "autoproject_run_single_message": 409,
     "stale_brief": 409,
+    "stale_agent_brief": 409,
     "question_resolved": 409,
 }
 

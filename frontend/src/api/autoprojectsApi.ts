@@ -25,6 +25,7 @@ import type {
   ListAutoProjectsResponse,
   AutoProject,
   AutoProjectActiveRun,
+  AutoProjectAgentBriefState,
   AutoProjectBriefState,
   AutoProjectBriefVersion,
   AutoProjectBriefVersionDetail,
@@ -47,6 +48,7 @@ export const AUTOPROJECT_RUNS_MAX_PAGE_SIZE = 100;
 // The server enforces them; keep these in step when one changes there.
 export const AUTOPROJECT_TITLE_MAX_CHARS = 120;
 export const AUTOPROJECT_BRIEF_MAX_CHARS = 12000;
+export const AUTOPROJECT_AGENT_BRIEF_MAX_CHARS = 12000;
 
 /** `/app/api/autoprojects` (list + create). */
 export function autoprojectsEndpoint(): string {
@@ -174,6 +176,49 @@ export function restoreAutoProjectBriefVersion(
   );
 }
 
+// --- Agent brief -----------------------------------------------------------
+
+/**
+ * Save the user's agent-brief edit (allowed while a run is active). Rejects
+ * 409 `stale_agent_brief` when `expectedAgentBriefVersion` is not current,
+ * 400 `agent_brief_too_long` / `invalid_agent_brief`.
+ */
+export function putAutoProjectAgentBrief(
+  id: string,
+  agentBrief: string,
+  expectedAgentBriefVersion: number,
+): Promise<AutoProjectAgentBriefState> {
+  return apiPut(`${autoprojectEndpoint(id)}/agent-brief`, {
+    body: { agent_brief: agentBrief, expected_agent_brief_version: expectedAgentBriefVersion },
+  });
+}
+
+/** The stored agent-brief versions, newest first. */
+export function listAutoProjectAgentBriefVersions(id: string): Promise<{ versions: AutoProjectBriefVersion[] }> {
+  return apiGet(`${autoprojectEndpoint(id)}/agent-brief/versions`);
+}
+
+/** One stored agent-brief version with its full text. 404 `agent_brief_version_not_found`. */
+export function getAutoProjectAgentBriefVersion(id: string, version: number): Promise<AutoProjectBriefVersionDetail> {
+  return apiGet(`${autoprojectEndpoint(id)}/agent-brief/versions/${encodeURIComponent(String(version))}`);
+}
+
+/**
+ * Write a stored agent-brief version's text as a new version (source
+ * `restore:<version>`). Rejects 409 `stale_agent_brief`, 404
+ * `agent_brief_version_not_found`, 400 `agent_brief_too_long`.
+ */
+export function restoreAutoProjectAgentBriefVersion(
+  id: string,
+  version: number,
+  expectedAgentBriefVersion: number,
+): Promise<AutoProjectAgentBriefState> {
+  return apiPost(
+    `${autoprojectEndpoint(id)}/agent-brief/versions/${encodeURIComponent(String(version))}/restore`,
+    { body: { expected_agent_brief_version: expectedAgentBriefVersion } },
+  );
+}
+
 // --- Runs and questions ----------------------------------------------------
 
 /**
@@ -242,6 +287,28 @@ export function staleBriefCurrent(
     brief,
     brief_version: version,
     brief_updated_at: typeof updatedAt === 'string' ? updatedAt : null,
+  };
+}
+
+/** True for the 409 stale_agent_brief of an agent-brief save or restore. */
+export function isStaleAgentBriefError(err: unknown): err is ApiClientError {
+  return err instanceof ApiClientError && err.errorCode === 'stale_agent_brief';
+}
+
+/** The agent brief as the server has it now, from a stale_agent_brief error, else null. */
+export function staleAgentBriefCurrent(
+  err: unknown,
+): { agent_brief: string; agent_brief_version: number; agent_brief_updated_at: string | null } | null {
+  if (!isStaleAgentBriefError(err)) return null;
+  const current = apiErrorDetail(err)?.current;
+  if (!current || typeof current !== 'object') return null;
+  const { agent_brief: agentBrief, agent_brief_version: version, agent_brief_updated_at: updatedAt } =
+    current as Record<string, unknown>;
+  if (typeof agentBrief !== 'string' || typeof version !== 'number') return null;
+  return {
+    agent_brief: agentBrief,
+    agent_brief_version: version,
+    agent_brief_updated_at: typeof updatedAt === 'string' ? updatedAt : null,
   };
 }
 

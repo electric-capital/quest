@@ -100,6 +100,7 @@ function toolWords(name: string): string {
 const AUTOPROJECT_LOOP_TOOL_LABELS: Record<string, string> = {
   complete_autoproject_run: 'Writing the result and handoff',
   ask_autoproject_question: 'Asking you a question',
+  update_autoproject_agent_brief: 'Updating the agent brief',
 };
 
 export function toolUseLabel(row: Row): string {

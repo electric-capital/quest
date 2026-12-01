@@ -73,6 +73,7 @@ from chat.gemini_api.session import cancel_pending_wait_handles_for_conversation
 from chat.realtime.bus import publish_request_count_changed
 from db import action_request_store, autoproject_store, tool_wait_handle_store, user_store
 from db.autoproject_store import (
+    StaleAgentBriefError,
     StaleBriefError,
     AutoProjectNotFoundError,
     AutoProjectRunFinishedError,
@@ -133,14 +134,20 @@ _REFUSAL_HINTS: dict[str, str] = {
         "autoproject:// file and point at it from the notes"
     ),
     "brief_too_long": (
-        "Shorten brief to the current state of the work: drop history (the "
-        "log keeps it) and put long material in an autoproject:// file the brief "
+        "Shorten brief to the current user-facing summary: drop history (the "
+        "log keeps it), move internal IDs and paths to the agent brief, and "
+        "put long material in an autoproject:// file"
+    ),
+    "agent_brief_too_long": (
+        "Shorten agent_brief to durable internal notes and references: drop "
+        "outdated entries and put large data in an autoproject:// file it "
         "points at"
     ),
     "invalid_summary": "Pass summary as a string",
     "invalid_result": "Pass result as a string",
     "invalid_notes": "Pass notes as a string",
     "invalid_brief": "Pass brief as a string, or leave it out",
+    "invalid_agent_brief": "Pass agent_brief as a string",
 }
 _REFUSAL_HINT_DEFAULT = "Fix the argument"
 
@@ -582,6 +589,191 @@ async def complete_autoproject_run(
     if title_set:
         payload["title_set"] = True
     return CompletionOutcome(result=json.dumps(payload), ended=True)
+
+
+# ---------------------------------------------------------------------------
+# update_autoproject_agent_brief
+# ---------------------------------------------------------------------------
+
+
+def _parse_expected_agent_brief_version(value: Any) -> Optional[int]:
+    """None when absent; else a non-negative int (bool excluded).
+
+    Raises:
+        AutoProjectValidationError ``invalid_expected_agent_brief_version``.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise AutoProjectValidationError(
+            "invalid_expected_agent_brief_version",
+            "expected_agent_brief_version must be a non-negative integer: the "
+            "agent_brief_version from the agent_brief_conflict result.",
+        )
+    return value
+
+
+def agent_brief_write_base_version(
+    run: dict,
+    expected_agent_brief_version: Optional[int],
+    *,
+    current_version: int,
+    current_source: Optional[str],
+) -> Optional[int]:
+    """The agent-brief version a run's write is checked against.
+
+    - ``expected_agent_brief_version`` counts only when it matches the
+      ``agent_brief_conflict_version`` an ``agent_brief_conflict`` result
+      handed this run (proving the model saw that version and merged into it).
+    - Otherwise, if this run itself was the last writer of the current version
+      (``current_source == f"run:{run['id']}"``), the run may update on top of
+      its own write without conflicting with itself.
+    - Otherwise, the write is checked against ``context_agent_brief_version``
+      (the version frozen when this run started).
+    """
+    conflict_version = run.get("agent_brief_conflict_version")
+    if (
+        expected_agent_brief_version is not None
+        and expected_agent_brief_version == conflict_version
+    ):
+        return expected_agent_brief_version
+    if current_source == f"run:{run['id']}":
+        return current_version
+    return run.get("context_agent_brief_version")
+
+
+async def update_autoproject_agent_brief(
+    *,
+    autoproject_id: str,
+    run_id: str,
+    args: dict,
+) -> str:
+    """Update the calling AutoProject's agent-facing brief
+    (``update_autoproject_agent_brief``).
+
+    Returns a JSON tool result string; never ends the run. Validates before
+    writing, checks optimistic concurrency against
+    :func:`agent_brief_write_base_version`, records
+    ``agent_brief_conflict_version`` and returns ``agent_brief_conflict`` with
+    the current text on a user edit in between, and publishes
+    ``autoproject_changed`` on success.
+    """
+    def _agent_refusal(exc: AutoProjectValidationError) -> str:
+        hint = _REFUSAL_HINTS.get(exc.code, _REFUSAL_HINT_DEFAULT)
+        message = (
+            f"{exc.message} Nothing was saved. "
+            f"{hint}, then call update_autoproject_agent_brief again."
+        )
+        return json.dumps({"error": message, "code": exc.code, **exc.details})
+
+    try:
+        if "agent_brief" not in args:
+            raise AutoProjectValidationError(
+                "invalid_agent_brief", "agent_brief is required.",
+            )
+        agent_brief = autoproject_store.validate_agent_brief(args.get("agent_brief"))
+        expected_agent_brief_version = _parse_expected_agent_brief_version(
+            args.get("expected_agent_brief_version"),
+        )
+    except AutoProjectValidationError as exc:
+        return _agent_refusal(exc)
+
+    run = await autoproject_store.get_run(run_id)
+    if run is None or run["autoproject_id"] != autoproject_id:
+        exc = AutoProjectRunNotFoundError(run_id)
+        return json.dumps({"error": exc.message, "code": exc.code, **exc.details})
+    if run["status"] not in AUTOPROJECT_RUN_ACTIVE_STATUSES:
+        exc = AutoProjectRunFinishedError(run_id, run["status"])
+        return json.dumps({"error": exc.message, "code": exc.code, **exc.details})
+    autoproject = await autoproject_store.get_autoproject_by_id(autoproject_id)
+    if autoproject is None:
+        exc = AutoProjectNotFoundError(autoproject_id)
+        return json.dumps({"error": exc.message, "code": exc.code, **exc.details})
+
+    current_version = autoproject["agent_brief_version"]
+    current_source = (
+        await autoproject_store.get_agent_brief_version_source(
+            autoproject_id, current_version,
+        )
+        if current_version > 0
+        else None
+    )
+    expected = agent_brief_write_base_version(
+        run,
+        expected_agent_brief_version,
+        current_version=current_version,
+        current_source=current_source,
+    )
+    if expected is None:
+        logger.warning(
+            "[autoproject-run] run %s has no starting agent_brief version; writing "
+            "against current version %s",
+            run_id, current_version,
+        )
+        expected = current_version
+
+    try:
+        state = await autoproject_store.set_agent_brief(
+            autoproject_id,
+            agent_brief,
+            expected_agent_brief_version=expected,
+            source=f"run:{run_id}",
+        )
+    except StaleAgentBriefError as exc:
+        current = exc.current
+        try:
+            await autoproject_store.set_run_agent_brief_conflict(
+                run_id, current.get("agent_brief_version"),
+            )
+        except AutoProjectStoreError as save_exc:
+            return json.dumps({
+                "error": save_exc.message,
+                "code": save_exc.code,
+                **save_exc.details,
+            })
+        logger.info(
+            "[autoproject-run] agent_brief_conflict for run %s (expected version %s, "
+            "current %s)",
+            run_id, expected, current.get("agent_brief_version"),
+        )
+        return json.dumps({
+            "status": "agent_brief_conflict",
+            "agent_brief_conflict": {
+                "agent_brief": current.get("agent_brief"),
+                "agent_brief_version": current.get("agent_brief_version"),
+            },
+            "message": (
+                "The user edited the agent brief of this AutoProject during "
+                "this run. Merge your changes into the current agent brief in "
+                "agent_brief_conflict, keeping the user's edits where they "
+                "overlap, and call update_autoproject_agent_brief again with "
+                "the merged agent_brief and expected_agent_brief_version="
+                f"{current.get('agent_brief_version')}."
+            ),
+        })
+    except AutoProjectStoreError as exc:
+        return json.dumps({"error": exc.message, "code": exc.code, **exc.details})
+
+    # Clear any earlier conflict version now that the write landed.
+    if run.get("agent_brief_conflict_version") is not None:
+        try:
+            await autoproject_store.set_run_agent_brief_conflict(run_id, None)
+        except Exception:
+            logger.debug(
+                "[autoproject-run] clearing agent_brief_conflict_version for run %s failed",
+                run_id, exc_info=True,
+            )
+
+    await publish_autoproject_state(autoproject_id, list_changed=False)
+    logger.info(
+        "[autoproject-run] AutoProject agent brief updated via "
+        "update_autoproject_agent_brief (autoproject=%s, run=%s, version=%s)",
+        autoproject_id, run_id, state["agent_brief_version"],
+    )
+    return json.dumps({
+        "status": "updated",
+        "agent_brief_version": state["agent_brief_version"],
+    })
 
 
 # ---------------------------------------------------------------------------

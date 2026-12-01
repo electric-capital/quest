@@ -12,6 +12,7 @@ import { autoprojectRunPath, autoprojectPath } from '../../utils/autoprojectsRou
 import { DocConfirmDialog } from '../docs/DocConfirmDialog'
 import { FileBrowser, isCsvFile, isImageFile, isJsonFile, isPdfFile, isViewableFile, type FileBrowserListing } from '../FileBrowser'
 import { LazyFileViewerModal } from '../LazyFileViewerModal'
+import { AutoProjectAgentBrief } from './AutoProjectAgentBrief'
 import { AutoProjectArtifacts } from './AutoProjectArtifacts'
 import { AutoProjectBrief } from './AutoProjectBrief'
 import { AutoProjectBriefHistory } from './AutoProjectBriefHistory'
@@ -104,10 +105,10 @@ export function AutoProjectPage({ autoprojectId, runConversationId }: { autoproj
 
   // --- Detail panel ------------------------------------------------------------
 
-  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyKind, setHistoryKind] = useState<'brief' | 'agent_brief' | null>(null)
   // A run in the URL takes the panel.
   useEffect(() => {
-    if (runConversationId) setHistoryOpen(false)
+    if (runConversationId) setHistoryKind(null)
   }, [runConversationId])
 
   const fromPage = openedFromPage(location.state)
@@ -119,7 +120,7 @@ export function AutoProjectPage({ autoprojectId, runConversationId }: { autoproj
 
   const closePanel = useCallback(() => {
     if (runConversationId) closeRunRoute()
-    else setHistoryOpen(false)
+    else setHistoryKind(null)
   }, [runConversationId, closeRunRoute])
 
   const viewRun = useCallback(
@@ -128,7 +129,7 @@ export function AutoProjectPage({ autoprojectId, runConversationId }: { autoproj
         closeRunRoute()
         return
       }
-      setHistoryOpen(false)
+      setHistoryKind(null)
       if (runConversationId) {
         navigate(autoprojectRunPath(autoprojectId, conversationId), { replace: true, state: routeState })
       } else {
@@ -138,15 +139,20 @@ export function AutoProjectPage({ autoprojectId, runConversationId }: { autoproj
     [runConversationId, closeRunRoute, navigate, autoprojectId, routeState],
   )
 
-  // History toggles; over a run it replaces the run.
-  const openHistory = useCallback(() => {
-    if (runConversationId) {
-      closeRunRoute()
-      setHistoryOpen(true)
-    } else {
-      setHistoryOpen((open) => !open)
-    }
-  }, [runConversationId, closeRunRoute])
+  // History toggles per brief kind; over a run it replaces the run.
+  const openHistory = useCallback(
+    (kind: 'brief' | 'agent_brief') => {
+      if (runConversationId) {
+        closeRunRoute()
+        setHistoryKind(kind)
+      } else {
+        setHistoryKind((current) => (current === kind ? null : kind))
+      }
+    },
+    [runConversationId, closeRunRoute],
+  )
+  const openBriefHistory = useCallback(() => openHistory('brief'), [openHistory])
+  const openAgentBriefHistory = useCallback(() => openHistory('agent_brief'), [openHistory])
 
   // --- Run panel resolution and the files copy -----------------------------------
 
@@ -184,7 +190,7 @@ export function AutoProjectPage({ autoprojectId, runConversationId }: { autoproj
   const [newestVisible, setNewestVisible] = useState(false)
   const runList = runs.runs
   const newestRun = runList.length > 0 ? runList[runList.length - 1] : null
-  const panelCoversColumn = isMobile && (runConversationId !== null || historyOpen)
+  const panelCoversColumn = isMobile && (runConversationId !== null || historyKind !== null)
   const newestSeen =
     autoproject !== null &&
     !runs.loading &&
@@ -238,8 +244,16 @@ export function AutoProjectPage({ autoprojectId, runConversationId }: { autoproj
         autoproject={autoproject}
         onBrief={view.applyBrief}
         onStale={() => void refresh()}
-        historyOpen={!runConversationId && historyOpen}
-        onOpenHistory={openHistory}
+        historyOpen={!runConversationId && historyKind === 'brief'}
+        onOpenHistory={openBriefHistory}
+        onOpenFile={handleOpenFile}
+      />
+      <AutoProjectAgentBrief
+        autoproject={autoproject}
+        onAgentBrief={view.applyAgentBrief}
+        onStale={() => void refresh()}
+        historyOpen={!runConversationId && historyKind === 'agent_brief'}
+        onOpenHistory={openAgentBriefHistory}
         onOpenFile={handleOpenFile}
       />
       <section className="autoproject-card autoproject-files" aria-labelledby={filesHeadingId}>
@@ -278,10 +292,26 @@ export function AutoProjectPage({ autoprojectId, runConversationId }: { autoproj
         onOpenFile={handleOpenFile}
       />
     )
-  } else if (historyOpen) {
+  } else if (historyKind === 'brief') {
     panel = (
-      <AutoProjectDetailPanel key="history" title="Brief history" onClose={closePanel}>
-        <AutoProjectBriefHistory autoproject={autoproject} onRestored={view.applyBrief} onStale={() => void refresh()} />
+      <AutoProjectDetailPanel key="history-brief" title="Brief history" onClose={closePanel}>
+        <AutoProjectBriefHistory
+          kind="brief"
+          autoproject={autoproject}
+          onRestored={view.applyBrief}
+          onStale={() => void refresh()}
+        />
+      </AutoProjectDetailPanel>
+    )
+  } else if (historyKind === 'agent_brief') {
+    panel = (
+      <AutoProjectDetailPanel key="history-agent-brief" title="Agent brief history" onClose={closePanel}>
+        <AutoProjectBriefHistory
+          kind="agent_brief"
+          autoproject={autoproject}
+          onRestored={view.applyAgentBrief}
+          onStale={() => void refresh()}
+        />
       </AutoProjectDetailPanel>
     )
   }

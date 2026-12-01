@@ -29,6 +29,7 @@ vi.mock('../../hooks/useAutoProject', () => ({
     refresh: vi.fn(),
     changeSeq: 0,
     applyBrief: vi.fn(),
+    applyAgentBrief: vi.fn(),
     applyDetail: vi.fn(),
   }),
 }));
@@ -61,6 +62,7 @@ vi.mock('../FileBrowser', async (importOriginal) => ({
   FileBrowser: () => null,
 }));
 vi.mock('./AutoProjectBrief', () => ({ AutoProjectBrief: () => null }));
+vi.mock('./AutoProjectAgentBrief', () => ({ AutoProjectAgentBrief: () => null }));
 vi.mock('./AutoProjectMainColumn', () => ({
   AutoProjectMainColumn: ({ onNewestVisibleChange }: { onNewestVisibleChange: (v: boolean) => void }) => (
     <div>

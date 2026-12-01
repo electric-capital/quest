@@ -1,10 +1,19 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
-import { AUTOPROJECT_BRIEF_MAX_CHARS, putAutoProjectBrief, staleBriefCurrent } from '../../api/autoprojectsApi'
-import type { AutoProject, AutoProjectBriefState } from '../../api/types'
+import {
+  AUTOPROJECT_AGENT_BRIEF_MAX_CHARS,
+  AUTOPROJECT_BRIEF_MAX_CHARS,
+  putAutoProjectAgentBrief,
+  putAutoProjectBrief,
+  staleAgentBriefCurrent,
+  staleBriefCurrent,
+} from '../../api/autoprojectsApi'
+import type { AutoProject, AutoProjectAgentBriefState, AutoProjectBriefState } from '../../api/types'
 import { useAppConfig } from '../../contexts/AppConfigContext'
 import { briefWriterPhrase } from './autoprojectBriefSource'
 import { strippedCodePointLength } from '../../utils/textLength'
 import { AutoProjectCharCounter, AutoProjectDiscardConfirm, autoprojectSaveErrorMessage } from './AutoProjectBriefControls'
+
+export type AutoProjectBriefKind = 'brief' | 'agent_brief'
 
 /** The brief version a save is based on, and its text as the user was shown it. */
 interface BriefBase {
@@ -14,9 +23,27 @@ interface BriefBase {
 
 /** A newer brief shown read-only above the draft. */
 interface MergeText {
-  brief: string
-  brief_version: number
+  text: string
+  version: number
 }
+
+type AutoProjectBriefEditorProps =
+  | {
+      kind?: 'brief'
+      autoproject: AutoProject
+      onSaved: (brief: AutoProjectBriefState) => void
+      onCancel: () => void
+      /** A save conflicted: re-fetch the AutoProject so the page shows the newer brief. */
+      onStale: () => void
+    }
+  | {
+      kind: 'agent_brief'
+      autoproject: AutoProject
+      onSaved: (agentBrief: AutoProjectAgentBriefState) => void
+      onCancel: () => void
+      /** A save conflicted: re-fetch the AutoProject so the page shows the newer agent brief. */
+      onStale: () => void
+    }
 
 /**
  * The brief editor (AutoProjectBrief's edit mode, in place in the main
@@ -54,22 +81,20 @@ interface MergeText {
  * with the draft intact. A successful save hands the new brief state to
  * `onSaved` (useAutoProject's applyBrief), and the parent closes the editor.
  */
-export function AutoProjectBriefEditor({
-  autoproject,
-  onSaved,
-  onCancel,
-  onStale,
-}: {
-  autoproject: AutoProject
-  onSaved: (brief: AutoProjectBriefState) => void
-  onCancel: () => void
-  /** A save conflicted: re-fetch the AutoProject so the page shows the newer brief. */
-  onStale: () => void
-}) {
+export function AutoProjectBriefEditor(props: AutoProjectBriefEditorProps) {
+  const { autoproject, onCancel, onStale } = props
+  const isAgent = props.kind === 'agent_brief'
+  const label = isAgent ? 'agent brief' : 'brief'
+  const maxChars = isAgent ? AUTOPROJECT_AGENT_BRIEF_MAX_CHARS : AUTOPROJECT_BRIEF_MAX_CHARS
+  const liveText = isAgent ? autoproject.agent_brief ?? '' : autoproject.brief
+  const liveVersion = isAgent ? autoproject.agent_brief_version ?? 0 : autoproject.brief_version
+  const liveSource = isAgent ? autoproject.agent_brief_source ?? null : autoproject.brief_source
+  const liveRunSeq = isAgent ? autoproject.agent_brief_run_seq ?? null : autoproject.brief_run_seq
+
   // The editor mounts when Edit is pressed: the AutoProject as of then is the start.
   const { appName } = useAppConfig()
-  const [draft, setDraft] = useState(autoproject.brief)
-  const [base, setBase] = useState<BriefBase>({ version: autoproject.brief_version, text: autoproject.brief })
+  const [draft, setDraft] = useState(liveText)
+  const [base, setBase] = useState<BriefBase>({ version: liveVersion, text: liveText })
   const [merge, setMerge] = useState<MergeText | null>(null)
   // The draft "Replace my draft with this" threw away, for Undo.
   const [replaced, setReplaced] = useState<string | null>(null)
@@ -93,45 +118,62 @@ export function AutoProjectBriefEditor({
   }, [])
 
   const length = strippedCodePointLength(draft)
-  const over = length > AUTOPROJECT_BRIEF_MAX_CHARS
+  const over = length > maxChars
   const unchanged = draft.trim() === base.text.trim()
   const canSave = !saving && !over && !unchanged
 
   // A newer brief than the one the user has seen. Not while saving: our own
   // write's autoproject_changed may refetch the AutoProject before the PUT answers.
-  const newer = !saving && autoproject.brief_version > base.version
+  const newer = !saving && liveVersion > base.version
 
   const save = async () => {
     if (!canSave) return
     setSaving(true)
     setError(null)
     try {
-      const result = await putAutoProjectBrief(autoproject.id, draft, base.version)
-      setSaving(false)
-      onSaved(result)
+      if (props.kind === 'agent_brief') {
+        const result = await putAutoProjectAgentBrief(autoproject.id, draft, base.version)
+        setSaving(false)
+        props.onSaved(result)
+      } else {
+        const result = await putAutoProjectBrief(autoproject.id, draft, base.version)
+        setSaving(false)
+        props.onSaved(result)
+      }
     } catch (err) {
       setSaving(false)
-      const current = staleBriefCurrent(err)
-      if (current) {
-        setMerge({ brief: current.brief, brief_version: current.brief_version })
-        setBase({ version: current.brief_version, text: current.brief })
-        setReplaced(null)
-        onStale()
-        return
+      if (isAgent) {
+        const current = staleAgentBriefCurrent(err)
+        if (current) {
+          setMerge({ text: current.agent_brief, version: current.agent_brief_version })
+          setBase({ version: current.agent_brief_version, text: current.agent_brief })
+          setReplaced(null)
+          onStale()
+          return
+        }
+      } else {
+        const current = staleBriefCurrent(err)
+        if (current) {
+          setMerge({ text: current.brief, version: current.brief_version })
+          setBase({ version: current.brief_version, text: current.brief })
+          setReplaced(null)
+          onStale()
+          return
+        }
       }
-      setError(autoprojectSaveErrorMessage(err, 'Failed to save the brief.'))
+      setError(autoprojectSaveErrorMessage(err, `Failed to save the ${label}.`))
     }
   }
 
   const showNewer = () => {
-    setMerge({ brief: autoproject.brief, brief_version: autoproject.brief_version })
-    setBase({ version: autoproject.brief_version, text: autoproject.brief })
+    setMerge({ text: liveText, version: liveVersion })
+    setBase({ version: liveVersion, text: liveText })
   }
 
   const replaceDraft = () => {
     if (!merge) return
     setReplaced(draft)
-    setDraft(merge.brief)
+    setDraft(merge.text)
     setMerge(null)
     textareaRef.current?.focus()
   }
@@ -166,15 +208,15 @@ export function AutoProjectBriefEditor({
     <div className="autoproject-ctl-editor">
       {activeRun && (
         <p className="autoproject-ctl-hint">
-          An update is in progress; if it also rewrites the brief, it will merge your edit.
+          An update is in progress; if it also rewrites the {label}, it will merge your edit.
         </p>
       )}
       <div aria-live="polite">
         {newer && (
           <div className="autoproject-ctl-note">
             <span>
-              This brief was updated {briefWriterPhrase(autoproject.brief_source, autoproject.brief_run_seq)} while
-              you were editing. Saving will show you the new version so you can merge.
+              This {label} was updated {briefWriterPhrase(liveSource, liveRunSeq)} while you were editing. Saving will
+              show you the new version so you can merge.
             </span>
             <button type="button" className="autoproject-ctl-link-button" onClick={showNewer}>
               Show the new version
@@ -183,7 +225,7 @@ export function AutoProjectBriefEditor({
         )}
         {replaced !== null && (
           <div className="autoproject-ctl-note">
-            <span>Your draft was replaced with the newer brief.</span>
+            <span>Your draft was replaced with the newer {label}.</span>
             <button type="button" className="autoproject-ctl-link-button" onClick={undoReplace}>
               Undo
             </button>
@@ -191,16 +233,19 @@ export function AutoProjectBriefEditor({
         )}
       </div>
       {merge && (
-        <section className="autoproject-brief-merge" aria-label="Newer brief">
+        <section className="autoproject-brief-merge" aria-label={isAgent ? 'Newer agent brief' : 'Newer brief'}>
           <p className="autoproject-brief-merge-title" role="status">
-            The brief changed while you were editing (now version {merge.brief_version})
+            The {label} changed while you were editing (now version {merge.version})
           </p>
-          <pre className="autoproject-brief-merge-text" tabIndex={0} aria-label={`Brief version ${merge.brief_version}`}>
-            {merge.brief || '(empty)'}
+          <pre
+            className="autoproject-brief-merge-text"
+            tabIndex={0}
+            aria-label={`${isAgent ? 'Agent brief' : 'Brief'} version ${merge.version}`}
+          >
+            {merge.text || '(empty)'}
           </pre>
           <p className="autoproject-brief-merge-hint">
-            Merge what you need into your draft below. Saving now replaces version {merge.brief_version}{' '}
-            with your draft.
+            Merge what you need into your draft below. Saving now replaces version {merge.version} with your draft.
           </p>
           <div className="autoproject-ctl-editor-actions">
             <button type="button" className="autoproject-ctl-button" onClick={keepDraft}>
@@ -213,16 +258,20 @@ export function AutoProjectBriefEditor({
         </section>
       )}
       <label htmlFor={textareaId} className="autoproject-ctl-sr-only">
-        Edit brief (markdown)
+        Edit {label} (markdown)
       </label>
       <textarea
         ref={textareaRef}
         id={textareaId}
         className="autoproject-ctl-textarea autoproject-ctl-textarea--mono"
         value={draft}
-        rows={14}
+        rows={isAgent ? 12 : 14}
         spellCheck
-        placeholder={`What ${appName} should know before each update: the goal, where things stand, open threads...`}
+        placeholder={
+          isAgent
+            ? `Internal notes for ${appName} across future updates: entity IDs, folder paths, schemas, conventions...`
+            : `What ${appName} should know before each update: the goal, where things stand, open threads...`
+        }
         readOnly={saving}
         aria-busy={saving}
         aria-invalid={over || error !== null}
@@ -235,9 +284,9 @@ export function AutoProjectBriefEditor({
         onKeyDown={onKeyDown}
       />
       <p id={hintId} className="autoproject-ctl-sr-only">
-        Markdown. Each update starts from the brief and may rewrite it.
+        Markdown. Each update starts from the {label} and may rewrite it.
       </p>
-      <AutoProjectCharCounter id={counterId} overId={overId} length={length} cap={AUTOPROJECT_BRIEF_MAX_CHARS} />
+      <AutoProjectCharCounter id={counterId} overId={overId} length={length} cap={maxChars} />
       {error && (
         <p id={errorId} className="autoproject-ctl-error" role="alert">
           {error}

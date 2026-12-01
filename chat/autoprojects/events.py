@@ -73,6 +73,7 @@ def publish_autoproject_changed(
             realtime_events.make_autoproject_changed(
                 autoproject["id"], autoproject["event_seq"],
                 autoproject["brief_version"], active_run,
+                agent_brief_version=autoproject.get("agent_brief_version", 0),
             ),
         )
     except Exception:
