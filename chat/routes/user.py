@@ -823,17 +823,15 @@ async def delete_account(
 
         await asyncio.to_thread(_sweep_autoproject_dirs)
 
-    # Delete each conversation's filesystem directory individually
-    for conv in conversations_meta:
-        conv_dir = ChatStorage.get_conversation_dir(conv["id"])
-        if conv_dir.exists():
-            shutil.rmtree(conv_dir)
+    # Delete each conversation's filesystem directory individually (off-thread)
+    await ChatStorage.delete_conversation_dirs_async(
+        [conv["id"] for conv in conversations_meta],
+    )
 
-    # Delete each project's filesystem directory (workspace)
-    for proj in user_projects:
-        proj_dir = ChatStorage.get_project_dir(proj["id"])
-        if proj_dir.exists():
-            shutil.rmtree(proj_dir)
+    # Delete each project's filesystem directory (workspace, off-thread)
+    await ChatStorage.delete_project_workspaces_async(
+        [proj["id"] for proj in user_projects],
+    )
 
     # Invalidate cached chat sessions
     from chat.gemini_api import invalidate_user_sessions

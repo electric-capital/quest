@@ -16,6 +16,7 @@ it to False and the conversation-aware callers overwrite it with
 ``project_has_legacy_db()``.
 """
 
+import asyncio
 import logging
 import sqlite3
 
@@ -66,6 +67,26 @@ def with_project_db_service(services: dict[str, bool], project_id: str | None) -
     """Set ``PROJECT_DB_SERVICE_KEY`` on a connected-services map for a
     conversation of *project_id* (in place, returned for chaining)."""
     services[PROJECT_DB_SERVICE_KEY] = project_has_legacy_db(project_id)
+    return services
+
+
+async def project_has_legacy_db_async(project_id: str | None) -> bool:
+    """Async counterpart to :func:`project_has_legacy_db`.
+
+    Offloads the filesystem check and synchronous ``sqlite3.connect`` query
+    to a worker thread so it never stalls the asyncio event loop.
+    """
+    if not project_id:
+        return False
+    return await asyncio.to_thread(project_has_legacy_db, project_id)
+
+
+async def with_project_db_service_async(
+    services: dict[str, bool],
+    project_id: str | None,
+) -> dict[str, bool]:
+    """Async counterpart to :func:`with_project_db_service`."""
+    services[PROJECT_DB_SERVICE_KEY] = await project_has_legacy_db_async(project_id)
     return services
 
 

@@ -289,6 +289,67 @@ async def _read_chat_history(conversation_id: str) -> dict | None:
         return ChatStorage.get_conversation(conversation_id)
 
 
+def _resolve_workspace_notice_flags_disk(
+    conversation_id: str,
+    project_id: str | None,
+    chat_data: dict | None,
+) -> tuple[dict[str, bool], bool]:
+    """Disk portion of workspace notice-flag detection.
+
+    Safe to run in a worker thread: returns ``(flags, newly_flagged_legacy)``
+    without touching the event-loop-owned session cache.
+    """
+    if not project_id:
+        return {}, False
+    flags: dict[str, bool] = {}
+    newly_flagged_legacy = False
+    try:
+        ChatStorage.get_conversation_workspace_root(conversation_id).mkdir(
+            parents=True, exist_ok=True,
+        )
+        flags = ChatStorage.conversation_flags_from(chat_data)
+        if flags.get("own_workspace"):
+            return flags, False
+        messages = chat_data.get("messages") if isinstance(chat_data, dict) else None
+        updates = {"own_workspace": True}
+        if any(
+            isinstance(m, dict) and m.get("role") == "assistant"
+            for m in (messages or [])
+        ):
+            updates["legacy_shared_workspace"] = True
+        # Compare-and-set against a fresh read: a from-conversation (or a
+        # concurrent turn) that set own_workspace after the turn-start read
+        # wins, so a converted chat is never flagged legacy.
+        wrote = ChatStorage.set_conversation_flags(
+            conversation_id, updates, only_if_unset="own_workspace",
+        )
+        if not wrote:
+            # Lost the race (or nothing to annotate): report what is on disk
+            # now, e.g. a just-set converted_from_standalone.
+            return ChatStorage.get_conversation_flags(conversation_id), False
+        flags.update(updates)
+        newly_flagged_legacy = bool(updates.get("legacy_shared_workspace"))
+    except Exception:
+        logger.warning(
+            "Workspace notice-flag detection failed for conversation %s",
+            conversation_id, exc_info=True,
+        )
+    return flags, newly_flagged_legacy
+
+
+def _apply_legacy_workspace_invalidation(
+    user_id: int,
+    conversation_id: str,
+) -> None:
+    """Drop the cached SDK session when a conversation is newly flagged legacy."""
+    from chat.gemini_api.session import remove_chat_session
+    remove_chat_session(user_id, conversation_id)
+    logger.info(
+        "Conversation %s detected as a legacy project conversation "
+        "(earlier files in the shared project workspace)", conversation_id,
+    )
+
+
 def _resolve_workspace_notice_flags(
     user_id: int,
     conversation_id: str,
@@ -309,10 +370,10 @@ def _resolve_workspace_notice_flags(
       at least one assistant message, whose earlier files may therefore
       live in the shared project workspace -- and if so sets
       ``legacy_shared_workspace``; either way ``own_workspace`` is then set
-      (one compare-and-set ``set_conversation_flags`` rewrite on the event
-      loop, skipped when a fresh read already shows ``own_workspace``) so the
-      check never runs again (see ``chat.storage.CONVERSATION_NOTICE_FLAGS``
-      for why the workspace dir's presence is not the signal);
+      (one compare-and-set ``set_conversation_flags`` rewrite, skipped when a
+      fresh read already shows ``own_workspace``) so the check never runs
+      again (see ``chat.storage.CONVERSATION_NOTICE_FLAGS`` for why the
+      workspace dir's presence is not the signal);
     * returns the flags (``legacy_shared_workspace`` /
       ``converted_from_standalone`` / ``own_workspace``) for the prompt
       builders.
@@ -324,48 +385,36 @@ def _resolve_workspace_notice_flags(
     Never raises: the flags are advisory, so any failure is logged and the
     flags read so far (possibly ``{}``) are returned.
     """
+    flags, newly_flagged_legacy = _resolve_workspace_notice_flags_disk(
+        conversation_id, project_id, chat_data,
+    )
+    if newly_flagged_legacy:
+        _apply_legacy_workspace_invalidation(user_id, conversation_id)
+    return flags
+
+
+async def _resolve_workspace_notice_flags_async(
+    user_id: int,
+    conversation_id: str,
+    project_id: str | None,
+    chat_data: dict | None,
+) -> dict[str, bool]:
+    """Async counterpart to :func:`_resolve_workspace_notice_flags`.
+
+    Offloads the directory creation and ``set_conversation_flags`` file lock +
+    read-modify-write to a worker thread while keeping in-memory session
+    invalidation on the event loop.
+    """
     if not project_id:
         return {}
-    flags: dict[str, bool] = {}
-    try:
-        ChatStorage.get_conversation_workspace_root(conversation_id).mkdir(
-            parents=True, exist_ok=True,
-        )
-        flags = ChatStorage.conversation_flags_from(chat_data)
-        if flags.get("own_workspace"):
-            return flags
-        messages = chat_data.get("messages") if isinstance(chat_data, dict) else None
-        updates = {"own_workspace": True}
-        if any(
-            isinstance(m, dict) and m.get("role") == "assistant"
-            for m in (messages or [])
-        ):
-            updates["legacy_shared_workspace"] = True
-        # Compare-and-set against a fresh read: a from-conversation (or a
-        # concurrent turn) that set own_workspace after the turn-start read
-        # wins, so a converted chat is never flagged legacy.
-        wrote = ChatStorage.set_conversation_flags(
-            conversation_id, updates, only_if_unset="own_workspace",
-        )
-        if not wrote:
-            # Lost the race (or nothing to annotate): report what is on disk
-            # now, e.g. a just-set converted_from_standalone.
-            return ChatStorage.get_conversation_flags(conversation_id)
-        flags.update(updates)
-        if updates.get("legacy_shared_workspace"):
-            # The cached session was built with a prompt that lacks the
-            # legacy note; force a rebuild on this turn.
-            from chat.gemini_api.session import remove_chat_session
-            remove_chat_session(user_id, conversation_id)
-            logger.info(
-                "Conversation %s detected as a legacy project conversation "
-                "(earlier files in the shared project workspace)", conversation_id,
-            )
-    except Exception:
-        logger.warning(
-            "Workspace notice-flag detection failed for conversation %s",
-            conversation_id, exc_info=True,
-        )
+    flags, newly_flagged_legacy = await asyncio.to_thread(
+        _resolve_workspace_notice_flags_disk,
+        conversation_id,
+        project_id,
+        chat_data,
+    )
+    if newly_flagged_legacy:
+        _apply_legacy_workspace_invalidation(user_id, conversation_id)
     return flags
 
 
@@ -702,7 +751,7 @@ async def run_conversation_turn(
 
         # Project conversations only: legacy-workspace detection plus the
         # notice flags the prompt builders render (never raises).
-        notice_flags = _resolve_workspace_notice_flags(
+        notice_flags = await _resolve_workspace_notice_flags_async(
             user["id"], conversation_id, project_id, chat_history_data,
         )
         del chat_history_data  # don't hold the parsed transcript all turn
@@ -726,9 +775,9 @@ async def run_conversation_turn(
             project_memories_content = await load_project_memories_content(project_id)
 
         from api.instructions import get_user_connected_services
-        from chat.project_db import project_has_legacy_db, with_project_db_service
+        from chat.project_db import PROJECT_DB_SERVICE_KEY, with_project_db_service_async
         from config.user_connections import build_connected_accounts_paragraph
-        connected_services = with_project_db_service(
+        connected_services = await with_project_db_service_async(
             get_user_connected_services(user), project_id,
         )
         # Never rendered into the public-project prompt (spec 11.5).
@@ -786,7 +835,7 @@ async def run_conversation_turn(
                 doc_notes_enabled=doc_notes_enabled_for(user["email"]),
                 tables_enabled=tables_enabled_for(user["email"]),
                 browser_enabled=browser_enabled_for(user["email"]),
-                project_db_enabled=project_has_legacy_db(project_id),
+                project_db_enabled=connected_services[PROJECT_DB_SERVICE_KEY],
                 legacy_shared_workspace=legacy_shared_workspace,
                 converted_from_standalone=converted_from_standalone,
                 project_memories_content=project_memories_content,
@@ -1141,7 +1190,8 @@ async def run_conversation_turn(
                     #      regular tool call: close with the interrupted
                     #      marker.
                     if persisted_results is None:
-                        persisted_results = _load_persisted_tool_results(
+                        persisted_results = await asyncio.to_thread(
+                            _load_persisted_tool_results,
                             conversation_id,
                         )
                     replayed = persisted_results.get(tool_id)

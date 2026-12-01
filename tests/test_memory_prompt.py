@@ -377,7 +377,7 @@ def turn_env(tmp_path, monkeypatch):
     monkeypatch.setattr(conv_mod, "get_provider_instance", lambda _n, _i=None: _fake_provider())
     monkeypatch.setattr(conv_mod, "get_or_create_chat", lambda *a, **kw: object())
     monkeypatch.setattr(conv_mod, "_read_chat_history", AsyncMock(return_value={}))
-    monkeypatch.setattr(conv_mod, "_resolve_workspace_notice_flags", lambda *a: {})
+    monkeypatch.setattr(conv_mod, "_resolve_workspace_notice_flags_async", AsyncMock(return_value={}))
     import config.model_selection as model_selection
     monkeypatch.setattr(model_selection, "is_model_allowed", lambda *a, **kw: True)
     import db.conversation_store as conv_store

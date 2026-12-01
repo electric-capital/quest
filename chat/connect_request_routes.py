@@ -133,7 +133,7 @@ async def resolve_connect_request(
         from chat.gemini_api import invalidate_user_sessions
         invalidate_user_sessions(user_id)
     try:
-        ChatStorage.update_connect_request_message(
+        await ChatStorage.update_connect_request_message_async(
             conversation_id=conversation_id,
             wait_handle_id=handle_id,
             status=response["status"],

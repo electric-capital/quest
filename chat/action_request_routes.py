@@ -291,7 +291,7 @@ async def _stop_action_request(
         kick_resume=False,
     )
     try:
-        ChatStorage.update_action_request_message(
+        await ChatStorage.update_action_request_message_async(
             conversation_id=conversation_id,
             request_id=request_id,
             status=ActionRequestStatus.STOPPED,
@@ -577,7 +577,7 @@ async def _resolve_locked(
         # entry coherent with the new resolution so a reload / replay
         # shows the same status (and feedback line) the live UI shows.
         try:
-            ChatStorage.update_action_request_message(
+            await ChatStorage.update_action_request_message_async(
                 conversation_id=updated["conversation_id"],
                 request_id=request_id,
                 status=ActionRequestStatus.DENIED,
@@ -658,7 +658,7 @@ async def _resolve_locked(
     # Best-effort: keep the on-disk chat_history.json action_request entry
     # coherent with the executed status (mirrors the deny branch).
     try:
-        ChatStorage.update_action_request_message(
+        await ChatStorage.update_action_request_message_async(
             conversation_id=updated["conversation_id"],
             request_id=request_id,
             status=ActionRequestStatus.EXECUTED,

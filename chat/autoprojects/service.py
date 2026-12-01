@@ -380,8 +380,12 @@ async def answer_question(
         handle_id, autoproject_id, run["id"], conversation_id, user["id"],
     )
 
-    rewrite_question_message(
-        conversation_id, handle_id, status=QUESTION_STATUS_ANSWERED, answer=answer,
+    await asyncio.to_thread(
+        rewrite_question_message,
+        conversation_id,
+        handle_id,
+        status=QUESTION_STATUS_ANSWERED,
+        answer=answer,
     )
 
     publish_wait_handle_resolved(
