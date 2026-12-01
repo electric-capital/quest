@@ -27,6 +27,7 @@ from chat.tables.constants import (
     TABLES_SERVICE_KEY,
 )
 from chat.autoprojects.constants import (
+    AUTOPROJECT_AGENT_BRIEF_MAX_CHARS,
     AUTOPROJECT_BRIEF_MAX_CHARS,
     AUTOPROJECT_QUESTION_MAX_CHARS,
     AUTOPROJECT_QUESTION_MAX_OPTIONS,
@@ -4167,23 +4168,28 @@ _COMPLETE_AUTOPROJECT_RUN: ToolSpec = {
             "notes": {
                 "type": "string",
                 "description": (
-                    "The handoff to the next run: what it needs that "
-                    "the result does not say -- what was tried, what failed "
-                    "and why, findings, and where files and artifacts are "
-                    "(`autoproject://` paths, doc and table ids). Empty only when "
-                    "the result says everything. At most "
+                    "The per-run handoff to the immediate next run: what this "
+                    "run tried, what failed and why, intermediate findings, "
+                    "and what is unfinished. Put durable internal references "
+                    "(entity IDs, folder paths, schemas, conventions) in the "
+                    "agent brief via `update_autoproject_agent_brief` so they "
+                    "do not fall out of the recent-runs window. Empty only "
+                    "when the result says everything. At most "
                     f"{AUTOPROJECT_RUN_NOTES_MAX_CHARS:,} characters."
                 ),
             },
             "brief": {
                 "type": "string",
                 "description": (
-                    "The whole new brief, only when this run changed the "
-                    "state of the work: the current state rewritten (goal, "
-                    "facts, decisions, the user's lasting preferences, open "
-                    "questions, next steps), not a history with this run "
-                    "appended. Omit it to leave the "
-                    "brief as it is. At most "
+                    "The whole new USER-FACING brief for human consumption, "
+                    "only when this run changed the user-facing state of the "
+                    "work: the current summary rewritten cleanly for the user "
+                    "(goal, status, key findings and decisions, lasting user "
+                    "preferences, open questions, next steps), not a history "
+                    "with this run appended. Keep internal IDs, folder paths "
+                    "and agent-only technical notes out of `brief` -- put "
+                    "those in `update_autoproject_agent_brief` instead. Omit "
+                    "it to leave the user-facing brief as it is. At most "
                     f"{AUTOPROJECT_BRIEF_MAX_CHARS:,} characters."
                 ),
             },
@@ -4253,6 +4259,49 @@ _ASK_AUTOPROJECT_QUESTION: ToolSpec = {
     },
 }
 
+_UPDATE_AUTOPROJECT_AGENT_BRIEF: ToolSpec = {
+    "name": "update_autoproject_agent_brief",
+    "description": (
+        "Replace this AutoProject's agent-facing brief (internal working notes "
+        "and technical documentation for future runs -- collapsed by default "
+        "in the UI). Use this for durable details useful to future agent runs "
+        "that a human does not need in the main user-facing brief: entity and "
+        "resource IDs in external systems (Drive folder IDs, Doc/Table/Sheet "
+        "IDs, Slack channel IDs, ticket/account IDs), folder and workspace "
+        "locations (`autoproject://` paths, directory structures), API quirks, "
+        "schemas, query patterns and conventions. Rewrite to the current state "
+        "rather than appending run-by-run logs. Does NOT end the run -- still "
+        "call `complete_autoproject_run` when finished. If the user edited the "
+        "agent brief during this run, returns `agent_brief_conflict` with the "
+        "current text and version; merge your changes keeping the user's edits "
+        "where they overlap and call again with `expected_agent_brief_version`."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "agent_brief": {
+                "type": "string",
+                "description": (
+                    "The whole new agent-facing brief in markdown, rewritten "
+                    "to the current internal reference state (IDs, folder "
+                    "locations, schemas, technical notes). At most "
+                    f"{AUTOPROJECT_AGENT_BRIEF_MAX_CHARS:,} characters."
+                ),
+            },
+            "expected_agent_brief_version": {
+                "type": "integer",
+                "description": (
+                    "Only when retrying after an `agent_brief_conflict` "
+                    "result: the `agent_brief_version` that result carried, "
+                    "sent together with the merged `agent_brief`. Omit "
+                    "otherwise."
+                ),
+            },
+        },
+        "required": ["agent_brief"],
+    },
+}
+
 # ---------------------------------------------------------------------------
 # Slack-driven conversations
 # ---------------------------------------------------------------------------
@@ -4316,13 +4365,15 @@ SLACK_TOP_LEVEL_TOOLS: list[ToolSpec] = TOP_LEVEL_TOOLS + [_SEND_SLACK_REPLY]
 ROUTINE_TOP_LEVEL_TOOLS: list[ToolSpec] = TOP_LEVEL_TOOLS + [_ROUTINE_COMPLETED]
 
 # AutoProject runs (an ``autoproject_id`` on the conversation row): the full
-# top-level tier plus the two loop tools that act on the calling run --
-# complete_autoproject_run (writes the log entry and ends the run) and
-# ask_autoproject_question (suspends the run on a question). Sub-agents of a run
-# get neither (they keep SUB_AGENT_TOOLS).
+# top-level tier plus the three loop tools that act on the calling run --
+# complete_autoproject_run (writes the log entry and ends the run),
+# ask_autoproject_question (suspends the run on a question) and
+# update_autoproject_agent_brief (writes the internal agent-facing brief).
+# Sub-agents of a run get none of them (they keep SUB_AGENT_TOOLS).
 AUTOPROJECT_RUN_TOOLS: list[ToolSpec] = TOP_LEVEL_TOOLS + [
     _COMPLETE_AUTOPROJECT_RUN,
     _ASK_AUTOPROJECT_QUESTION,
+    _UPDATE_AUTOPROJECT_AGENT_BRIEF,
 ]
 
 # Cross-user subagent conversations (origin="user_subagent"): the base

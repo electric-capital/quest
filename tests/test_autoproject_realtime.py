@@ -25,7 +25,9 @@ from db import autoproject_store, conversation_store, tool_wait_handle_store, us
 
 OWNER_EMAIL = "owner@example.com"
 STRANGER_EMAIL = "stranger@example.com"
-CHANGED_KEYS = {"type", "autoproject_id", "event_seq", "brief_version", "active_run"}
+CHANGED_KEYS = {
+    "type", "autoproject_id", "event_seq", "brief_version", "agent_brief_version", "active_run",
+}
 
 
 def _run(coro):

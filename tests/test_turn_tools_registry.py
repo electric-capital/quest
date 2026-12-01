@@ -22,6 +22,8 @@ from chat.gemini_api.turn_tools import (
     REQUEST_SERVICE_CONNECTION_KEY,
     ROUTINE_COMPLETED_VIA_TOOL_CALL_KEY,
     TURN_TOOL_HANDLERS,
+    UPDATE_AUTOPROJECT_AGENT_BRIEF_KEY,
+    UPDATE_AUTOPROJECT_AGENT_BRIEF_VIA_TOOL_CALL_KEY,
     WAIT_FOR_HANDLES_KEY,
     FinishInferenceResponse,
     ToolCall,
@@ -116,6 +118,8 @@ class TestRegistryRouting:
             COMPLETE_AUTOPROJECT_RUN_VIA_TOOL_CALL_KEY,
             ASK_AUTOPROJECT_QUESTION_KEY,
             ASK_AUTOPROJECT_QUESTION_VIA_TOOL_CALL_KEY,
+            UPDATE_AUTOPROJECT_AGENT_BRIEF_KEY,
+            UPDATE_AUTOPROJECT_AGENT_BRIEF_VIA_TOOL_CALL_KEY,
         }
 
     def test_plain_names_key_to_themselves(self):

@@ -68,13 +68,15 @@ REQUEST_SERVICE_CONNECTION_KEY = "tool_call:request_service_connection"
 ROUTINE_COMPLETED_KEY = "routine_completed"
 ROUTINE_COMPLETED_VIA_TOOL_CALL_KEY = "tool_call:routine_completed"
 
-# The two loop tools of a run of an AutoProject (AUTOPROJECT_RUN_TOOLS). Like
+# The three loop tools of a run of an AutoProject (AUTOPROJECT_RUN_TOOLS). Like
 # routine_completed they have their own top-level schemas and are accepted
 # through ``tool_call`` too, since weaker models route loop tools that way.
 COMPLETE_AUTOPROJECT_RUN_KEY = "complete_autoproject_run"
 COMPLETE_AUTOPROJECT_RUN_VIA_TOOL_CALL_KEY = "tool_call:complete_autoproject_run"
 ASK_AUTOPROJECT_QUESTION_KEY = "ask_autoproject_question"
 ASK_AUTOPROJECT_QUESTION_VIA_TOOL_CALL_KEY = "tool_call:ask_autoproject_question"
+UPDATE_AUTOPROJECT_AGENT_BRIEF_KEY = "update_autoproject_agent_brief"
+UPDATE_AUTOPROJECT_AGENT_BRIEF_VIA_TOOL_CALL_KEY = "tool_call:update_autoproject_agent_brief"
 
 # Loop-handled tool arms hard-rejected in public-project conversations
 # (defense in depth beside the trimmed PUBLIC_TOOLS schema): sub-agent
@@ -101,6 +103,8 @@ _PUBLIC_BLOCKED_LOOP_TOOLS = frozenset({
     COMPLETE_AUTOPROJECT_RUN_VIA_TOOL_CALL_KEY,
     ASK_AUTOPROJECT_QUESTION_KEY,
     ASK_AUTOPROJECT_QUESTION_VIA_TOOL_CALL_KEY,
+    UPDATE_AUTOPROJECT_AGENT_BRIEF_KEY,
+    UPDATE_AUTOPROJECT_AGENT_BRIEF_VIA_TOOL_CALL_KEY,
 })
 
 
@@ -354,6 +358,8 @@ def registry_key_for(tool_name: str, args: dict[str, Any]) -> str:
             return COMPLETE_AUTOPROJECT_RUN_VIA_TOOL_CALL_KEY
         if inner == ASK_AUTOPROJECT_QUESTION_KEY:
             return ASK_AUTOPROJECT_QUESTION_VIA_TOOL_CALL_KEY
+        if inner == UPDATE_AUTOPROJECT_AGENT_BRIEF_KEY:
+            return UPDATE_AUTOPROJECT_AGENT_BRIEF_VIA_TOOL_CALL_KEY
     return tool_name
 
 
@@ -1236,6 +1242,45 @@ async def _handle_complete_autoproject_run(
     raise FinishAutoProjectRun(tool_id=call.tool_id)
 
 
+async def _handle_update_autoproject_agent_brief(
+    ctx: RunContext, call: ToolCall, turn: TurnState,
+) -> str:
+    """Replace the calling AutoProject's agent-facing brief
+    (``update_autoproject_agent_brief``).
+
+    Scoped to the calling run (``ctx.autoproject_id`` / ``ctx.autoproject_run_id``);
+    never ends the run. Registered under both the top-level name and the
+    ``tool_call``-riding key.
+    """
+    if ctx.autoproject_run_id is None or ctx.autoproject_id is None:
+        return _not_in_autoproject_run_result("update_autoproject_agent_brief")
+    args = call.args
+    if call.key == UPDATE_AUTOPROJECT_AGENT_BRIEF_VIA_TOOL_CALL_KEY:
+        inner = args.get("arguments")
+        args = inner if isinstance(inner, dict) else {}
+
+    from chat.autoprojects.runs import update_autoproject_agent_brief
+
+    try:
+        return await update_autoproject_agent_brief(
+            autoproject_id=ctx.autoproject_id,
+            run_id=ctx.autoproject_run_id,
+            args=args,
+        )
+    except Exception:
+        logger.exception(
+            "update_autoproject_agent_brief failed (conversation=%s, run=%s)",
+            ctx.conversation_id, ctx.autoproject_run_id,
+        )
+        return json.dumps({
+            "error": (
+                "update_autoproject_agent_brief failed because of a server "
+                "error; the agent brief was not saved. Try the call again."
+            ),
+            "code": "update_autoproject_agent_brief_failed",
+        })
+
+
 async def _handle_ask_autoproject_question(
     ctx: RunContext, call: ToolCall, turn: TurnState,
 ) -> str:
@@ -1721,6 +1766,8 @@ TURN_TOOL_HANDLERS: dict[str, TurnToolHandler] = {
     COMPLETE_AUTOPROJECT_RUN_VIA_TOOL_CALL_KEY: _handle_complete_autoproject_run,
     ASK_AUTOPROJECT_QUESTION_KEY: _handle_ask_autoproject_question,
     ASK_AUTOPROJECT_QUESTION_VIA_TOOL_CALL_KEY: _handle_ask_autoproject_question,
+    UPDATE_AUTOPROJECT_AGENT_BRIEF_KEY: _handle_update_autoproject_agent_brief,
+    UPDATE_AUTOPROJECT_AGENT_BRIEF_VIA_TOOL_CALL_KEY: _handle_update_autoproject_agent_brief,
     "create_action_request": _handle_create_action_request,
     WAIT_FOR_HANDLES_KEY: _handle_wait_for_handles,
     REQUEST_SERVICE_CONNECTION_KEY: _handle_request_service_connection,

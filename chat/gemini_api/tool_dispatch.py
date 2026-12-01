@@ -1138,7 +1138,11 @@ _PUBLIC_DIRECT_TOOLS = frozenset({"run_script", "run_python", "load_skills"})
 
 # The loop tools of an AutoProject run (AUTOPROJECT_RUN_TOOLS): refused by
 # shared dispatch, which only sub-agents and scripts reach with these names.
-_AUTOPROJECT_RUN_LOOP_TOOLS = frozenset({"complete_autoproject_run", "ask_autoproject_question"})
+_AUTOPROJECT_RUN_LOOP_TOOLS = frozenset({
+    "complete_autoproject_run",
+    "ask_autoproject_question",
+    "update_autoproject_agent_brief",
+})
 
 
 async def _dispatch_tool_call_inner(

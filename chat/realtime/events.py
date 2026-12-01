@@ -241,15 +241,16 @@ def make_autoproject_changed(
     event_seq: int,
     brief_version: int,
     active_run: Optional[dict],
+    agent_brief_version: int = 0,
 ) -> dict[str, Any]:
     """Envelope for ``autoproject_changed``.
 
     Per-user global published after every change to what an AutoProject's
-    page shows (a run starting, changing status or finishing, a brief write).
-    ``event_seq`` is the AutoProject's change counter after the change: an
-    open AutoProject page of ``autoproject_id`` re-fetches its newest page of
-    runs when it moved. ``brief_version`` lets the page re-fetch the brief
-    only when it moved.
+    page shows (a run starting, changing status or finishing, a brief or
+    agent brief write). ``event_seq`` is the AutoProject's change counter
+    after the change: an open AutoProject page of ``autoproject_id``
+    re-fetches its newest page of runs when it moved. ``brief_version`` and
+    ``agent_brief_version`` let the page re-fetch when either brief moved.
     ``active_run`` is ``{id, seq, status}`` of the AutoProject's running or
     waiting run, or None, so the composer and the activity line update
     without a fetch. Carries no AutoProject text. Published through
@@ -260,6 +261,7 @@ def make_autoproject_changed(
         "autoproject_id": autoproject_id,
         "event_seq": event_seq,
         "brief_version": brief_version,
+        "agent_brief_version": agent_brief_version,
         "active_run": active_run,
     }
 

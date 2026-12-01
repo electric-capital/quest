@@ -34,7 +34,7 @@ from chat.autoprojects.questions import list_run_questions
 from chat.storage import read_conversation_with_retry
 from db import autoproject_store, tool_wait_handle_store
 from db.models import ToolWaitHandleKind
-from db.autoproject_store import BriefVersionNotFoundError
+from db.autoproject_store import AgentBriefVersionNotFoundError, BriefVersionNotFoundError
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +70,23 @@ async def _brief_authorship(
     if not brief_version:
         return None, None
     source = await autoproject_store.get_brief_version_source(autoproject_id, brief_version)
+    run_id = source_run_id(source)
+    if run_id is None:
+        return source, None
+    seqs = await autoproject_store.get_run_seqs(autoproject_id, [run_id])
+    return source, seqs.get(run_id)
+
+
+async def _agent_brief_authorship(
+    autoproject_id: str, agent_brief_version: int,
+) -> tuple[Optional[str], Optional[int]]:
+    """``(agent_brief_source, agent_brief_run_seq)`` of the AutoProject's
+    current agent-brief version."""
+    if not agent_brief_version:
+        return None, None
+    source = await autoproject_store.get_agent_brief_version_source(
+        autoproject_id, agent_brief_version,
+    )
     run_id = source_run_id(source)
     if run_id is None:
         return source, None
@@ -117,6 +134,9 @@ async def build_autoproject_detail(autoproject: dict) -> dict:
     brief_source, brief_run_seq = await _brief_authorship(
         autoproject_id, autoproject["brief_version"],
     )
+    agent_brief_source, agent_brief_run_seq = await _agent_brief_authorship(
+        autoproject_id, autoproject["agent_brief_version"],
+    )
     return {
         "id": autoproject_id,
         "title": autoproject["title"],
@@ -127,6 +147,11 @@ async def build_autoproject_detail(autoproject: dict) -> dict:
         "brief_updated_at": autoproject["brief_updated_at"],
         "brief_source": brief_source,
         "brief_run_seq": brief_run_seq,
+        "agent_brief": autoproject["agent_brief"],
+        "agent_brief_version": autoproject["agent_brief_version"],
+        "agent_brief_updated_at": autoproject["agent_brief_updated_at"],
+        "agent_brief_source": agent_brief_source,
+        "agent_brief_run_seq": agent_brief_run_seq,
         "model": autoproject["model"],
         "thinking_effort": autoproject["thinking_effort"],
         "run_count": run_count,
@@ -200,6 +225,62 @@ async def build_brief_version(autoproject_id: str, version: int) -> dict:
     row = await autoproject_store.get_brief_version(autoproject_id, version)
     if row is None:
         raise BriefVersionNotFoundError(version)
+    run_id = source_run_id(row["source"])
+    run_seq = None
+    if run_id is not None:
+        run_seq = (await autoproject_store.get_run_seqs(autoproject_id, [run_id])).get(run_id)
+    return {
+        "version": row["version"],
+        "source": row["source"],
+        "run_seq": run_seq,
+        "created_at": row["created_at"],
+        "content": row["content"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Agent brief
+# ---------------------------------------------------------------------------
+
+
+async def build_agent_brief_state(autoproject_id: str, state: dict) -> dict:
+    """The agent-brief state from a store ``{agent_brief,
+    agent_brief_version, agent_brief_updated_at}``."""
+    source, run_seq = await _agent_brief_authorship(
+        autoproject_id, state["agent_brief_version"],
+    )
+    return {
+        "agent_brief": state["agent_brief"],
+        "agent_brief_version": state["agent_brief_version"],
+        "agent_brief_updated_at": state["agent_brief_updated_at"],
+        "agent_brief_source": source,
+        "agent_brief_run_seq": run_seq,
+    }
+
+
+async def build_agent_brief_versions(autoproject_id: str) -> list[dict]:
+    """The stored agent-brief versions newest first."""
+    versions = await autoproject_store.list_agent_brief_versions(autoproject_id)
+    seqs = await autoproject_store.get_run_seqs(
+        autoproject_id, [rid for v in versions if (rid := source_run_id(v["source"]))],
+    )
+    return [
+        {
+            "version": v["version"],
+            "source": v["source"],
+            "run_seq": seqs.get(source_run_id(v["source"]) or ""),
+            "created_at": v["created_at"],
+            "excerpt": v["excerpt"],
+        }
+        for v in versions
+    ]
+
+
+async def build_agent_brief_version(autoproject_id: str, version: int) -> dict:
+    """One stored agent-brief version with its full text."""
+    row = await autoproject_store.get_agent_brief_version(autoproject_id, version)
+    if row is None:
+        raise AgentBriefVersionNotFoundError(version)
     run_id = source_run_id(row["source"])
     run_seq = None
     if run_id is not None:

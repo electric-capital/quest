@@ -13,9 +13,11 @@ from datetime import timedelta
 
 AUTOPROJECT_TITLE_MAX_CHARS = 120
 AUTOPROJECT_BRIEF_MAX_CHARS = 12_000
+AUTOPROJECT_AGENT_BRIEF_MAX_CHARS = 12_000
 
-# Stored brief versions per AutoProject (``autoproject_brief_versions``); the oldest are
-# pruned in the transaction that writes a new one.
+# Stored brief versions per AutoProject (``autoproject_brief_versions`` and
+# ``autoproject_agent_brief_versions``); the oldest are pruned in the
+# transaction that writes a new one.
 AUTOPROJECT_BRIEF_MAX_VERSIONS = 50
 
 # Unarchived AutoProjects per user; creating (or unarchiving) beyond it is refused.
@@ -85,7 +87,7 @@ AUTOPROJECT_LOG_INDEX_MAX_CHARS = 8_000
 AUTOPROJECT_RUN_ERROR_EXCERPT_CHARS = 300
 # Asserted upper bound of the whole AutoProject context block (the worst-case
 # size budget is in chat/autoprojects/context.py's module docstring).
-AUTOPROJECT_CONTEXT_MAX_CHARS = 50_000
+AUTOPROJECT_CONTEXT_MAX_CHARS = 64_000
 
 # --- Questions (ask_autoproject_question) -----------------------------------------
 

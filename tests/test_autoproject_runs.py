@@ -880,6 +880,93 @@ def test_brief_write_base_version(run_row, expected, base):
     assert runs_mod.brief_write_base_version(run_row, expected) == base
 
 
+def test_update_autoproject_agent_brief_lifecycle_and_conflicts(env):
+    from chat.autoprojects.constants import AUTOPROJECT_AGENT_BRIEF_MAX_CHARS
+    from chat.autoprojects.context import load_run_autoproject_context
+
+    async def body():
+        ap = await _new_autoproject(env)
+        run = await _start(env, ap)
+        await load_run_autoproject_context(run)  # freezes context_agent_brief_version=0
+
+        # Missing / invalid / too-long arguments are refused without saving.
+        missing = json.loads(await runs_mod.update_autoproject_agent_brief(
+            autoproject_id=ap["id"], run_id=run["id"], args={},
+        ))
+        assert missing["code"] == "invalid_agent_brief"
+
+        too_long = json.loads(await runs_mod.update_autoproject_agent_brief(
+            autoproject_id=ap["id"], run_id=run["id"],
+            args={"agent_brief": "x" * (AUTOPROJECT_AGENT_BRIEF_MAX_CHARS + 1)},
+        ))
+        assert too_long["code"] == "agent_brief_too_long"
+        assert too_long["cap"] == AUTOPROJECT_AGENT_BRIEF_MAX_CHARS
+
+        # Happy path: writes v1, publishes autoproject_changed, leaves run active.
+        env.events.clear()
+        res1 = json.loads(await runs_mod.update_autoproject_agent_brief(
+            autoproject_id=ap["id"], run_id=run["id"],
+            args={"agent_brief": "Drive folder: `drv-1`"},
+        ))
+        assert res1 == {"status": "updated", "agent_brief_version": 1}
+        assert (await _get_run(run))["status"] == "running"
+        assert any(
+            ev["type"] == "autoproject_changed" and ev["agent_brief_version"] == 1
+            for _uid, ev in env.events
+        )
+
+        # Second update in the same run builds on its own write without self-conflict.
+        res2 = json.loads(await runs_mod.update_autoproject_agent_brief(
+            autoproject_id=ap["id"], run_id=run["id"],
+            args={"agent_brief": "Drive folder: `drv-1`\nSheet: `sh-2`"},
+        ))
+        assert res2 == {"status": "updated", "agent_brief_version": 2}
+
+        # User edits the agent brief mid-run (v2 -> v3): next write conflicts.
+        await service.set_agent_brief(
+            env.owner, ap["id"], "User note + `drv-1`", expected_agent_brief_version=2,
+        )
+        conflict = json.loads(await runs_mod.update_autoproject_agent_brief(
+            autoproject_id=ap["id"], run_id=run["id"],
+            args={"agent_brief": "Stale overwrite attempt"},
+        ))
+        assert conflict["status"] == "agent_brief_conflict"
+        assert conflict["agent_brief_conflict"] == {
+            "agent_brief": "User note + `drv-1`",
+            "agent_brief_version": 3,
+        }
+
+        # Passing a wrong expected_agent_brief_version is ignored and conflicts again.
+        bogus = json.loads(await runs_mod.update_autoproject_agent_brief(
+            autoproject_id=ap["id"], run_id=run["id"],
+            args={"agent_brief": "Still stale", "expected_agent_brief_version": 99},
+        ))
+        assert bogus["status"] == "agent_brief_conflict"
+
+        # Passing the conflict's version merges cleanly to v4.
+        merged = json.loads(await runs_mod.update_autoproject_agent_brief(
+            autoproject_id=ap["id"], run_id=run["id"],
+            args={
+                "agent_brief": "User note + `drv-1` + `sh-2`",
+                "expected_agent_brief_version": 3,
+            },
+        ))
+        assert merged == {"status": "updated", "agent_brief_version": 4}
+        stored = await autoproject_store.get_autoproject_by_id(ap["id"])
+        assert stored["agent_brief"] == "User note + `drv-1` + `sh-2`"
+        assert stored["agent_brief_version"] == 4
+
+        # Finished run cannot update the agent brief.
+        assert (await _complete(run)).ended is True
+        after = json.loads(await runs_mod.update_autoproject_agent_brief(
+            autoproject_id=ap["id"], run_id=run["id"],
+            args={"agent_brief": "Late write"},
+        ))
+        assert after["code"] == "autoproject_run_finished"
+
+    _run(body())
+
+
 def test_completing_a_finished_run_is_refused(env):
     async def body():
         autoproject = await _new_autoproject(env)

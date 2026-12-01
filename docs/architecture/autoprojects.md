@@ -4,7 +4,8 @@
 
 An **AutoProject** is a long-lived unit of work that one user keeps prompting into. To the user it is one thread; underneath, every prompt is answered by a **run** that starts with a fresh model context. What carries over between runs lives in the AutoProject, not in a transcript:
 
-- the **brief**: the current state of the work (facts, decisions, open questions, next steps), rewritten by runs, editable by the user and versioned;
+- the **brief**: the user-facing summary of the work (goal, status, decisions, preferences, open questions, next steps), rewritten by runs, editable by the user and versioned;
+- the **agent brief**: internal notes and technical documentation for future runs (system IDs, folder locations, schemas, conventions), updated via `update_autoproject_agent_brief`, editable by the user and versioned;
 - the **work log**: one entry per run with the prompt, a one-line `summary`, the `result` written for the user and the `notes` (the handoff) written for the next run;
 - the **AutoProject workspace**: files every run reads and writes.
 
@@ -28,8 +29,8 @@ This doc covers the invariants, data model, run lifecycle, starting context, the
 | `chat/autoprojects/events.py` / `chat/realtime/events.py` | The two realtime globals: audience and publishers (module docstring); the `make_autoproject_*` envelopes |
 | `chat/autoprojects/routes.py`, `chat/autoprojects/http.py`, `chat/autoprojects/views.py` | The HTTP routes; error-code-to-status mapping and the route guard; the response shapes ([AutoProjects API](../api/autoprojects-api.md)) |
 | `db/autoproject_store.py` | Every write to the three tables, the refusal classes and their codes; the module docstring holds the concurrency rule |
-| `db/models.py` | `AutoProject`, `AutoProjectRun`, `AutoProjectBriefVersion`, `Conversation.autoproject_id`, `ToolWaitHandleKind.AUTOPROJECT_QUESTION` |
-| `alembic/versions/4b57cca1158c_add_autoprojects_tables_and_conversations_autoproject_id.py` | Creates the three tables and `conversations.autoproject_id` (its docstring explains the raw `ADD COLUMN`) |
+| `db/models.py` | `AutoProject`, `AutoProjectRun`, `AutoProjectBriefVersion`, `AutoProjectAgentBriefVersion`, `Conversation.autoproject_id`, `ToolWaitHandleKind.AUTOPROJECT_QUESTION` |
+| `alembic/versions/4b57cca1158c_add_autoprojects_tables_and_conversations_autoproject_id.py`, `alembic/versions/d7a4c2e9f1b8_add_autoproject_agent_brief.py` | Creates the AutoProject tables, `conversations.autoproject_id`, and the agent brief columns and versions table |
 | `chat/gemini_api/turn_tools.py` | The two run loop arms, `SuspendForAutoProjectQuestion`, `FinishAutoProjectRun`, and the sub-agent context load in the spawn arms |
 | `chat/gemini_api/tool_handlers/autoproject_runs.py` | The `list_autoproject_runs` / `read_autoproject_run` handlers |
 | `chat/llm/tool_schemas.py` | `AUTOPROJECT_RUN_TOOLS`, `AUTOPROJECT_ONLY_TOOL_CALL_TOOLS`, the tool specs and `AUTOPROJECT_RUN_FILE_TOOL_SPECS` |
@@ -61,10 +62,10 @@ The backend tests are the `test_autoproject_*` files in `tests/`; the frontend t
 
 `autoprojects`, `autoproject_runs` and `autoproject_brief_versions`, plus `conversations.autoproject_id`, are modeled in `db/models.py`; the columns, indexes and cascades are on the classes. What the columns do not say:
 
-- `brief_version` counts brief writes and is the brief's concurrency token. Every write also stores the text as an `autoproject_brief_versions` row whose `source` names the writer (`ui`, `run:<run_id>`, `restore:<version>`), and prunes the oldest rows past `AUTOPROJECT_BRIEF_MAX_VERSIONS` in the same transaction.
+- `brief_version` and `agent_brief_version` count writes and serve as optimistic-concurrency tokens. Every write stores the text in `autoproject_brief_versions` or `autoproject_agent_brief_versions` with `source` (`ui`, `run:<run_id>`, `restore:<version>`) and prunes past `AUTOPROJECT_BRIEF_MAX_VERSIONS` in the same transaction.
 - `next_run_seq` only grows, so a run number is never reused after a run delete and the log index may show gaps.
 - `event_seq` moves on every change the AutoProject page shows; `autoproject_changed` carries it. `unread_seq` / `read_seq` follow the conversation scheme ([Unread](#unread)). `last_activity_at` orders the sidebar.
-- On a run, `context` and `context_brief_version` freeze its starting block on the first turn; `brief_conflict_version` records the brief version a `brief_conflict` result handed it; `handoff_missing` marks a run that finished without `complete_autoproject_run`.
+- On a run, `context`, `context_brief_version` and `context_agent_brief_version` freeze its starting block on the first turn; `brief_conflict_version` and `agent_brief_conflict_version` record versions handed back on conflicts; `handoff_missing` marks a run that finished without `complete_autoproject_run`.
 - The run link sits on both sides: `autoproject_runs.conversation_id` (unique) is what the page reads, `conversations.autoproject_id` what the conversation side reads (list filters, the send path, `ToolContext`). Both cascade, so deleting a run's conversation deletes its log entry.
 - Questions have no table: a question is a `tool_wait_handles` row ([Questions](#questions)).
 
@@ -136,7 +137,7 @@ The answer comes only through `POST /autoprojects/{id}/questions/{handle_id}/ans
 
 A run is a private standalone top-level conversation in everything else: `run_kind` stays `top_level`, and it gets the user's enabled skills, saved memories and connected services, no project section and no conversation flags. What differs:
 
-- **Tier.** `run_conversation_turn()` gives a run `AUTOPROJECT_RUN_TOOLS`: the top-level tier plus `complete_autoproject_run` and `ask_autoproject_question`. Sub-agents keep their own tier, and shared dispatch refuses the two loop tools to sub-agents and scripts.
+- **Tier.** `run_conversation_turn()` gives a run `AUTOPROJECT_RUN_TOOLS`: the top-level tier plus `complete_autoproject_run`, `ask_autoproject_question` and `update_autoproject_agent_brief`. Sub-agents keep their own tier, and shared dispatch refuses those loop tools to sub-agents and scripts.
 - **Read tools.** `list_autoproject_runs` (pages the whole log) and `read_autoproject_run` (one run's prompt, result, notes and questions) are core-tier `tool_call` tools in `AUTOPROJECT_ONLY_TOOL_CALL_TOOLS`, gated on the pseudo-key and excluded from every prompt but a run's and its sub-agents'. They are in `SCRIPT_TOOL_CALL_ALLOWLIST` (the sandbox lease carries the run's ids) and never public. Outside a run they answer `not_autoproject_run`; an unknown or deleted run number answers `run_not_found`.
 - **Prompt.** The `## AutoProject` section stands alone, so a run needs no skill load to finish correctly. `set_conversation_name` is hidden and refused: a run names its AutoProject, not its conversation ([Title](#title)).
 - **Skill.** `system:autoprojects` holds the longer guidance (what belongs in the brief, the notes and the result, when to ask, durable files in `autoproject://`). It requires the pseudo-key and `requires_autoproject_run`, so it is listed and loads only in a run. Loaded in a run, `system:workspace` gets a note on the run's two spaces prepended, and `system:quest_docs` and `system:tables` a note on the `autoproject` target and scope ([Docs and Tables](#docs-and-tables)).

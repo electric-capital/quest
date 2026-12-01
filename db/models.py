@@ -1143,8 +1143,8 @@ class AutoProject(Base):
         sa.Boolean, nullable=False, default=True, server_default=sa.true()
     )
 
-    # The current state of the work (markdown), rewritten by runs and
-    # editable by the user. ``brief_version`` is its concurrency token and
+    # The current user-facing state of the work (markdown), rewritten by runs
+    # and editable by the user. ``brief_version`` is its concurrency token and
     # counts writes (0 = never written); each write also stores an
     # ``autoproject_brief_versions`` row.
     brief: Mapped[str] = mapped_column(
@@ -1154,6 +1154,20 @@ class AutoProject(Base):
         sa.Integer, nullable=False, default=0, server_default="0"
     )
     brief_updated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True, default=None
+    )
+
+    # Internal agent-facing notes and technical documentation (markdown) for
+    # future runs (entity IDs, folder paths, schemas, conventions), updated via
+    # ``update_autoproject_agent_brief`` and editable by the user. Versioned in
+    # ``autoproject_agent_brief_versions``.
+    agent_brief: Mapped[str] = mapped_column(
+        Text, nullable=False, default="", server_default=""
+    )
+    agent_brief_version: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False, default=0, server_default="0"
+    )
+    agent_brief_updated_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime, nullable=True, default=None
     )
 
@@ -1284,6 +1298,17 @@ class AutoProjectRun(Base):
     brief_conflict_version: Mapped[Optional[int]] = mapped_column(
         sa.Integer, nullable=True, default=None
     )
+    # The autoprojects.agent_brief_version that context shows (the base
+    # version for update_autoproject_agent_brief); NULL until context is frozen.
+    context_agent_brief_version: Mapped[Optional[int]] = mapped_column(
+        sa.Integer, nullable=True, default=None
+    )
+    # The agent_brief_version an agent_brief_conflict result handed the run;
+    # the only expected_agent_brief_version its retry may pass. NULL until a
+    # conflict (or cleared after a successful write).
+    agent_brief_conflict_version: Mapped[Optional[int]] = mapped_column(
+        sa.Integer, nullable=True, default=None
+    )
     started_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
@@ -1320,6 +1345,42 @@ class AutoProjectBriefVersion(Base):
         nullable=False,
     )
     # The autoprojects.brief_version this text had
+    version: Mapped[int] = mapped_column(sa.Integer, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    # run:<run_id> | ui | restore:<version>
+    source: Mapped[str] = mapped_column(String(50), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class AutoProjectAgentBriefVersion(Base):
+    """One stored version of an AutoProject's agent-facing brief.
+
+    Mirrors :class:`AutoProjectBriefVersion`: each write stores its text under
+    the ``agent_brief_version`` it produced with ``source`` (``run:<run_id>``,
+    ``ui`` or ``restore:<version>``). Empty version 0 has no row; at most
+    AUTOPROJECT_BRIEF_MAX_VERSIONS rows per AutoProject are kept; cascades
+    with the AutoProject.
+    """
+
+    __tablename__ = "autoproject_agent_brief_versions"
+    __table_args__ = (
+        sa.Index(
+            "ix_autoproject_agent_brief_versions_autoproject_id_version",
+            "autoproject_id", "version", unique=True,
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    autoproject_id: Mapped[str] = mapped_column(
+        String(36),
+        sa.ForeignKey("autoprojects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    # The autoprojects.agent_brief_version this text had
     version: Mapped[int] = mapped_column(sa.Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     # run:<run_id> | ui | restore:<version>

@@ -2,12 +2,21 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type Keyboard
 import { ChevronLeft, FileDiff, RotateCcw, X } from 'lucide-react'
 import { ApiClientError } from '../../api/request'
 import {
+  getAutoProjectAgentBriefVersion,
   getAutoProjectBriefVersion,
+  isStaleAgentBriefError,
   isStaleBriefError,
+  listAutoProjectAgentBriefVersions,
   listAutoProjectBriefVersions,
+  restoreAutoProjectAgentBriefVersion,
   restoreAutoProjectBriefVersion,
 } from '../../api/autoprojectsApi'
-import type { AutoProject, AutoProjectBriefState, AutoProjectBriefVersion } from '../../api/types'
+import type {
+  AutoProject,
+  AutoProjectAgentBriefState,
+  AutoProjectBriefState,
+  AutoProjectBriefVersion,
+} from '../../api/types'
 import { boundedWordDiff, type WordDiffSegment } from '../../utils/wordDiff'
 import { DocConfirmDialog } from '../docs/DocConfirmDialog'
 import { AutoProjectBriefMarkdown } from './AutoProjectBriefMarkdown'
@@ -42,12 +51,9 @@ interface RestoreTarget {
   expected: number
 }
 
-function isVersionGone(err: unknown): boolean {
-  return (
-    err instanceof ApiClientError &&
-    err.statusCode === 404 &&
-    err.errorCode === 'brief_version_not_found'
-  )
+function isVersionGone(err: unknown, isAgent: boolean): boolean {
+  const code = isAgent ? 'agent_brief_version_not_found' : 'brief_version_not_found'
+  return err instanceof ApiClientError && err.statusCode === 404 && err.errorCode === code
 }
 
 /**
@@ -55,7 +61,7 @@ function isVersionGone(err: unknown): boolean {
  * memory suggestions' ReplacementDiff: the raw markdown pre-wrap, removed
  * words struck on red, added words on green.
  */
-function BriefDiff({ before, after }: { before: string; after: string }) {
+function BriefDiff({ before, after, label }: { before: string; after: string; label: string }) {
   const segments = useMemo<WordDiffSegment[] | null>(
     () => boundedWordDiff(before, after, DIFF_MAX_CELLS),
     [before, after],
@@ -64,7 +70,7 @@ function BriefDiff({ before, after }: { before: string; after: string }) {
     return <p className="autoproject-ctl-muted">Too many changes to show a word diff.</p>
   }
   if (!segments.some((s) => s.type !== 'equal' && /\S/.test(s.text))) {
-    return <p className="autoproject-ctl-muted">Same as the current brief.</p>
+    return <p className="autoproject-ctl-muted">Same as the current {label}.</p>
   }
   return (
     <section className="autoproject-brief-diff" aria-label="Changes since this version">
@@ -126,17 +132,27 @@ function BriefDiff({ before, after }: { before: string; after: string }) {
  * open (AutoProjectDetailPanel), "All versions" on opening a version, the
  * selected row on going back.
  */
-export function AutoProjectBriefHistory({
-  autoproject,
-  onRestored,
-  onStale,
-}: {
-  autoproject: AutoProject
-  onRestored: (brief: AutoProjectBriefState) => void
-  onStale: () => void
-}) {
+type AutoProjectBriefHistoryProps =
+  | {
+      kind?: 'brief'
+      autoproject: AutoProject
+      onRestored: (brief: AutoProjectBriefState) => void
+      onStale: () => void
+    }
+  | {
+      kind: 'agent_brief'
+      autoproject: AutoProject
+      onRestored: (agentBrief: AutoProjectAgentBriefState) => void
+      onStale: () => void
+    }
+
+export function AutoProjectBriefHistory(props: AutoProjectBriefHistoryProps) {
+  const { autoproject, onStale } = props
+  const isAgent = props.kind === 'agent_brief'
+  const label = isAgent ? 'agent brief' : 'brief'
   const autoprojectId = autoproject.id
-  const currentVersion = autoproject.brief_version
+  const currentVersion = isAgent ? autoproject.agent_brief_version ?? 0 : autoproject.brief_version
+  const currentContent = isAgent ? autoproject.agent_brief ?? '' : autoproject.brief
   const ids = useId()
   const rootRef = useRef<HTMLElement>(null)
   const listRef = useRef<HTMLUListElement>(null)
@@ -160,7 +176,10 @@ export function AutoProjectBriefHistory({
   useEffect(() => {
     const seq = ++listSeqRef.current
     setListError(null)
-    listAutoProjectBriefVersions(autoprojectId).then(
+    const fetchVersions = isAgent
+      ? listAutoProjectAgentBriefVersions(autoprojectId)
+      : listAutoProjectBriefVersions(autoprojectId)
+    fetchVersions.then(
       (response) => {
         if (seq !== listSeqRef.current) return
         setVersions(response.versions)
@@ -176,7 +195,7 @@ export function AutoProjectBriefHistory({
       },
     )
     // currentVersion: every brief write adds a version.
-  }, [autoprojectId, currentVersion, listReload])
+  }, [autoprojectId, currentVersion, isAgent, listReload])
 
   // --- Selected version's text --------------------------------------------------
   const [bodies, setBodies] = useState<Record<number, string>>({})
@@ -187,7 +206,7 @@ export function AutoProjectBriefHistory({
 
   const isCurrent = selected !== null && selected === currentVersion
   const body: string | undefined =
-    selected === null ? undefined : isCurrent ? autoproject.brief : bodies[selected]
+    selected === null ? undefined : isCurrent ? currentContent : bodies[selected]
   const needBody = selected !== null && !isCurrent && bodies[selected] === undefined
 
   useEffect(() => {
@@ -195,12 +214,15 @@ export function AutoProjectBriefHistory({
     if (selected === null || !needBody) return
     const version = selected
     setDetailError(null)
-    getAutoProjectBriefVersion(autoprojectId, version).then(
+    const fetchDetail = isAgent
+      ? getAutoProjectAgentBriefVersion(autoprojectId, version)
+      : getAutoProjectBriefVersion(autoprojectId, version)
+    fetchDetail.then(
       // Immutable: cached whatever is selected by the time it lands.
       (detail) => setBodies((prev) => ({ ...prev, [version]: detail.content })),
       (err: unknown) => {
         if (seq !== bodySeqRef.current) return
-        if (isVersionGone(err)) {
+        if (isVersionGone(err, isAgent)) {
           setDetailError({ version, message: GONE_NOTICE, retryable: false })
           reloadList()
         } else {
@@ -212,7 +234,7 @@ export function AutoProjectBriefHistory({
         }
       },
     )
-  }, [autoprojectId, selected, needBody, detailRetry, reloadList])
+  }, [autoprojectId, isAgent, selected, needBody, detailRetry, reloadList])
 
   // --- Restore --------------------------------------------------------------------
   const [restoreTarget, setRestoreTarget] = useState<RestoreTarget | null>(null)
@@ -245,23 +267,36 @@ export function AutoProjectBriefHistory({
     setRestoreBusy(true)
     setRestoreError(null)
     try {
-      const result = await restoreAutoProjectBriefVersion(autoprojectId, target.version, target.expected)
-      if (seq !== restoreSeqRef.current) return
+      let restoredVersion: number
+      if (props.kind === 'agent_brief') {
+        const result = await restoreAutoProjectAgentBriefVersion(autoprojectId, target.version, target.expected)
+        if (seq !== restoreSeqRef.current) return
+        props.onRestored(result)
+        restoredVersion = result.agent_brief_version
+      } else {
+        const result = await restoreAutoProjectBriefVersion(autoprojectId, target.version, target.expected)
+        if (seq !== restoreSeqRef.current) return
+        props.onRestored(result)
+        restoredVersion = result.brief_version
+      }
       setRestoreBusy(false)
       setRestoreTarget(null)
-      onRestored(result)
       pendingFocusRef.current = 'list'
       setSelected(null)
-      setNotice(`Version ${target.version} was restored as version ${result.brief_version}.`)
+      setNotice(`Version ${target.version} was restored as version ${restoredVersion}.`)
     } catch (err) {
       if (seq !== restoreSeqRef.current) return
       setRestoreBusy(false)
-      if (isStaleBriefError(err)) {
+      if (isAgent ? isStaleAgentBriefError(err) : isStaleBriefError(err)) {
         closeRestore()
-        setNotice(STALE_NOTICE)
+        setNotice(
+          isAgent
+            ? 'The agent brief changed meanwhile; the list was refreshed, check the version and try again.'
+            : STALE_NOTICE,
+        )
         onStale()
         reloadList()
-      } else if (isVersionGone(err)) {
+      } else if (isVersionGone(err, isAgent)) {
         closeRestore()
         setNotice(GONE_NOTICE)
         reloadList()
@@ -378,7 +413,9 @@ export function AutoProjectBriefHistory({
             })}
           </ul>
         )}
-        <p className="autoproject-brief-history-retention">{RETENTION_NOTE}</p>
+        <p className="autoproject-brief-history-retention">
+          {isAgent ? 'The last 50 versions of the agent brief are kept.' : RETENTION_NOTE}
+        </p>
       </>
     )
   } else {
@@ -389,7 +426,7 @@ export function AutoProjectBriefHistory({
 
     let detailBody
     if (body !== undefined) {
-      if (showChanges && !isCurrent) detailBody = <BriefDiff before={body} after={autoproject.brief} />
+      if (showChanges && !isCurrent) detailBody = <BriefDiff before={body} after={currentContent} label={label} />
       else if (body.trim() === '') detailBody = <p className="autoproject-ctl-muted">This version is empty.</p>
       else detailBody = <AutoProjectBriefMarkdown autoprojectId={autoprojectId} content={body} />
     } else if (error) {
@@ -461,7 +498,12 @@ export function AutoProjectBriefHistory({
   }
 
   return (
-    <section ref={rootRef} className="autoproject-brief-history" aria-label="Versions of the brief" onKeyDown={onRootKeyDown}>
+    <section
+      ref={rootRef}
+      className="autoproject-brief-history"
+      aria-label={isAgent ? 'Versions of the agent brief' : 'Versions of the brief'}
+      onKeyDown={onRootKeyDown}
+    >
       <div aria-live="polite">
         {notice && (
           <div className="autoproject-ctl-note">
@@ -497,11 +539,11 @@ export function AutoProjectBriefHistory({
         onClose={closeRestore}
       >
         <p>
-          Its text becomes the brief again, as a new version. The current brief
+          Its text becomes the {label} again, as a new version. The current {label}
           {restoreTarget ? ` (version ${restoreTarget.expected})` : ''} is kept in History, so you can undo this.
         </p>
         {autoproject.active_run && (
-          <p>An update is in progress; if it also rewrites the brief, it will merge this.</p>
+          <p>An update is in progress; if it also rewrites the {label}, it will merge this.</p>
         )}
       </DocConfirmDialog>
     </section>
