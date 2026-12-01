@@ -2,11 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import subprocess
-import sys
-from pathlib import Path
-
 from fastapi import FastAPI, WebSocket
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from starlette.testclient import TestClient
@@ -75,23 +70,10 @@ def test_streaming_body_and_websocket_pass_through():
         assert ws.receive_text() == "hi"
 
 
-def test_quest_app_sends_the_headers():
-    # Subprocess: importing quest loads the plugins into the process-global
-    # registries (same pattern as tests/route_table_support.py).
-    script = (
-        "import json, quest\n"
-        "from starlette.testclient import TestClient\n"
-        "r = TestClient(quest.app).get('/health')\n"
-        "print(json.dumps(dict(r.headers)))\n"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        cwd=Path(__file__).resolve().parent.parent,
-    )
-    assert proc.returncode == 0, proc.stderr
-    headers = json.loads(proc.stdout.strip().splitlines()[-1])
+def test_quest_app_sends_the_headers(quest_app_probe):
+    # Headers come from the shared quest.app subprocess probe
+    # (tests/route_table_support.py).
+    headers = quest_app_probe["health_headers"]
     assert headers["x-content-type-options"] == "nosniff"
     assert headers["x-frame-options"] == "DENY"
     assert headers["content-security-policy"] == "frame-ancestors 'none'"

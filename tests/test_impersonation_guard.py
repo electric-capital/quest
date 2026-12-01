@@ -19,11 +19,7 @@ tests/route_table_support.py).
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import subprocess
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -40,6 +36,10 @@ from auth.session import (
     forbid_impersonation,
     get_user_from_cookie,
     session_impersonation_claim,
+)
+from tests.route_table_support import (
+    IMPERSONATION_EXPLICIT_GUARDED,
+    IMPERSONATION_GUARDED_PREFIXES,
 )
 
 SECRET = "test-secret"
@@ -468,28 +468,15 @@ class TestPluginConnectionRouters:
 
 
 # ---------------------------------------------------------------------------
-# The real app (subprocess)
+# The real app (shared subprocess probe in tests/route_table_support.py)
 # ---------------------------------------------------------------------------
 
-# Routes refused to an impersonation session regardless of plugins.
-EXPLICIT_GUARDED = [
-    ("GET", "/api/instructions"),
-    ("POST", "/api/reset-api-key"),
-    ("POST", "/auth/reset-api-key"),
-    ("POST", "/auth/password/change"),
-    ("GET", "/app/api/user"),
-    ("POST", "/app/api/logout-and-disconnect"),
-    ("POST", "/app/api/delete-account"),
-    ("GET", "/app/api/inference-api-keys"),
-    ("POST", "/app/api/inference-api-keys"),
-    ("DELETE", "/app/api/inference-api-keys/{key_id}"),
-]
+# Routes refused to an impersonation session regardless of plugins (single
+# source of truth shared with the subprocess probe).
+EXPLICIT_GUARDED = list(IMPERSONATION_EXPLICIT_GUARDED)
 
 # Credential-connection namespaces: every route under them is guarded.
-GUARDED_PREFIXES = [
-    "/auth/connections", "/auth/service-key", "/auth/airtable",
-    "/auth/ramp", "/auth/google-services",
-]
+GUARDED_PREFIXES = list(IMPERSONATION_GUARDED_PREFIXES)
 
 # Must stay usable while impersonating (support reads, and the way out).
 NOT_GUARDED = [
@@ -500,101 +487,10 @@ NOT_GUARDED = [
     ("POST", "/app/api/admin/stop-impersonation"),
 ]
 
-_SCRIPT = r"""
-import json, re, sys
-import auth.session as session_mod
-session_mod.get_secret_key = lambda: "test-secret"
-import quest
-from fastapi.testclient import TestClient
-from auth.config import COOKIE_NAME, COOKIE_VERSION
-from auth.session import ImpersonationAuditMiddleware, forbid_impersonation
-from config.plugins import get_loaded_plugins, plugin_auth_prefix
-from chat.route_table import iter_app_routes
-
-spec = json.loads(sys.argv[1])
-app = quest.app
-
-def guarded(dependant):
-    return any(d.call is forbid_impersonation or guarded(d) for d in dependant.dependencies)
-
-table = {}
-# r.dependant is the effective one: a dependency passed to include_router
-# (how plugin OAuth routers get forbid_impersonation) is merged in there,
-# not on the APIRoute the plugin declared.
-for r in iter_app_routes(app):
-    if r.methods and hasattr(r, "dependant"):
-        for m in r.methods:
-            table[(m, r.path)] = guarded(r.dependant)
-
-prefixes = list(spec["prefixes"])
-plugin_prefixes = [
-    plugin_auth_prefix(p.id) for p in get_loaded_plugins()
-    if p.user_connection is not None and p.user_connection.kind == "oauth"
-    and p.user_connection.oauth_router is not None
-]
-in_namespace = sorted(
-    k for k in table
-    if any(k[1] == p or k[1].startswith(p + "/") for p in prefixes + plugin_prefixes)
-)
-to_check = sorted(set(map(tuple, spec["explicit"])) | set(in_namespace))
-
-cookie = session_mod.get_session_serializer().dumps(
-    {"v": COOKIE_VERSION, "uid": 2, "e": 0, "imp": 1, "ie": 0}
-)
-client = TestClient(app, raise_server_exceptions=False, follow_redirects=False)
-client.cookies.set(COOKIE_NAME, cookie)
-responses = []
-for method, path in to_check:
-    resp = client.request(method, re.sub(r"\{[^}]+\}", "x", path))
-    try:
-        detail = resp.json().get("detail")
-    except Exception:
-        detail = None
-    error = detail.get("error") if isinstance(detail, dict) else None
-    responses.append([method, path, resp.status_code, error])
-
-# The two root endpoints keep working for a normal session.
-quest.get_instructions_content = lambda base_url, api_key: "key=" + api_key
-async def _update(email, **fields):
-    return True
-quest.update_user_field = _update
-quest.generate_api_key = lambda: "fresh-key"
-app.dependency_overrides[quest.get_current_user_cookie_or_apikey] = (
-    lambda: {"id": 2, "email": "target@example.test", "api_key": "target-key"}
-)
-normal = TestClient(app, raise_server_exceptions=False, follow_redirects=False)
-normal.cookies.set(
-    COOKIE_NAME, session_mod.get_session_serializer().dumps({"v": COOKIE_VERSION, "uid": 2, "e": 0})
-)
-instructions = normal.get("/api/instructions")
-reset = normal.post("/api/reset-api-key")
-root = {
-    "instructions": [instructions.status_code, instructions.json()],
-    "reset": [reset.status_code, reset.json()],
-}
-
-print(json.dumps({
-    "table": [[m, p, g] for (m, p), g in table.items()],
-    "plugin_prefixes": plugin_prefixes,
-    "responses": responses,
-    "middleware": any(m.cls is ImpersonationAuditMiddleware for m in app.user_middleware),
-    "root": root,
-}))
-"""
-
 
 @pytest.fixture(scope="module")
-def real_app() -> dict:
-    spec = {"explicit": EXPLICIT_GUARDED, "prefixes": GUARDED_PREFIXES}
-    proc = subprocess.run(
-        [sys.executable, "-c", _SCRIPT, json.dumps(spec)],
-        capture_output=True,
-        text=True,
-        cwd=Path(__file__).resolve().parent.parent,
-    )
-    assert proc.returncode == 0, proc.stderr
-    # The JSON document is the last stdout line (imports may log above it).
-    return json.loads(proc.stdout.strip().splitlines()[-1])
+def real_app(quest_app_probe: dict) -> dict:
+    return quest_app_probe["impersonation"]
 
 
 class TestRealApp:
