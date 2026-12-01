@@ -31,6 +31,14 @@ import tempfile
 import pytest
 
 
+# Fast Argon2id parameters for the test session: 1 MiB / 1 pass / 1 lane
+# instead of the OWASP 64 MiB / 3 passes / 4 lanes production defaults.
+# unwrap_key_file reads the parameters stored in each key file, so the format
+# is unchanged and production-parameter key files (e.g. CLI subprocesses)
+# still unwrap cleanly. Production defaults are pinned in tests/test_encryption.py.
+_TEST_KDF_PARAMS = {"iterations": 1, "memory_cost": 1024, "lanes": 1, "length": 32}
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _test_encryption_key():
     tmpdir = tempfile.mkdtemp(prefix="quest_test_enc_")
@@ -42,10 +50,13 @@ def _test_encryption_key():
     os.environ["QUEST_ENCRYPTION_PASSWORD"] = "quest-test-suite-password"
     os.environ.pop("QUEST_ENCRYPTION_PASSWORD_FILE", None)
     from config import encryption
+    previous_kdf_params = encryption._KDF_PARAMS
+    encryption._KDF_PARAMS = dict(_TEST_KDF_PARAMS)
     encryption.reset_cache()
     encryption.load_data_key(create=True)
     yield
     encryption.reset_cache()
+    encryption._KDF_PARAMS = previous_kdf_params
     for name, value in previous.items():
         if value is None:
             os.environ.pop(name, None)

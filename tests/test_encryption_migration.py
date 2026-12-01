@@ -207,7 +207,9 @@ def test_migration_fails_closed_without_the_key(deployment):
 def test_fresh_database_needs_no_backup(deployment):
     data_dir = deployment.data_dir
     encryption.create_key_file(PASSWORD, deployment.key_file)
-    deployment.alembic("upgrade", ENCRYPTION_REV)
+    # Run uncached so c4e8a2d17f63.upgrade() executes live on the empty DB and
+    # we actually verify it writes no .bak file.
+    deployment.alembic("upgrade", ENCRYPTION_REV, cached=False)
     assert not list(data_dir.glob("*.bak"))
     columns = {r[1] for r in rows(data_dir / "quest.db", "PRAGMA table_info(users)")}
     assert "api_key_hash" in columns
