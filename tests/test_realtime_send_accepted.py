@@ -107,6 +107,7 @@ def test_receipt_carries_seq_and_echoes_client_send_id(monkeypatch):
 
     receipts = _accepted(ws)
     assert receipts == [{
+        "channel": "conversation",
         "type": "send_message_accepted",
         "conversation_id": "conv-1",
         "seq": 42,

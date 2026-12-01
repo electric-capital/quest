@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchProjectConversations } from '../api/client';
 import type { Conversation } from '../api/types';
 import { webSocketManager } from '../services/WebSocketManager';
-import { persistentWebSocket } from '../services/PersistentWebSocket';
+import { useGlobalRealtimeSync } from './useRealtimeSync';
 
 /** How often to poll for new project conversations when drilled down (ms). */
 export const PROJECT_CONVERSATIONS_POLL_INTERVAL_MS = 30_000;
@@ -81,16 +81,20 @@ export function useProjectConversations(
         return updated;
       });
     });
-    const unsubListChanged = persistentWebSocket.onGlobalEvent((event) => {
-      if (event.type !== 'conversation_list_changed') return;
-      refreshDrilled();
-    });
     return () => {
       unsubStreamComplete();
       unsubRenamed();
-      unsubListChanged();
     };
   }, [drilledProjectId, load]);
+
+  useGlobalRealtimeSync({
+    onEvent: (event) => event.type === 'conversation_list_changed',
+    onRefresh: () => {
+      if (drilledProjectId) {
+        void load(drilledProjectId, /* silent */ true);
+      }
+    },
+  });
 
   // Reload the drilled project's conversations when its archive filter
   // changes. Deliberately NOT keyed on drilledProjectId: drilling in is

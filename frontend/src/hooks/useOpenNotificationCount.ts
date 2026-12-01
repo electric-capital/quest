@@ -9,9 +9,9 @@
  * before an event never overwrites the event's value.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchNotificationsCount } from '../api/client';
-import { persistentWebSocket } from '../services/PersistentWebSocket';
+import { useGlobalRealtimeSync } from './useRealtimeSync';
 
 /** The per-user global the count follows; the Other tab re-reads its list on it. */
 export const NOTIFICATIONS_CHANGED_EVENT = 'notifications_changed';
@@ -21,37 +21,42 @@ export function useOpenNotificationCount(): number {
   // Ticks of a local clock: the latest event, and each fetch's start.
   const clockRef = useRef(0);
   const eventTickRef = useRef(0);
+  const activeRef = useRef(true);
+
+  const load = useCallback(async () => {
+    const startedAt = ++clockRef.current;
+    try {
+      const resp = await fetchNotificationsCount();
+      if (!activeRef.current || eventTickRef.current > startedAt) return;
+      setCount(resp.open_count);
+    } catch {
+      // The count keeps its last value.
+    }
+  }, []);
 
   useEffect(() => {
-    let active = true;
-
-    const load = async () => {
-      const startedAt = ++clockRef.current;
-      try {
-        const resp = await fetchNotificationsCount();
-        if (!active || eventTickRef.current > startedAt) return;
-        setCount(resp.open_count);
-      } catch {
-        // The count keeps its last value.
-      }
-    };
-
+    activeRef.current = true;
     void load();
-    const unsubscribe = persistentWebSocket.onGlobalEvent((event) => {
-      if (event.type !== NOTIFICATIONS_CHANGED_EVENT) return;
+    return () => {
+      activeRef.current = false;
+    };
+  }, [load]);
+
+  useGlobalRealtimeSync({
+    onEvent: (event) => {
+      if (event.type !== NOTIFICATIONS_CHANGED_EVENT) return false;
       const openCount = event.open_count;
       if (typeof openCount !== 'number') {
-        void load();
-        return;
+        return true;
       }
       eventTickRef.current = ++clockRef.current;
       setCount(openCount);
-    });
-    return () => {
-      active = false;
-      unsubscribe();
-    };
-  }, []);
+      return false;
+    },
+    onRefresh: () => {
+      void load();
+    },
+  });
 
   return count;
 }

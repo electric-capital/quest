@@ -1,7 +1,8 @@
-import { useContext, useEffect, useState } from 'react'
+import { useContext, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { endpoints } from '../../api/config'
 import type { AutoProjectQuestion, AutoProjectQuestionTranscriptMessage } from '../../api/types'
-import { persistentWebSocket } from '../../services/PersistentWebSocket'
+import { useGlobalRealtimeSync } from '../../hooks/useRealtimeSync'
 import { autoprojectPath } from '../../utils/autoprojectsRoute'
 import { AutoProjectQuestionCard } from './AutoProjectQuestionCard'
 import { AutoProjectRunPanelContext } from './AutoProjectRunPanelContext'
@@ -47,10 +48,16 @@ export function AutoProjectQuestionMessage({ message }: { message: AutoProjectQu
   const handleId = message.wait_handle_id
   const [live, setLive] = useState<LiveOutcome | null>(null)
 
-  useEffect(() => {
-    return persistentWebSocket.onGlobalEvent((event) => {
-      if (event.type !== 'wait_handle_resolved') return
-      if (event.kind !== 'autoproject_question' || event.handle_id !== handleId) return
+  const fromRun = runView?.questions.find((q) => q.handle_id === handleId) ?? null
+  let question = fromRun ?? questionFromRow(message)
+  if (question.status === 'pending' && live?.handleId === handleId) {
+    question = { ...question, status: live.status, answer: live.answer }
+  }
+
+  useGlobalRealtimeSync({
+    onEvent: (event) => {
+      if (event.type !== 'wait_handle_resolved') return false
+      if (event.kind !== 'autoproject_question' || event.handle_id !== handleId) return false
       if (event.status === 'accepted') {
         const response = event.response as { answer?: unknown } | undefined
         setLive({
@@ -61,14 +68,30 @@ export function AutoProjectQuestionMessage({ message }: { message: AutoProjectQu
       } else if (typeof event.status === 'string') {
         setLive({ handleId, status: 'cancelled', answer: null })
       }
-    })
-  }, [handleId])
-
-  const fromRun = runView?.questions.find((q) => q.handle_id === handleId) ?? null
-  let question = fromRun ?? questionFromRow(message)
-  if (question.status === 'pending' && live?.handleId === handleId) {
-    question = { ...question, status: live.status, answer: live.answer }
-  }
+      return false
+    },
+    onRefresh: () => {
+      if (question.status !== 'pending' || !handleId) return
+      fetch(endpoints.waitHandle(handleId), { credentials: 'include' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((handle) => {
+          if (!handle || handle.status === 'pending') return
+          if (handle.status === 'accepted') {
+            const response = handle.response as { answer?: unknown } | undefined
+            setLive({
+              handleId,
+              status: 'answered',
+              answer: typeof response?.answer === 'string' ? response.answer : null,
+            })
+          } else if (typeof handle.status === 'string') {
+            setLive({ handleId, status: 'cancelled', answer: null })
+          }
+        })
+        .catch(() => {
+          // Ignore transient fetch errors on reconnect check
+        })
+    },
+  })
 
   const autoprojectId = runView?.autoprojectId ?? null
   const hint = autoprojectId ? (

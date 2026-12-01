@@ -12,15 +12,15 @@
  * its Other tab label.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchActionRequestCounts } from '../../api/client';
 import {
   totalPendingSuggestions,
   usePendingSuggestionCounts,
 } from '../../hooks/usePendingSuggestionCounts';
 import { useOpenNotificationCount } from '../../hooks/useOpenNotificationCount';
+import { useGlobalRealtimeSync } from '../../hooks/useRealtimeSync';
 import { onRequestCountChange } from '../../services/requestEvents';
-import { persistentWebSocket } from '../../services/PersistentWebSocket';
 
 export function RequestsBadge() {
   const [openRequests, setOpenRequests] = useState(0);
@@ -28,7 +28,7 @@ export function RequestsBadge() {
   const openNotifications = useOpenNotificationCount();
   const inFlightRef = useRef(false);
 
-  const loadCount = async () => {
+  const loadCount = useCallback(async () => {
     if (inFlightRef.current) return;
     inFlightRef.current = true;
     try {
@@ -39,30 +39,33 @@ export function RequestsBadge() {
     } finally {
       inFlightRef.current = false;
     }
-  };
+  }, []);
 
   // One-shot fetch on mount.
   useEffect(() => {
-    loadCount();
-  }, []);
+    void loadCount();
+  }, [loadCount]);
 
   // Local same-tab signal (e.g. immediate update after Approve/Deny in this tab).
   useEffect(() => {
     return onRequestCountChange(loadCount);
-  }, []);
+  }, [loadCount]);
 
-  // Persistent WS: cross-tab + cross-device updates.
-  useEffect(() => {
-    return persistentWebSocket.onGlobalEvent((event) => {
-      if (event.type !== 'request_count_changed') return;
-      const counts = (event.counts as Record<string, number> | undefined) ?? null;
+  // Persistent WS: cross-tab + cross-device updates + reconnect recovery.
+  useGlobalRealtimeSync({
+    onEvent: (event) => {
+      if (event.type !== 'request_count_changed') return false;
+      const counts = event.counts ?? null;
       if (counts && typeof counts.open === 'number') {
         setOpenRequests(counts.open);
-      } else {
-        loadCount();
+        return false;
       }
-    });
-  }, []);
+      return true;
+    },
+    onRefresh: () => {
+      void loadCount();
+    },
+  });
 
   const count = openRequests + totalPendingSuggestions(pendingSuggestions) + openNotifications;
   if (count <= 0) return null;

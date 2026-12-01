@@ -43,7 +43,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { TABLE_CHANGES_MAX_PAGE_SIZE, listTableChanges } from '../api/tablesApi';
 import { ApiClientError } from '../api/request';
 import type { TableChange } from '../api/types';
-import { persistentWebSocket } from '../services/PersistentWebSocket';
+import { useGlobalRealtimeSync } from './useRealtimeSync';
 
 /** Page size when the caller passes no `limit` (= the server default). */
 export const TABLE_CHANGES_DEFAULT_PAGE_SIZE = 50;
@@ -287,31 +287,17 @@ export function useTableChanges(
     [key, commit],
   );
 
-  // Realtime: this table's `table_changed`, trailing-debounced with a max wait.
-  useEffect(() => {
-    if (key === null) return;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let burstStart: number | null = null;
-    const unsubscribe = persistentWebSocket.onGlobalEvent((event) => {
-      if (event.type !== 'table_changed' || event.table_id !== key) return;
-      const now = Date.now();
-      if (burstStart === null) burstStart = now;
-      if (timer !== null) clearTimeout(timer);
-      const wait = Math.min(
-        TABLE_CHANGES_REFRESH_DEBOUNCE_MS,
-        Math.max(0, burstStart + TABLE_CHANGES_REFRESH_MAX_WAIT_MS - now),
-      );
-      timer = setTimeout(() => {
-        timer = null;
-        burstStart = null;
-        void refreshWindowRef.current();
-      }, wait);
-    });
-    return () => {
-      unsubscribe();
-      if (timer !== null) clearTimeout(timer);
-    };
-  }, [key]);
+  // Realtime: this table's `table_changed`, trailing-debounced with a max wait,
+  // plus automatic reconciliation on WS reconnect.
+  useGlobalRealtimeSync({
+    enabled: key !== null,
+    debounceMs: TABLE_CHANGES_REFRESH_DEBOUNCE_MS,
+    maxWaitMs: TABLE_CHANGES_REFRESH_MAX_WAIT_MS,
+    onEvent: (event) => event.type === 'table_changed' && event.table_id === key,
+    onRefresh: () => {
+      void refreshWindowRef.current();
+    },
+  });
 
   const current = key !== null && state.key === key ? state : EMPTY;
   return {

@@ -52,7 +52,7 @@ import type {
   DocNoteSuggestion,
 } from '../api/types';
 import { useAuth } from '../contexts/AuthContext';
-import { persistentWebSocket } from '../services/PersistentWebSocket';
+import { useGlobalRealtimeSync } from './useRealtimeSync';
 
 export interface DocNotesView {
   // Gate open AND a non-empty doc id; false means the hook does nothing.
@@ -235,11 +235,11 @@ export function useDocNotes(docId: string | null | undefined): DocNotesView {
     void refreshSuggestions();
   }, [activeId, commit, refreshNotes, refreshSuggestions]);
 
-  useEffect(() => {
-    if (activeId === null) return;
-    return persistentWebSocket.onGlobalEvent((event) => {
+  useGlobalRealtimeSync({
+    enabled: activeId !== null,
+    onEvent: (event) => {
       if (event.type === 'doc_notes_changed') {
-        if (event.doc_id !== activeId) return;
+        if (event.doc_id !== activeId) return false;
         const prev = stateRef.current;
         const shown = prev.id === activeId ? prev.notes : null;
         if (
@@ -247,28 +247,36 @@ export function useDocNotes(docId: string | null | undefined): DocNotesView {
           shown.instructions_version === event.instructions_version &&
           shown.memories_version === event.memories_version
         ) {
-          return;
+          return false;
         }
         void refreshNotes();
-      } else if (event.type === 'doc_note_suggestions_changed') {
+        return false;
+      }
+      if (event.type === 'doc_note_suggestions_changed') {
         if (event.total_pending !== 0) {
           void refreshSuggestions();
-          return;
+          return false;
         }
         // Nothing pending anywhere: clear, and drop any fetch in flight.
         suggestionsSeqRef.current += 1;
         const prev = stateRef.current;
         if (prev.id === activeId) commit({ ...prev, suggestions: [], suggestionsError: null });
-      } else if (
+        return false;
+      }
+      if (
         event.type === 'doc_changed' &&
         event.doc_id === activeId &&
         event.updated_at === null
       ) {
-        void refreshNotes();
-        void refreshSuggestions();
+        return true;
       }
-    });
-  }, [activeId, commit, refreshNotes, refreshSuggestions]);
+      return false;
+    },
+    onRefresh: () => {
+      void refreshNotes();
+      void refreshSuggestions();
+    },
+  });
 
   // Rewrite the shown memories, if `forId` is still the doc shown.
   const patchMemories = useCallback(

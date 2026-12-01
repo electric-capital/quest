@@ -267,7 +267,11 @@ def test_ws_stop_acts_only_on_the_callers_own_conversation(env, monkeypatch, cal
             assert live.cancelled()
             assert status == "stopped" and handle_status == "cancelled"
             assert ws.sent == [
-                {"type": "stop_acknowledged", "conversation_id": run["conversation_id"]},
+                {
+                    "channel": "conversation",
+                    "type": "stop_acknowledged",
+                    "conversation_id": run["conversation_id"],
+                },
             ]
 
     _run(body())

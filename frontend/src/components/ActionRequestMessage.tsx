@@ -3,7 +3,7 @@ import { resolveActionRequest } from '../api/client';
 import { endpoints } from '../api/config';
 import type { ActionRequestMessage as ActionRequestMessageType, PreviewField } from '../api/types';
 import { emitRequestCountChange } from '../services/requestEvents';
-import { persistentWebSocket } from '../services/PersistentWebSocket';
+import { useGlobalRealtimeSync } from '../hooks/useRealtimeSync';
 import { ReviseFeedbackForm } from './ReviseFeedbackForm';
 import { ActionRequestPreviewFields, selectableChanges } from './ActionRequestPreviewFields';
 import {
@@ -114,16 +114,14 @@ export const ActionRequestMessage = React.memo(function ActionRequestMessage({ m
   }, [message.request_id, message.status, message.preview_fields, message.resolved_label]);
 
   // Persistent WS: live-flip the card when this action request is resolved
-  // from anywhere (another tab, REST call, headless resume). The REST
-  // mount-time refresh above stays as a fallback for sockets that have not
-  // yet connected on mount.
-  useEffect(() => {
-    if (!message.request_id) return;
-    return persistentWebSocket.onGlobalEvent((event) => {
-      if (event.type !== 'wait_handle_resolved') return;
-      const requestId = event.request_id as number | undefined;
-      if (requestId !== message.request_id) return;
-      const eventStatus = event.status as string | undefined;
+  // from anywhere (another tab, REST call, headless resume), and re-check
+  // open cards after a WS reconnect.
+  useGlobalRealtimeSync({
+    enabled: Boolean(message.request_id),
+    onEvent: (event) => {
+      if (event.type !== 'wait_handle_resolved') return false;
+      if (event.request_id !== message.request_id) return false;
+      const eventStatus = event.status;
       // Map wait-handle status to action-request status. Accepted means the
       // request was executed; rejected means denied; stopped means the
       // user halted the loop (the model hears about it with their next
@@ -132,8 +130,7 @@ export const ActionRequestMessage = React.memo(function ActionRequestMessage({ m
       // collapse it).
       if (eventStatus === 'accepted') {
         setStatus('executed');
-        const response = event.response as Record<string, unknown> | undefined;
-        if (response?.result) setSkippedResults(skippedResultsOf(response.result));
+        if (event.response?.result) setSkippedResults(skippedResultsOf(event.response.result));
       } else if (eventStatus === 'stopped') {
         setStatus('stopped');
       } else if (
@@ -142,14 +139,32 @@ export const ActionRequestMessage = React.memo(function ActionRequestMessage({ m
         || eventStatus === 'timed_out'
       ) {
         setStatus('denied');
-        const response = event.response as Record<string, unknown> | undefined;
-        const fb = response && typeof response.feedback === 'string'
-          ? response.feedback
+        const fb = typeof event.response?.feedback === 'string'
+          ? event.response.feedback
           : undefined;
         if (fb) setFeedback(fb);
       }
-    });
-  }, [message.request_id]);
+      return false;
+    },
+    onRefresh: () => {
+      if (!message.request_id || status !== 'open') return;
+      fetch(endpoints.actionRequest(message.request_id), { credentials: 'include' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!data) return;
+          if (data.status && data.status !== 'open') setStatus(data.status);
+          const result = data.result as Record<string, unknown> | null | undefined;
+          const fb = result && typeof result === 'object'
+            ? (result.feedback as string | undefined)
+            : undefined;
+          if (fb) setFeedback(fb);
+          if (result) setSkippedResults(skippedResultsOf(result));
+        })
+        .catch(() => {
+          // Ignore transient fetch errors on reconnect check
+        });
+    },
+  });
 
   const handleApprove = async () => {
     setPendingAction('approve');

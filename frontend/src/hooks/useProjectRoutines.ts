@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { fetchProjectRoutines } from '../api/client';
 import type { Routine } from '../api/types';
-import { persistentWebSocket } from '../services/PersistentWebSocket';
+import { useGlobalRealtimeSync } from './useRealtimeSync';
 
 export interface ProjectRoutines {
   byProject: Record<string, Routine[]>;
@@ -39,19 +39,21 @@ export function useProjectRoutines(drilledProjectId: string | null): ProjectRout
   }, [drilledProjectId, loaded, load]);
 
   // Persistent WS: re-fetch a project's routines when the server advertises
-  // a routine-list mutation (agent-driven create_routine / edit_routine
-  // action request approved). The modal flows reload directly via the
-  // Sidebar's routine-created/updated handlers; this covers writes the
-  // sidebar didn't initiate, in this tab or any other.
-  useEffect(() => {
-    return persistentWebSocket.onGlobalEvent((event) => {
-      if (event.type !== 'routine_list_changed') return;
-      const projectId = event.project_id as string | undefined;
-      if (projectId) {
-        void load(projectId);
+  // a routine-list mutation, and refresh the drilled project on reconnect.
+  useGlobalRealtimeSync({
+    onEvent: (event) => {
+      if (event.type !== 'routine_list_changed') return false;
+      if (event.project_id) {
+        void load(event.project_id);
       }
-    });
-  }, [load]);
+      return false;
+    },
+    onRefresh: () => {
+      if (drilledProjectId) {
+        void load(drilledProjectId);
+      }
+    },
+  });
 
   return { byProject, load };
 }

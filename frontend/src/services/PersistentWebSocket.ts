@@ -21,11 +21,18 @@
  * so views fed by globals (AutoProject, AutoProject list, file listing) re-fetch then.
  */
 import { endpoints } from '../api/config';
+import type {
+  WsClientOp,
+  WsConversationEvent,
+  WsGlobalEvent,
+  WsServerEvent,
+} from '../api/wsTypes';
 
 const RECONNECT_BASE_MS = 1_000;
 const RECONNECT_CAP_MS = 30_000;
 
 const LAST_SEQ_STORAGE_KEY = 'quest_persistent_ws_last_seq';
+const MAX_PERSISTED_LAST_SEQ = 50;
 
 const CLOSE_AUTH_FAILED = 4401;
 
@@ -51,10 +58,11 @@ const WATCHDOG_TICK_MS = 5_000;
 // granularity) still gets at least one refresh chance per TTL window.
 const SUBSCRIPTION_REFRESH_INTERVAL_MS = 180_000;
 
-export type PersistentEvent = Record<string, unknown> & { type?: string };
+export type PersistentEvent = WsServerEvent;
+export type { WsClientOp, WsConversationEvent, WsGlobalEvent, WsServerEvent };
 
-type GlobalHandler = (event: PersistentEvent) => void;
-type ConversationHandler = (event: PersistentEvent) => void;
+type GlobalHandler = (event: WsGlobalEvent) => void;
+type ConversationHandler = (event: WsConversationEvent) => void;
 type ReconnectHandler = () => void;
 
 class PersistentWebSocketClient {
@@ -302,61 +310,44 @@ class PersistentWebSocketClient {
   // ------------------------------------------------------------------
 
   private handleMessage(msg: MessageEvent): void {
-    let event: PersistentEvent;
+    let event: WsServerEvent;
     try {
-      event = JSON.parse(msg.data);
+      event = JSON.parse(msg.data) as WsServerEvent;
     } catch {
       return;
     }
 
-    const type = event.type as string | undefined;
+    if (!event || typeof event !== 'object') return;
 
     // Heartbeat: respond with a pong so the server knows the socket is alive.
-    if (type === 'ping') {
+    if (event.type === 'ping') {
       this.send({ op: 'pong' });
       return;
     }
 
     // Pong response to our own client-originated ping (the watchdog already
     // bumped lastFrameAt in onmessage; nothing else to do).
-    if (type === 'pong') {
+    if (event.type === 'pong') {
       return;
     }
 
-    // Per-conversation envelopes: route to conversation handlers.
-    // Any envelope carrying a ``conversation_id`` is a per-conversation
-    // event by definition; the explicit allow-list here is just to keep
-    // accidental per-user globals (which do happen to mention a
-    // conversation_id, e.g. ``conversation_list_changed``) on the global
-    // channel. All other ``conversation_id``-stamped envelopes -- including
-    // run-lifecycle signals like ``send_message_finished``,
-    // ``send_message_rejected``, ``stop_acknowledged``, plus pass-through
-    // types like ``conversation_updated`` and ``error`` -- must reach the
-    // per-conversation handler so the streaming buffer can drain.
-    const conversationId = event.conversation_id as string | undefined;
-    const isPerUserGlobalWithConversationId = (
-      type === 'conversation_list_changed'
-      || type === 'conversation_unread_changed'
-      || type === 'wait_handle_resolved'
-      || type === 'request_count_changed'
-      || type === 'file_list_changed'
-      || type === 'memory_suggestions_changed'
-      || type === 'project_memory_suggestions_changed'
-      || type === 'doc_note_suggestions_changed'
-    );
-    if (conversationId && !isPerUserGlobalWithConversationId) {
+    // Explicit channel routing: every server envelope carries
+    // `channel: 'conversation' | 'global'`, eliminating the legacy
+    // conversation_id deny-list.
+    if (event.channel === 'conversation') {
+      const convEvent = event as WsConversationEvent;
+      const conversationId = convEvent.conversation_id;
+      if (!conversationId) return;
+
       // Track high-water seq from durable events so a reconnect can issue
       // a smart catchup instead of a full resync.
-      if (type === 'message_appended') {
-        const seq = event.seq as number | undefined;
-        if (typeof seq === 'number') {
-          this.recordLastSeq(conversationId, seq);
+      if (convEvent.type === 'message_appended') {
+        if (typeof convEvent.seq === 'number') {
+          this.recordLastSeq(conversationId, convEvent.seq);
         }
-      }
-      if (type === 'subscribed') {
-        const seq = event.current_seq as number | undefined;
-        if (typeof seq === 'number') {
-          this.recordLastSeq(conversationId, seq);
+      } else if (convEvent.type === 'subscribed') {
+        if (typeof convEvent.current_seq === 'number') {
+          this.recordLastSeq(conversationId, convEvent.current_seq);
         }
       }
 
@@ -364,7 +355,7 @@ class PersistentWebSocketClient {
       if (handlers) {
         handlers.forEach((h) => {
           try {
-            h(event);
+            h(convEvent);
           } catch (err) {
             console.error('[PersistentWS] conversation handler error:', err);
           }
@@ -373,10 +364,11 @@ class PersistentWebSocketClient {
       return;
     }
 
-    // Per-user globals: dispatch to all global handlers.
+    // Per-user globals (`channel === 'global'`): dispatch to all global handlers.
+    const globalEvent = event as WsGlobalEvent;
     this.globalHandlers.forEach((h) => {
       try {
-        h(event);
+        h(globalEvent);
       } catch (err) {
         console.error('[PersistentWS] global handler error:', err);
       }
@@ -402,7 +394,12 @@ class PersistentWebSocketClient {
     return this.ws !== null && this.isOpen;
   }
 
-  send(payload: Record<string, unknown>): boolean {
+  /** Number of distinct conversations currently holding an active WS subscription. */
+  get activeSubscriptionCount(): number {
+    return this.subscribed.size;
+  }
+
+  send(payload: WsClientOp): boolean {
     if (!this.ws || !this.isOpen) return false;
     try {
       this.ws.send(JSON.stringify(payload));
@@ -416,9 +413,7 @@ class PersistentWebSocketClient {
   /**
    * Take a hold on the conversation's channel. Every call sends `subscribe`
    * (the server answers each with a fresh `subscribed` ack), and every call
-   * must be paired with one `unsubscribe` by a caller that ever lets go;
-   * a caller that holds the channel for good (useConversation) never calls
-   * `unsubscribe`.
+   * must be paired with one `unsubscribe` on cleanup.
    */
   subscribe(conversationId: string): void {
     this.subscribed.set(conversationId, (this.subscribed.get(conversationId) ?? 0) + 1);
@@ -426,6 +421,23 @@ class PersistentWebSocketClient {
       this.sendSubscribe(conversationId);
     }
     this.ensureRefreshTimer(conversationId);
+  }
+
+  /**
+   * Take a hold on a conversation's channel without sending a redundant wire
+   * `subscribe` when another holder already subscribes to it (e.g. an active
+   * streaming buffer keeping a conversation alive across a view switch).
+   * Must still be paired with one `unsubscribe` call on teardown.
+   */
+  retain(conversationId: string): void {
+    const existing = this.subscribed.get(conversationId) ?? 0;
+    this.subscribed.set(conversationId, existing + 1);
+    if (existing === 0) {
+      if (this.isOpen) {
+        this.sendSubscribe(conversationId);
+      }
+      this.ensureRefreshTimer(conversationId);
+    }
   }
 
   /**
@@ -548,13 +560,20 @@ class PersistentWebSocketClient {
   }
 
   // ------------------------------------------------------------------
-  // sessionStorage persistence for last_seq
+  // sessionStorage persistence for last_seq (LRU-bounded)
   // ------------------------------------------------------------------
 
   private recordLastSeq(conversationId: string, seq: number): void {
     const cur = this.lastSeqByConversation.get(conversationId) ?? 0;
     if (seq <= cur) return;
+    // Refresh insertion order so recently active conversations stay hot.
+    this.lastSeqByConversation.delete(conversationId);
     this.lastSeqByConversation.set(conversationId, seq);
+    while (this.lastSeqByConversation.size > MAX_PERSISTED_LAST_SEQ) {
+      const oldestKey = this.lastSeqByConversation.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.lastSeqByConversation.delete(oldestKey);
+    }
     this.persistLastSeqMap();
   }
 
@@ -563,7 +582,8 @@ class PersistentWebSocketClient {
       const raw = sessionStorage.getItem(LAST_SEQ_STORAGE_KEY);
       if (!raw) return new Map();
       const obj = JSON.parse(raw) as Record<string, number>;
-      return new Map(Object.entries(obj));
+      const entries = Object.entries(obj).slice(-MAX_PERSISTED_LAST_SEQ);
+      return new Map(entries);
     } catch {
       return new Map();
     }

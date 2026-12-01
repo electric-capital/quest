@@ -18,7 +18,7 @@ import { dismissNotification, fetchNotifications } from '../api/client';
 import type { UserNotification } from '../api/types';
 import { useNavigationState } from '../contexts/NavigationContext';
 import { NOTIFICATIONS_CHANGED_EVENT } from '../hooks/useOpenNotificationCount';
-import { persistentWebSocket } from '../services/PersistentWebSocket';
+import { useGlobalRealtimeSync } from '../hooks/useRealtimeSync';
 import { formatRelativeTimestamp } from '../utils/formatters';
 import './MemorySuggestions.css';
 import './MemoryInbox.css';
@@ -70,12 +70,12 @@ export function NotificationsInbox() {
     void load();
   }, [load]);
 
-  useEffect(() => {
-    return persistentWebSocket.onGlobalEvent((event) => {
-      if (event.type !== NOTIFICATIONS_CHANGED_EVENT) return;
+  useGlobalRealtimeSync({
+    onEvent: (event) => event.type === NOTIFICATIONS_CHANGED_EVENT,
+    onRefresh: () => {
       void load();
-    });
-  }, [load]);
+    },
+  });
 
   const dismiss = useCallback(async (notification: UserNotification) => {
     const { id } = notification;

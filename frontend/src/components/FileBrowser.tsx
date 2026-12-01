@@ -161,7 +161,12 @@ export function fileBrowserTitle(source: FileSource | null): string {
  * publish one event per scope.
  */
 export function fileListEventMatchesSource(
-  event: Record<string, unknown>,
+  event: {
+    scope?: unknown;
+    conversation_id?: unknown;
+    project_id?: unknown;
+    autoproject_id?: unknown;
+  },
   source: FileSource,
 ): boolean {
   switch (source.kind) {

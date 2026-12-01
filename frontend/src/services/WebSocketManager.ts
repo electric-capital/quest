@@ -28,7 +28,8 @@ import {
   requestNotificationPermission,
   sendDesktopNotification,
 } from './desktopNotifications';
-import { persistentWebSocket, type PersistentEvent } from './PersistentWebSocket';
+import type { SendMessageOp, WsConversationEvent } from '../api/wsTypes';
+import { persistentWebSocket } from './PersistentWebSocket';
 import { SEND_ACK_TIMEOUT_MS } from './sendAck';
 
 interface BufferState {
@@ -36,6 +37,7 @@ interface BufferState {
   structuredMessages: MessageContent[];
   isInterrupted: boolean;
   isStreaming: boolean;
+  receivedOutput: boolean;
   unsubscribe: () => void;
 }
 
@@ -52,7 +54,7 @@ interface PendingSend {
   conversationId: string;
   clientSendId: string;
   /** The exact envelope that was (or should be) written to the socket. */
-  payload: Record<string, unknown>;
+  payload: SendMessageOp;
   ackTimer: number | null;
   /**
    * While parked in the failed state the transient buffer (and its event
@@ -60,6 +62,34 @@ interface PendingSend {
    * flip the bubble back. Null while in flight or untracked.
    */
   lateAckUnsubscribe: (() => void) | null;
+}
+
+/** Map a server `send_message_rejected` event to a user-facing error message. */
+export function formatSendMessageRejectedError(
+  reason: string | undefined,
+  serverMessage?: string,
+): string {
+  if (typeof serverMessage === 'string' && serverMessage.trim()) {
+    return serverMessage.trim();
+  }
+  switch (reason) {
+    case 'already_running':
+      return 'A response is already in progress for this conversation.';
+    case 'read_only_conversation':
+      return 'This conversation is read-only and cannot accept messages.';
+    case 'attachments_unsupported_during_resume':
+      return 'Pasted images cannot be sent while a tool call is awaiting resume. Send the images in a new message after the current run completes.';
+    case 'expensive_resume_unacknowledged':
+      return 'Resuming this conversation is expensive. Reload the page and acknowledge the cost warning to continue.';
+    case 'user_not_found':
+      return 'Your account could not be found. Please reload and sign in again.';
+    case 'autoproject_run_start_failed':
+      return 'Failed to start the AutoProject run. Please try again.';
+    default:
+      return reason
+        ? `Unable to send message (${reason}).`
+        : 'Unable to send message.';
+  }
 }
 
 // SEND_ACK_TIMEOUT_MS (services/sendAck.ts): a receipt that lands after it
@@ -110,7 +140,7 @@ class WebSocketManagerClass {
   ): void {
     requestNotificationPermission();
 
-    const payload: Record<string, unknown> = {
+    const payload: SendMessageOp = {
       op: 'send_message',
       conversation_id: conversationId,
       message,
@@ -377,8 +407,14 @@ class WebSocketManagerClass {
       structuredMessages: [],
       isInterrupted: false,
       isStreaming: true,
+      receivedOutput: false,
       unsubscribe: () => {},
     };
+
+    // Hold a subscription while streaming so navigating away from ChatPanel
+    // keeps receiving live text_delta / sub_agent_* / send_message_finished
+    // frames until the run completes, then releases cleanly in `endBuffer`.
+    persistentWebSocket.retain?.(conversationId);
 
     state.unsubscribe = persistentWebSocket.onConversationEvent(
       conversationId,
@@ -396,20 +432,19 @@ class WebSocketManagerClass {
       // ignore
     }
     this.buffers.delete(conversationId);
+    persistentWebSocket.unsubscribe?.(conversationId);
   }
 
   private handlePersistentEvent(
     conversationId: string,
-    event: PersistentEvent,
+    event: WsConversationEvent,
   ): void {
-    const type = event.type as string | undefined;
-
-    if (type === 'send_message_accepted') {
+    if (event.type === 'send_message_accepted') {
       this.handleSendAccepted(conversationId, event);
       return;
     }
 
-    if (type === 'subscribed') {
+    if (event.type === 'subscribed') {
       // Handled here as well as in useConversation so a buffer whose
       // ChatPanel is unmounted (the user is on another screen) still
       // drains when a subscribe refresh reports the run is over.
@@ -420,9 +455,10 @@ class WebSocketManagerClass {
     const buf = this.buffers.get(conversationId);
     if (!buf) return;
 
-    if (type === 'text_delta') {
-      const chunk = (event.content as string | undefined) || '';
+    if (event.type === 'text_delta') {
+      const chunk = event.content || '';
       if (chunk) {
+        buf.receivedOutput = true;
         buf.responseParts.push(chunk);
         conversationStore.updatePartialResponse(
           conversationId,
@@ -432,22 +468,19 @@ class WebSocketManagerClass {
       return;
     }
 
-    if (type === 'sub_agent_tool_use') {
+    if (event.type === 'sub_agent_tool_use') {
       const toolUse: SubAgentToolUseMessage = {
         type: 'sub_agent_tool_use',
-        parent_tool_id: (event.parent_tool_id as string) || '',
-        agent_name: (event.agent_name as string) || '',
-        tool_name: (event.tool_name as string) || 'unknown',
-        tool_input:
-          (event.tool_input as Record<string, unknown>)
-          || (event.parameters as Record<string, unknown>)
-          || {},
-        tool_id: (event.tool_id as string) || '',
-        intent_message: (event.intent_message as string) || '',
-        nested_agent_id: event.nested_agent_id as string | undefined,
-        nested_agent_name: event.nested_agent_name as string | undefined,
-        nested_agent_model: event.nested_agent_model as string | undefined,
-        nested_parent_id: event.nested_parent_id as string | undefined,
+        parent_tool_id: event.parent_tool_id || '',
+        agent_name: event.agent_name || '',
+        tool_name: event.tool_name || 'unknown',
+        tool_input: event.tool_input || event.parameters || {},
+        tool_id: event.tool_id || '',
+        intent_message: event.intent_message || '',
+        nested_agent_id: event.nested_agent_id,
+        nested_agent_name: event.nested_agent_name,
+        nested_agent_model: event.nested_agent_model,
+        nested_parent_id: event.nested_parent_id,
       };
       conversationStore.addSubAgentToolUse(conversationId, toolUse.parent_tool_id, {
         agentName: toolUse.agent_name,
@@ -456,19 +489,16 @@ class WebSocketManagerClass {
       return;
     }
 
-    if (type === 'sub_agent_tool_result') {
+    if (event.type === 'sub_agent_tool_result') {
       const toolResult: SubAgentToolResultMessage = {
         type: 'sub_agent_tool_result',
-        parent_tool_id: (event.parent_tool_id as string) || '',
-        agent_name: (event.agent_name as string) || '',
-        tool_id: (event.tool_id as string) || '',
-        tool_output:
-          (event.tool_output as string)
-          || (event.output as string)
-          || '',
-        nested_agent_id: event.nested_agent_id as string | undefined,
-        nested_agent_status: event.nested_agent_status as ('success' | 'error' | undefined),
-        nested_parent_id: event.nested_parent_id as string | undefined,
+        parent_tool_id: event.parent_tool_id || '',
+        agent_name: event.agent_name || '',
+        tool_id: event.tool_id || '',
+        tool_output: event.tool_output || event.output || '',
+        nested_agent_id: event.nested_agent_id,
+        nested_agent_status: event.nested_agent_status,
+        nested_parent_id: event.nested_parent_id,
       };
       conversationStore.updateSubAgentToolResult(
         conversationId,
@@ -479,29 +509,29 @@ class WebSocketManagerClass {
       return;
     }
 
-    if (type === 'sub_agent_finished') {
+    if (event.type === 'sub_agent_finished') {
       const status: 'success' | 'error' = event.status === 'error' ? 'error' : 'success';
-      const nestedParentId = event.nested_parent_id as string | undefined;
+      const nestedParentId = event.nested_parent_id;
       // A 2nd-level (grandchild) agent's finished event is keyed under the
       // nested-agent node id so its inner section resolves; a normal 1st-level
       // sub-agent keys under the parent tool id as before.
       conversationStore.markSubAgentFinished(
         conversationId,
-        nestedParentId || ((event.parent_tool_id as string) || ''),
-        (event.agent_name as string) || '',
+        nestedParentId || event.parent_tool_id || '',
+        event.agent_name || '',
         status,
-        event.error as string | undefined,
+        event.error,
       );
       return;
     }
 
-    if (type === 'conversation_updated') {
-      const customName = (event.custom_name as string) || '';
+    if (event.type === 'conversation_updated') {
+      const customName = event.custom_name || '';
       this.notifyConversationRenamed(conversationId, customName);
       return;
     }
 
-    if (type === 'message_appended') {
+    if (event.type === 'message_appended') {
       // The model loop just flushed a durable boundary. If we were
       // streaming assistant text, finalize the bubble in-place into the
       // persisted messages list at the event's seq -- this swaps the
@@ -509,25 +539,24 @@ class WebSocketManagerClass {
       // render so the user doesn't see a remove-then-readd flash while
       // the tail-fetch is in flight. The synthetic is replaced by the
       // canonical row when the tail-fetch lands.
+      buf.receivedOutput = true;
       buf.responseParts = [];
-      const seq = event.seq as number | undefined;
-      if (typeof seq === 'number') {
-        conversationStore.finalizeStreamingTextInPlace(conversationId, seq);
+      if (typeof event.seq === 'number') {
+        conversationStore.finalizeStreamingTextInPlace(conversationId, event.seq);
       } else {
         conversationStore.updatePartialResponse(conversationId, '');
       }
-      conversationStore.setStreamingMessages(conversationId, []);
       return;
     }
 
-    if (type === 'stop_acknowledged') {
+    if (event.type === 'stop_acknowledged') {
       // The server confirmed our stop request; the actual end-of-run
       // signal still comes from send_message_finished below.
       buf.isInterrupted = true;
       return;
     }
 
-    if (type === 'send_message_finished') {
+    if (event.type === 'send_message_finished') {
       const interrupted = !!event.interrupted;
       // ``error: true`` means the run died server-side; the durable error
       // bubble arrives via message_appended, so here we only need to avoid
@@ -537,29 +566,20 @@ class WebSocketManagerClass {
       return;
     }
 
-    if (type === 'subscription_expired') {
+    if (event.type === 'subscription_expired') {
       // The server expired our TTL while we were away from this conv; any
       // chunks emitted past that point were dropped on the wire. Clear the
       // streaming buffer so the next ``message_appended`` -> tail-fetch
       // path rebuilds canonical state instead of leaving a partial bubble.
       buf.responseParts = [];
       conversationStore.updatePartialResponse(conversationId, '');
-      conversationStore.setStreamingMessages(conversationId, []);
       conversationStore.endStreaming(conversationId);
       this.endBuffer(conversationId);
       return;
     }
 
-    if (type === 'send_message_rejected') {
-      const reason = (event.reason as string | undefined) || '';
-      let errorMessage: string;
-      if (reason === 'attachments_unsupported_during_resume') {
-        errorMessage = 'Pasted images cannot be sent while a tool call is awaiting resume. Send the images in a new message after the current run completes.';
-      } else if (reason === 'expensive_resume_unacknowledged') {
-        errorMessage = 'Resuming this conversation is expensive. Reload the page and acknowledge the cost warning to continue.';
-      } else {
-        errorMessage = 'A response is already in progress for this conversation.';
-      }
+    if (event.type === 'send_message_rejected') {
+      const errorMessage = formatSendMessageRejectedError(event.reason, event.message);
       conversationStore.setError(conversationId, errorMessage);
       // Nothing ran and nothing was persisted: roll back the optimistic
       // user bubble and clear the streaming state WITHOUT the synthetic
@@ -574,10 +594,8 @@ class WebSocketManagerClass {
       return;
     }
 
-    if (type === 'error') {
-      const errorMsg = (event.error as string)
-        || (event.message as string)
-        || 'WebSocket error';
+    if (event.type === 'error') {
+      const errorMsg = event.error || event.message || 'WebSocket error';
       conversationStore.setError(conversationId, errorMsg);
       return;
     }
@@ -588,8 +606,11 @@ class WebSocketManagerClass {
    * receipt is late (the bubble was already flagged failed), clear the
    * failed state and re-enter streaming so the run's events render.
    */
-  private handleSendAccepted(conversationId: string, event: PersistentEvent): void {
-    const clientSendId = event.client_send_id as string | undefined;
+  private handleSendAccepted(
+    conversationId: string,
+    event: Extract<WsConversationEvent, { type: 'send_message_accepted' }>,
+  ): void {
+    const clientSendId = event.client_send_id;
     if (!clientSendId) return;
     const pending = this.pendingSends.get(clientSendId);
     if (!pending || pending.conversationId !== conversationId) return;
@@ -613,7 +634,7 @@ class WebSocketManagerClass {
     }
     conversationStore.endStreaming(conversationId, buf.structuredMessages);
     buf.isStreaming = false;
-    if (!buf.isInterrupted && !fromStop && !hadError && buf.structuredMessages.length > 0) {
+    if (!buf.isInterrupted && !fromStop && !hadError && buf.receivedOutput) {
       sendDesktopNotification('Quest — Response complete');
     }
     this.endBuffer(conversationId);

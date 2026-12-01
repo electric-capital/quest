@@ -28,7 +28,7 @@ import {
 } from '../hooks/usePendingSuggestionCounts';
 import { useOpenNotificationCount } from '../hooks/useOpenNotificationCount';
 import { onRequestCountChange } from '../services/requestEvents';
-import { persistentWebSocket } from '../services/PersistentWebSocket';
+import { useGlobalRealtimeSync } from '../hooks/useRealtimeSync';
 import { ReviseFeedbackForm } from './ReviseFeedbackForm';
 import { ActionRequestPreviewFields, selectableChanges } from './ActionRequestPreviewFields';
 import {
@@ -180,11 +180,11 @@ export function RequestsView() {
     return onRequestCountChange(fetchCounts);
   }, [fetchCounts]);
 
-  // Persistent WS: cross-tab + cross-device updates replace the prior 30s poll.
-  useEffect(() => {
-    return persistentWebSocket.onGlobalEvent((event) => {
-      if (event.type !== 'request_count_changed') return;
-      const counts = (event.counts as Record<string, number> | undefined) ?? null;
+  // Persistent WS: cross-tab + cross-device updates + reconnect recovery.
+  useGlobalRealtimeSync({
+    onEvent: (event) => {
+      if (event.type !== 'request_count_changed') return false;
+      const counts = event.counts ?? null;
       if (counts) {
         setServerCounts({
           all: counts.all ?? 0,
@@ -196,11 +196,14 @@ export function RequestsView() {
         if ((counts.all ?? 0) > lastLoadedTotalRef.current) {
           setNewRequestCount((counts.all ?? 0) - lastLoadedTotalRef.current);
         }
-      } else {
-        fetchCounts();
+        return false;
       }
-    });
-  }, [fetchCounts]);
+      return true;
+    },
+    onRefresh: () => {
+      void fetchCounts();
+    },
+  });
 
   // Server returns the already-filtered slice, but after an optimistic
   // Approve/Revise/Stop mutates a row's status locally, that row may no longer

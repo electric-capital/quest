@@ -22,7 +22,11 @@ def test_subscribe_and_publish_to_user():
     bus.publish_to_user(42, {"type": "request_count_changed", "counts": {"open": 1}})
 
     assert q.qsize() == 1
-    assert q.get_nowait() == {"type": "request_count_changed", "counts": {"open": 1}}
+    assert q.get_nowait() == {
+        "channel": "global",
+        "type": "request_count_changed",
+        "counts": {"open": 1},
+    }
 
 
 def test_publish_to_unsubscribed_user_drops():

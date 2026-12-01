@@ -203,11 +203,11 @@ class RunHarness:
         # ack computed right after observes ``run_active: true``.
         run_manager.set_streaming(conv_id, True, entry=self.run_entry)
         if self.publish_started:
+            from chat.realtime import events as realtime_events
             try:
-                bus.publish_to_conversation(conv_id, {
-                    "type": "resume_started",
-                    "conversation_id": conv_id,
-                })
+                bus.publish_to_conversation(
+                    conv_id, realtime_events.make_resume_started(conv_id),
+                )
             except Exception:
                 logger.debug(
                     "%s publish resume_started failed (conversation=%s)",
@@ -324,13 +324,16 @@ class RunHarness:
             # happen in the same event-loop step (no ``await`` in between)
             # so a subscribe ack never sees a finished run as live.
             if self.publish_finished:
+                from chat.realtime import events as realtime_events
                 try:
-                    bus.publish_to_conversation(conv_id, {
-                        "type": "send_message_finished",
-                        "conversation_id": conv_id,
-                        "interrupted": interrupted,
-                        "error": run_failed,
-                    })
+                    bus.publish_to_conversation(
+                        conv_id,
+                        realtime_events.make_send_message_finished(
+                            conv_id,
+                            interrupted=interrupted,
+                            error=run_failed,
+                        ),
+                    )
                 except Exception:
                     logger.debug(
                         "%s publish send_message_finished failed "

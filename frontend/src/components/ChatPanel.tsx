@@ -63,21 +63,6 @@ function isNearBottom(container: HTMLElement, threshold: number = 100): boolean 
 }
 
 /**
- * Find the corresponding tool_result for a tool_use message by scanning forward.
- * Unlike the old version, this does NOT stop at other tool_use messages, since
- * consecutive tool calls may interleave tool_use/tool_result pairs.
- */
-function findToolResultById(messages: MessageContent[], toolId: string, startIndex: number): ToolResultMessageType | undefined {
-  for (let i = startIndex + 1; i < messages.length; i++) {
-    const msg = messages[i];
-    if (msg.type === 'tool_result' && msg.tool_id === toolId) {
-      return msg as ToolResultMessageType;
-    }
-  }
-  return undefined;
-}
-
-/**
  * Grouping types for consecutive tool call rendering
  */
 interface ToolCallGroupType {
@@ -90,11 +75,22 @@ type GroupedMessage =
   | ToolCallGroupType;
 
 /**
- * Groups consecutive tool_use messages into collapsible units.
+ * Groups consecutive tool_use messages into collapsible units in O(N) time.
  * Non-tool messages (text, error, stats, interrupted, action_request, connect_request) break the group.
- * tool_result messages are skipped (they are paired with their tool_use via findToolResultById).
+ * tool_result messages are pre-indexed by tool_id in a single pass and paired in O(1).
  */
-function groupConsecutiveToolCalls(messages: MessageContent[]): GroupedMessage[] {
+export function groupConsecutiveToolCalls(messages: MessageContent[]): GroupedMessage[] {
+  const toolResultById = new Map<string, ToolResultMessageType>();
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
+    if (msg.type === 'tool_result') {
+      const tr = msg as ToolResultMessageType;
+      if (tr.tool_id && !toolResultById.has(tr.tool_id)) {
+        toolResultById.set(tr.tool_id, tr);
+      }
+    }
+  }
+
   const result: GroupedMessage[] = [];
   let currentGroup: ToolCallGroupType | null = null;
 
@@ -108,7 +104,7 @@ function groupConsecutiveToolCalls(messages: MessageContent[]): GroupedMessage[]
 
     if (msg.type === 'tool_use') {
       const toolUse = msg as ToolUseMessageType;
-      const toolResult = findToolResultById(messages, toolUse.tool_id, i);
+      const toolResult = toolUse.tool_id ? toolResultById.get(toolUse.tool_id) : undefined;
 
       if (!currentGroup) {
         currentGroup = { kind: 'tool_group', items: [] };
@@ -130,6 +126,35 @@ function groupConsecutiveToolCalls(messages: MessageContent[]): GroupedMessage[]
   }
 
   return result;
+}
+
+/**
+ * Map each assistant text message index to the model reported by the nearest
+ * subsequent `stats` row within the same assistant turn, in a single O(N) pass.
+ */
+export function computeModelByIndex(messages: MessageContent[]): Map<number, string> {
+  const modelByIndex = new Map<number, string>();
+  let nextTurnModel: string | undefined;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if ('role' in msg && msg.role === 'user') {
+      nextTurnModel = undefined;
+      continue;
+    }
+    if (msg.type === 'stats' && 'stats' in msg && msg.stats.model) {
+      nextTurnModel = msg.stats.model;
+      continue;
+    }
+    if (
+      nextTurnModel
+      && (msg.type === 'text' || (!msg.type && 'role' in msg))
+      && 'role' in msg
+      && msg.role === 'assistant'
+    ) {
+      modelByIndex.set(i, nextTurnModel);
+    }
+  }
+  return modelByIndex;
 }
 
 /**
@@ -238,7 +263,6 @@ export const ChatPanel = React.memo(function ChatPanel({ conversationId, onProje
     messages,
     isStreaming,
     partialResponse,
-    streamingMessages,
     error,
     isLoaded,
     isLoading,
@@ -360,7 +384,7 @@ export const ChatPanel = React.memo(function ChatPanel({ conversationId, onProje
     if (isStreaming && wasNearBottom) {
       scrollToBottom('smooth');
     }
-  }, [partialResponse, streamingMessages, isStreaming, wasNearBottom, scrollToBottom]);
+  }, [partialResponse, isStreaming, wasNearBottom, scrollToBottom]);
 
   // Streaming -> finalized transition catch-up.
   //
@@ -763,28 +787,14 @@ export const ChatPanel = React.memo(function ChatPanel({ conversationId, onProje
     }
   }, [downloadWorkspaceFile, attachmentViewer]);
 
-  // Render messages with consecutive tool calls grouped into collapsible units
-  const renderGroupedMessages = (allMessages: MessageContent[]) => {
-    // Pre-scan: build a map from message index to model (from the next stats message in the same assistant turn)
-    const modelByIndex = new Map<number, string>();
-    for (let i = 0; i < allMessages.length; i++) {
-      const msg = allMessages[i];
-      if ((msg.type === 'text' || (!msg.type && 'role' in msg)) && 'role' in msg && msg.role === 'assistant') {
-        // Look forward for the nearest stats message
-        for (let j = i + 1; j < allMessages.length; j++) {
-          const candidate = allMessages[j];
-          if (candidate.type === 'stats' && 'stats' in candidate && candidate.stats.model) {
-            modelByIndex.set(i, candidate.stats.model);
-            break;
-          }
-          // Stop if we hit a user message (new turn)
-          if ('role' in candidate && candidate.role === 'user') break;
-        }
-      }
-    }
+  // Memoized O(N) grouping and model attribution: only recomputes when the
+  // persisted `messages` array changes, not on every `partialResponse` delta.
+  const modelByIndex = useMemo(() => computeModelByIndex(messages), [messages]);
+  const groupedMessages = useMemo(() => groupConsecutiveToolCalls(messages), [messages]);
 
-    const grouped = groupConsecutiveToolCalls(allMessages);
-    return grouped.map((entry, groupIndex) => {
+  // Render messages with consecutive tool calls grouped into collapsible units
+  const renderGroupedMessages = () => {
+    return groupedMessages.map((entry, groupIndex) => {
       if (entry.kind === 'tool_group') {
         return (
           <ToolCallGroup
@@ -806,66 +816,6 @@ export const ChatPanel = React.memo(function ChatPanel({ conversationId, onProje
           />
         </div>
       );
-    });
-  };
-
-  // Render streaming messages with consecutive tool calls grouped
-  const renderStreamingMessages = () => {
-    if (!isStreaming || streamingMessages.length === 0) {
-      return null;
-    }
-
-    const grouped = groupConsecutiveToolCalls(streamingMessages);
-    return grouped.map((entry, groupIndex) => {
-      if (entry.kind === 'tool_group') {
-        return (
-          <ToolCallGroup
-            key={`streaming-group-${groupIndex}`}
-            items={entry.items}
-            subAgentToolCalls={subAgentToolCalls}
-            subAgentReturned={subAgentReturned}
-          />
-        );
-      }
-
-      // Regular streaming message
-      const msg = entry.message;
-
-      // Handle action_request / connect_request cards and AutoProject questions
-      if (msg.type === 'action_request' || msg.type === 'connect_request' || msg.type === 'autoproject_question') {
-        return (
-          <MessageContentRenderer
-            key={`streaming-${msg.type}-${entry.index}`}
-            message={msg}
-            conversationId={conversationId}
-          />
-        );
-      }
-
-      // Render text messages from streaming
-      if (msg.type === 'text' || (!msg.type && 'content' in msg && msg.content)) {
-        return (
-          <MessageContentRenderer
-            key={`streaming-text-${entry.index}`}
-            message={msg}
-            conversationId={conversationId}
-            model={selectedModel}
-          />
-        );
-      }
-
-      // Render stats messages
-      if (msg.type === 'stats') {
-        return (
-          <MessageContentRenderer
-            key={`streaming-stats-${entry.index}`}
-            message={msg}
-            conversationId={conversationId}
-          />
-        );
-      }
-
-      return null;
     });
   };
 
@@ -920,14 +870,11 @@ export const ChatPanel = React.memo(function ChatPanel({ conversationId, onProje
               <p>Start a conversation by sending a message below</p>
             </div>
           ) : (
-            renderGroupedMessages(messages)
+            renderGroupedMessages()
           )}
 
-          {/* Render streaming structured messages (tool uses) */}
-          {renderStreamingMessages()}
-
           {/* Pre-stream typing indicator */}
-          {isStreaming && !partialResponse && streamingMessages.length === 0 && (
+          {isStreaming && !partialResponse && (
             <div className="message assistant streaming">
               <div className="message-header">
                 <span className="typing-indicator">

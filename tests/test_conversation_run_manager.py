@@ -164,6 +164,7 @@ def test_ws_send_to_slack_conversation_rejected_as_read_only(monkeypatch):
         conn, {"conversation_id": "conv-slack", "message": "hi"},
     ))
     assert ws.sent == [{
+        "channel": "conversation",
         "type": "send_message_rejected",
         "conversation_id": "conv-slack",
         "reason": "read_only_conversation",
