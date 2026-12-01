@@ -16,20 +16,17 @@ tests/test_schedule_catchup.py.
 """
 
 import asyncio
-import os
-import shutil
-import tempfile
 import uuid
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine, select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 import config.feature_gates as fg
 from db import schedule_timing as st
+from tests.db_support import isolated_db_context
 
 UTC = timezone.utc
 EMAIL = "alice@example.com"
@@ -40,39 +37,40 @@ def _run(coro):
     return asyncio.run(coro)
 
 
+def _seed_public_project_routines_env(sync_engine):
+    import db.models as models_mod
+    import db.project_store as project_store_mod
+
+    with Session(sync_engine, expire_on_commit=False) as db:
+        u = models_mod.User(email=EMAIL, api_key=f"k-{uuid.uuid4().hex}")
+        db.add(u)
+        db.flush()
+        public = models_mod.Project(user_id=u.id, name="Open", public=True)
+        private = models_mod.Project(user_id=u.id, name="Closed")
+        db.add_all([public, private])
+        db.commit()
+        return {
+            "user_id": u.id,
+            "public": project_store_mod._project_to_dict(public),
+            "private": project_store_mod._project_to_dict(private),
+        }
+
+
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
-    tmpdir = tempfile.mkdtemp(prefix="quest_public_routines_test_")
-    db_path = os.path.join(tmpdir, "quest.db")
-    chats_dir = os.path.join(tmpdir, "chats")
-    projects_dir = os.path.join(tmpdir, "projects")
-    os.makedirs(chats_dir)
-    os.makedirs(projects_dir)
-    sync_engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False},
-    )
-    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    session_local = async_sessionmaker(async_engine, expire_on_commit=False)
+    chats_dir = tmp_path / "chats"
+    projects_dir = tmp_path / "projects"
+    chats_dir.mkdir()
+    projects_dir.mkdir()
 
-    import db.models as models_mod
-    import db.conversation_store as conv_store_mod
-    import db.project_store as project_store_mod
-    import db.routine_store as routine_store_mod
-    import db.schedule_store as schedule_store_mod
-    import db.skill_store as skill_store_mod
     import chat.scheduler as scheduler_mod
     import chat.storage as storage_mod
-
-    models_mod.Base.metadata.create_all(sync_engine)
-    for mod in (
-        conv_store_mod, project_store_mod, routine_store_mod,
-        schedule_store_mod, skill_store_mod,
-    ):
-        monkeypatch.setattr(mod, "AsyncSessionLocal", session_local)
-    monkeypatch.setattr(storage_mod, "CHATS_DIR", Path(chats_dir), raising=True)
-    monkeypatch.setattr(storage_mod, "PROJECTS_DIR", Path(projects_dir), raising=True)
-
+    import db.routine_store as routine_store_mod
+    import db.schedule_store as schedule_store_mod
     from chat.project_routes import bus
+
+    monkeypatch.setattr(storage_mod, "CHATS_DIR", chats_dir, raising=True)
+    monkeypatch.setattr(storage_mod, "PROJECTS_DIR", projects_dir, raising=True)
     monkeypatch.setattr(bus, "publish_to_user", lambda *_a, **_k: None)
 
     spawned: list[str] = []
@@ -83,32 +81,23 @@ def env(tmp_path, monkeypatch):
     # The daily DST reconversion is unrelated to these tests.
     monkeypatch.setattr(scheduler_mod, "_last_reconversion_date", datetime.now(UTC).date())
 
-    async def _seed():
-        async with session_local() as db:
-            u = models_mod.User(email=EMAIL, api_key=f"k-{uuid.uuid4().hex}")
-            db.add(u)
-            await db.commit()
-            await db.refresh(u)
-            user_id = u.id
-        public = await project_store_mod.create_project(user_id, name="Open", public=True)
-        private = await project_store_mod.create_project(user_id, name="Closed")
-        return user_id, public, private
-
-    user_id, public, private = _run(_seed())
-    yield {
-        "models": models_mod,
-        "routines": routine_store_mod,
-        "schedules": schedule_store_mod,
-        "scheduler": scheduler_mod,
-        "session": session_local,
-        "user": {"id": user_id, "email": EMAIL},
-        "public": public,
-        "private": private,
-        "spawned": spawned,
-    }
-    _run(async_engine.dispose())
-    sync_engine.dispose()
-    shutil.rmtree(tmpdir, ignore_errors=True)
+    with isolated_db_context(
+        tmp_path / "quest.db",
+        monkeypatch,
+        template_name="public_project_routines_env",
+        seed_fn=_seed_public_project_routines_env,
+    ) as db:
+        yield {
+            "models": db.models,
+            "routines": routine_store_mod,
+            "schedules": schedule_store_mod,
+            "scheduler": scheduler_mod,
+            "session": db.AsyncSessionLocal,
+            "user": {"id": db.seed["user_id"], "email": EMAIL},
+            "public": db.seed["public"],
+            "private": db.seed["private"],
+            "spawned": spawned,
+        }
 
 
 def _routine(env, project, name="Digest"):

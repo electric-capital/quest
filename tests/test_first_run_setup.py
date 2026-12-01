@@ -17,8 +17,6 @@ import stat
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import auth.config as auth_config
 import auth.first_run as first_run
@@ -31,7 +29,7 @@ import db.password_store as password_store
 import db.user_store as user_store
 import run
 from auth.config import COOKIE_NAME
-from db.models import Base
+from tests.db_support import isolated_db_context
 
 PASSWORD = "quest-test-suite-password"  # the repo-root conftest's key password
 
@@ -72,14 +70,8 @@ def deployment(tmp_path, monkeypatch):
         old = getattr(first_run, name)
         monkeypatch.setattr(first_run, name, first_run.SlidingWindow(old.limit, old.window))
 
-    db_path = data_dir / "quest.db"
-    Base.metadata.create_all(create_engine(f"sqlite:///{db_path}"))
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    factory = async_sessionmaker(engine, expire_on_commit=False)
-    monkeypatch.setattr(user_store, "AsyncSessionLocal", factory)
-    monkeypatch.setattr(password_store, "AsyncSessionLocal", factory)
-    yield config_file, data_dir
-    _run(engine.dispose())
+    with isolated_db_context(data_dir / "quest.db", monkeypatch):
+        yield config_file, data_dir
 
 
 def _write_config(config_file, **config):

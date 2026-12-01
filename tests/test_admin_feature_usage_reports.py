@@ -11,15 +11,11 @@
 """
 
 import asyncio
-import os
-import shutil
-import tempfile
 import uuid
 from datetime import date, datetime, timezone
 
 import pytest
-from sqlalchemy import create_engine, update
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy import update
 
 from chat.feature_usage_report import (
     build_docs_report,
@@ -461,19 +457,8 @@ def test_memories_report_sort_counts_doc_activity_and_holdings():
 # ---------------------------------------------------------------------------
 
 @pytest.fixture()
-def _isolated_db(monkeypatch):
-    """Swap every involved store onto a fresh sqlite file (monkeypatched
-    ``AsyncSessionLocal``, no module reload)."""
-    tmpdir = tempfile.mkdtemp(prefix="quest_feature_usage_test_")
-    db_path = os.path.join(tmpdir, "quest.db")
-
-    sync_engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False},
-    )
-    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    test_session_local = async_sessionmaker(async_engine, expire_on_commit=False)
-
-    import db.models as models_mod
+def _isolated_db(isolated_db):
+    """Expose every involved store backed by ``isolated_db``."""
     import db.conversation_store as conversation_store
     import db.doc_memory_store as doc_memory_store
     import db.doc_note_suggestion_store as doc_suggestion_store
@@ -487,9 +472,8 @@ def _isolated_db(monkeypatch):
     import db.table_store as table_store
     import db.user_store as user_store
 
-    models_mod.Base.metadata.create_all(sync_engine)
-    mods = {
-        "models": models_mod,
+    return {
+        "models": isolated_db.models,
         "conversation_store": conversation_store,
         "doc_memory_store": doc_memory_store,
         "doc_suggestion_store": doc_suggestion_store,
@@ -502,17 +486,8 @@ def _isolated_db(monkeypatch):
         "project_store": project_store,
         "table_store": table_store,
         "user_store": user_store,
-        "session": test_session_local,
+        "session": isolated_db.AsyncSessionLocal,
     }
-    for name, mod in mods.items():
-        if name not in ("models", "session"):
-            monkeypatch.setattr(mod, "AsyncSessionLocal", test_session_local)
-
-    yield mods
-
-    _run(async_engine.dispose())
-    sync_engine.dispose()
-    shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 async def _create_user(mods, email, name=None):

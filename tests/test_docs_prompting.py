@@ -24,10 +24,10 @@ import uuid
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import create_engine, event
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
 
 import config.feature_gates as fg
+from tests.db_support import isolated_db_context
 from chat.docs.constants import DOC_NOTES_SERVICE_KEY, DOCS_SERVICE_KEY
 from chat.tables.constants import TABLES_SERVICE_KEY
 from tests.prompt_support import core_bullet, named_under_skill
@@ -401,43 +401,26 @@ class TestPromptGating:
 # ---------------------------------------------------------------------------
 
 
-def _fk_on(dbapi_connection, _record):
-    dbapi_connection.execute("PRAGMA foreign_keys=ON")
+def _seed_account_env(sync_engine):
+    import db.models as models
+
+    with Session(sync_engine, expire_on_commit=False) as db:
+        users = [
+            models.User(email=f"{name}@example.com", api_key=f"k-{uuid.uuid4().hex}")
+            for name in ("alice", "bob")
+        ]
+        db.add_all(users)
+        db.commit()
+        return {u.email.split("@")[0]: {"id": u.id, "email": u.email} for u in users}
 
 
 @pytest.fixture()
 def account_env(tmp_path, monkeypatch):
     """Isolated DB (foreign keys on, like db/engine.py) for every store the
     delete-account route touches, plus isolated chat/project/doc dirs."""
-    db_path = tmp_path / "quest.db"
-    sync_engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False},
-    )
-    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    event.listen(sync_engine, "connect", _fk_on)
-    event.listen(async_engine.sync_engine, "connect", _fk_on)
-    session_local = async_sessionmaker(async_engine, expire_on_commit=False)
-
     import chat.storage as storage_mod
-    import db.action_request_store as action_request_store
-    import db.autoproject_store as autoproject_store
-    import db.conversation_store as conversation_store
-    import db.doc_note_suggestion_store as doc_note_suggestion_store
     import db.doc_store as doc_store
-    import db.memory_store as memory_store
-    import db.models as models
     import db.project_store as project_store
-    import db.routine_store as routine_store
-    import db.user_store as user_store
-    import db.table_store as table_store
-
-    models.Base.metadata.create_all(sync_engine)
-    for mod in (
-        action_request_store, autoproject_store, conversation_store,
-        doc_note_suggestion_store, doc_store, memory_store, project_store,
-        routine_store, user_store, table_store,
-    ):
-        monkeypatch.setattr(mod, "AsyncSessionLocal", session_local)
 
     dirs = {name: tmp_path / name for name in ("chats", "projects", "docs")}
     for path in dirs.values():
@@ -446,23 +429,18 @@ def account_env(tmp_path, monkeypatch):
     monkeypatch.setattr(storage_mod, "PROJECTS_DIR", dirs["projects"])
     monkeypatch.setattr(storage_mod, "DOCS_DIR", dirs["docs"])
 
-    async def _seed():
-        async with session_local() as db:
-            users = [
-                models.User(email=f"{name}@example.com", api_key=f"k-{uuid.uuid4().hex}")
-                for name in ("alice", "bob")
-            ]
-            db.add_all(users)
-            await db.commit()
-            for u in users:
-                await db.refresh(u)
-            return {u.email.split("@")[0]: {"id": u.id, "email": u.email} for u in users}
-
-    users = _run(_seed())
-    yield {"users": users, "dirs": dirs, "doc_store": doc_store,
-           "project_store": project_store}
-    _run(async_engine.dispose())
-    sync_engine.dispose()
+    with isolated_db_context(
+        tmp_path / "quest.db",
+        monkeypatch,
+        template_name="docs_prompting_account_env",
+        seed_fn=_seed_account_env,
+    ) as db:
+        yield {
+            "users": db.seed,
+            "dirs": dirs,
+            "doc_store": doc_store,
+            "project_store": project_store,
+        }
 
 
 def _seed_doc(env, owner, title, *, project_id=None, with_dir=True):

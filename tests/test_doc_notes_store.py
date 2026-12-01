@@ -33,90 +33,76 @@ foreign keys), so the concurrency tests take the production lock path.
 """
 
 import asyncio
-import os
 import re
-import shutil
-import tempfile
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import create_engine, event, text, update
+from sqlalchemy import event, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
 
 from chat.docs.constants import (
     DOC_INSTRUCTIONS_MAX_CHARS,
     DOC_MAX_MEMORIES,
     DOC_MEMORY_MAX_CHARS,
 )
-from db.engine import _set_sqlite_pragma
+from tests.db_support import isolated_db_context
 
 
 def _run(coro):
     return asyncio.run(coro)
 
 
-@pytest.fixture()
-def env(monkeypatch):
-    tmpdir = tempfile.mkdtemp(prefix="quest_doc_notes_store_test_")
-    db_path = os.path.join(tmpdir, "quest.db")
-    sync_engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False},
-    )
-    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    event.listen(sync_engine, "connect", _set_sqlite_pragma)
-    event.listen(async_engine.sync_engine, "connect", _set_sqlite_pragma)
-    session_local = async_sessionmaker(async_engine, expire_on_commit=False)
-
-    import db.doc_memory_store as mem_mod
-    import db.doc_store as doc_store_mod
+def _seed_doc_notes_store_env(sync_engine):
     import db.models as models_mod
 
-    models_mod.Base.metadata.create_all(sync_engine)
-    monkeypatch.setattr(doc_store_mod, "AsyncSessionLocal", session_local)
-    monkeypatch.setattr(mem_mod, "AsyncSessionLocal", session_local)
+    with Session(sync_engine, expire_on_commit=False) as db:
+        users = [
+            models_mod.User(email=f"{name}@example.com", api_key=f"k-{uuid.uuid4().hex}")
+            for name in ("alice", "bob", "carol")
+        ]
+        db.add_all(users)
+        db.flush()
+        project = models_mod.Project(user_id=users[0].id, name="Research")
+        now = datetime.now(timezone.utc)
+        conversation = models_mod.Conversation(
+            id=str(uuid.uuid4()), user_id=users[0].id,
+            created_at=now, last_message_at=now,
+        )
+        db.add_all([project, conversation])
+        db.commit()
+        return {
+            "alice": users[0].id,
+            "bob": users[1].id,
+            "carol": users[2].id,
+            "p1": project.id,
+            "conv": conversation.id,
+        }
 
-    async def _seed():
-        async with session_local() as db:
-            users = [
-                models_mod.User(email=f"{name}@example.com", api_key=f"k-{uuid.uuid4().hex}")
-                for name in ("alice", "bob", "carol")
-            ]
-            db.add_all(users)
-            await db.commit()
-            for u in users:
-                await db.refresh(u)
-            project = models_mod.Project(user_id=users[0].id, name="Research")
-            db.add(project)
-            now = datetime.now(timezone.utc)
-            conversation = models_mod.Conversation(
-                id=str(uuid.uuid4()), user_id=users[0].id,
-                created_at=now, last_message_at=now,
-            )
-            db.add(conversation)
-            await db.commit()
-            await db.refresh(project)
-            return [u.id for u in users], project.id, conversation.id
 
-    (alice, bob, carol), project_id, conversation_id = _run(_seed())
-    yield {
-        "store": doc_store_mod,
-        "mem": mem_mod,
-        "models": models_mod,
-        "session": session_local,
-        "sync_engine": sync_engine,
-        "async_engine": async_engine,
-        "db_path": db_path,
-        "alice": alice,
-        "bob": bob,
-        "carol": carol,
-        "p1": project_id,
-        "conv": conversation_id,
-    }
-    _run(async_engine.dispose())
-    sync_engine.dispose()
-    shutil.rmtree(tmpdir, ignore_errors=True)
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    import db.doc_memory_store as mem_mod
+    import db.doc_store as doc_store_mod
+
+    with isolated_db_context(
+        tmp_path / "quest.db",
+        monkeypatch,
+        template_name="doc_notes_store_env",
+        seed_fn=_seed_doc_notes_store_env,
+    ) as db:
+        yield {
+            "store": doc_store_mod,
+            "mem": mem_mod,
+            "models": db.models,
+            "session": db.AsyncSessionLocal,
+            "sync_engine": db.engine,
+            "async_engine": db.async_engine,
+            "db_path": str(db.path),
+            **db.seed,
+        }
 
 
 # ---------------------------------------------------------------------------

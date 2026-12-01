@@ -70,3 +70,60 @@ def test_real_session_factory_is_restored_after_the_fixture():
     import db.user_store as user_store
 
     assert user_store.AsyncSessionLocal is _REAL_SESSION_LOCAL
+
+
+def test_test_pragmas_use_wal_fk_and_synchronous_off(isolated_db):
+    from sqlalchemy import text
+
+    async def _check():
+        async with isolated_db.AsyncSessionLocal() as db:
+            return {
+                name: (await db.execute(text(f"PRAGMA {name}"))).scalar()
+                for name in ("foreign_keys", "journal_mode", "busy_timeout", "synchronous")
+            }
+
+    pragmas = _run(_check())
+    assert pragmas == {
+        "foreign_keys": 1,
+        "journal_mode": "wal",
+        "busy_timeout": 5000,
+        "synchronous": 0,  # OFF
+    }
+
+
+def test_seeded_template_runs_builder_once_and_isolates_clones(tmp_path, monkeypatch):
+    from sqlalchemy.orm import Session
+    from tests.db_support import isolated_db_context
+
+    calls = 0
+
+    def _seed(sync_engine):
+        nonlocal calls
+        calls += 1
+        import db.models as models
+
+        with Session(sync_engine) as db:
+            user = models.User(email="tpl@example.com", api_key="k-tpl")
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+            return {"alice": {"id": user.id, "email": user.email}}
+
+    tpl_name = f"test_seeded_template_{uuid.uuid4().hex}"
+    with isolated_db_context(
+        tmp_path / "a.db", monkeypatch, template_name=tpl_name, seed_fn=_seed,
+    ) as db_a:
+        assert calls == 1
+        db_a.seed["alice"]["email"] = "mutated@example.com"
+        import db.user_store as user_store
+        _run(user_store.create_user(email="extra@example.com", name="Extra", api_key="k-extra"))
+        assert _run(user_store.get_user_by_email("extra@example.com")) is not None
+
+    with isolated_db_context(
+        tmp_path / "b.db", monkeypatch, template_name=tpl_name, seed_fn=_seed,
+    ) as db_b:
+        assert calls == 1
+        assert db_b.seed["alice"]["email"] == "tpl@example.com"
+        import db.user_store as user_store
+        assert _run(user_store.get_user_by_email("tpl@example.com")) is not None
+        assert _run(user_store.get_user_by_email("extra@example.com")) is None

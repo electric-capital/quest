@@ -18,18 +18,56 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
 
 from chat import memory_inbox, slack_notifier
+from tests.db_support import isolated_db_context
 
 
 def _run(coro):
     return asyncio.run(coro)
 
 
-def _fk_on(dbapi_connection, _record):
-    dbapi_connection.execute("PRAGMA foreign_keys=ON")
+def _seed_memory_inbox_env(sync_engine):
+    import db.models as models
+
+    with Session(sync_engine, expire_on_commit=False) as db:
+        users = [
+            models.User(email=f"{name}@example.com", api_key=f"k-{uuid.uuid4().hex}")
+            for name in ("alice", "bob")
+        ]
+        db.add_all(users)
+        db.flush()
+        alice, bob = users[0].id, users[1].id
+        project = models.Project(user_id=alice, name="Launch")
+        db.add(project)
+        db.flush()
+        now = datetime.now(timezone.utc)
+        chat_id, project_chat_id, bob_chat_id = (str(uuid.uuid4()) for _ in range(3))
+        db.add_all([
+            models.Conversation(
+                id=chat_id, user_id=alice, custom_name="Coffee chat",
+                created_at=now, last_message_at=now,
+            ),
+            models.Conversation(
+                id=project_chat_id, user_id=alice, project_id=project.id,
+                created_at=now, last_message_at=now,
+            ),
+            models.Conversation(
+                id=bob_chat_id, user_id=bob,
+                created_at=now, last_message_at=now,
+            ),
+        ])
+        db.commit()
+        return {
+            "users": {u.email.split("@")[0]: {"id": u.id, "email": u.email} for u in users},
+            "alice": alice,
+            "bob": bob,
+            "project_id": project.id,
+            "chat_id": chat_id,
+            "project_chat_id": project_chat_id,
+            "bob_chat_id": bob_chat_id,
+        }
 
 
 @pytest.fixture()
@@ -37,80 +75,43 @@ def env(tmp_path, monkeypatch):
     """Isolated DB: alice has a standalone chat and a project chat, bob a
     standalone chat; every suggestion store (and the doc stores the doc
     review rows read) points at it, events captured."""
-    db_path = tmp_path / "quest.db"
-    sync_engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False},
-    )
-    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    event.listen(sync_engine, "connect", _fk_on)
-    event.listen(async_engine.sync_engine, "connect", _fk_on)
-    session_local = async_sessionmaker(async_engine, expire_on_commit=False)
-
-    import db.conversation_store as conversation_store
     import db.doc_memory_store as doc_memory_store
     import db.doc_note_suggestion_store as doc_note_store
     import db.doc_store as doc_store
-    import db.memory_store as memory_store
     import db.memory_suggestion_store as user_store
-    import db.models as models
-    import db.project_memory_store as project_memory_store
     import db.project_memory_suggestion_store as project_store
-    import db.project_store as projects
-
-    models.Base.metadata.create_all(sync_engine)
-    for mod in (
-        conversation_store, memory_store, user_store, project_memory_store,
-        project_store, projects, doc_store, doc_memory_store, doc_note_store,
-    ):
-        monkeypatch.setattr(mod, "AsyncSessionLocal", session_local)
+    from chat.realtime import bus
 
     published: list[tuple[int, dict]] = []
-    from chat.realtime import bus
     monkeypatch.setattr(
         bus, "publish_to_user", lambda user_id, ev: published.append((user_id, ev)),
     )
 
-    async def _seed():
-        async with session_local() as db:
-            users = [
-                models.User(email=f"{name}@example.com", api_key=f"k-{uuid.uuid4().hex}")
-                for name in ("alice", "bob")
-            ]
-            db.add_all(users)
-            await db.commit()
-            for u in users:
-                await db.refresh(u)
-            return {u.email.split("@")[0]: {"id": u.id, "email": u.email} for u in users}
+    with isolated_db_context(
+        tmp_path / "quest.db",
+        monkeypatch,
+        template_name="memory_inbox_env",
+        seed_fn=_seed_memory_inbox_env,
+    ) as db:
+        class Env:
+            pass
 
-    users = _run(_seed())
-    alice, bob = users["alice"]["id"], users["bob"]["id"]
-    project = _run(projects.create_project(alice, "Launch"))
-    chat_id, project_chat_id, bob_chat_id = (str(uuid.uuid4()) for _ in range(3))
-    _run(conversation_store.create_conversation(
-        alice, chat_id, datetime.now(timezone.utc), custom_name="Coffee chat",
-    ))
-    _run(conversation_store.create_conversation(
-        alice, project_chat_id, datetime.now(timezone.utc), project_id=project["id"],
-    ))
-    _run(conversation_store.create_conversation(bob, bob_chat_id, datetime.now(timezone.utc)))
-
-    class Env:
-        pass
-
-    e = Env()
-    e.users = users
-    e.alice, e.bob = alice, bob
-    e.project_id = project["id"]
-    e.chat_id, e.project_chat_id, e.bob_chat_id = chat_id, project_chat_id, bob_chat_id
-    e.published = published
-    e.session_local = session_local
-    e.models = models
-    e.user_store = user_store
-    e.project_store = project_store
-    e.doc_store = doc_store
-    e.doc_memory_store = doc_memory_store
-    e.doc_note_store = doc_note_store
-    return e
+        e = Env()
+        e.users = db.seed["users"]
+        e.alice, e.bob = db.seed["alice"], db.seed["bob"]
+        e.project_id = db.seed["project_id"]
+        e.chat_id = db.seed["chat_id"]
+        e.project_chat_id = db.seed["project_chat_id"]
+        e.bob_chat_id = db.seed["bob_chat_id"]
+        e.published = published
+        e.session_local = db.AsyncSessionLocal
+        e.models = db.models
+        e.user_store = user_store
+        e.project_store = project_store
+        e.doc_store = doc_store
+        e.doc_memory_store = doc_memory_store
+        e.doc_note_store = doc_note_store
+        yield e
 
 
 def _backdate(env, model, row_id: str, **fields):

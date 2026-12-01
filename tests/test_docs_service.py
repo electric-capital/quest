@@ -32,8 +32,9 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine, event
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
+
+from tests.db_support import isolated_db_context
 
 from chat.docs import constants
 from chat.docs.access import (
@@ -72,8 +73,28 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-def _fk_on(dbapi_connection, _record):
-    dbapi_connection.execute("PRAGMA foreign_keys=ON")
+def _seed_docs_env(sync_engine):
+    import db.models as models
+
+    with Session(sync_engine, expire_on_commit=False) as db:
+        users = [
+            models.User(email=f"{name}@example.com", api_key=f"k-{uuid.uuid4().hex}")
+            for name in ("alice", "bob", "carol")
+        ]
+        db.add_all(users)
+        db.flush()
+        alice = users[0].id
+        private_project = models.Project(user_id=alice, name="Research")
+        other_project = models.Project(user_id=alice, name="Other")
+        public_project = models.Project(user_id=alice, name="Open", public=True)
+        db.add_all([private_project, other_project, public_project])
+        db.commit()
+        return {
+            "users": {u.email.split("@")[0]: {"id": u.id, "email": u.email} for u in users},
+            "private_project": private_project.id,
+            "other_project": other_project.id,
+            "public_project": public_project.id,
+        }
 
 
 @pytest.fixture()
@@ -83,42 +104,13 @@ def docs_env(tmp_path, monkeypatch):
     Users: alice (owner of everything), bob, carol. Projects (all alice's):
     ``private_project``, ``other_project`` (private) and ``public_project``.
     """
+    import chat.storage as storage_mod
     import config.feature_gates as fg
+    import db.doc_store as doc_store
+    from chat.realtime import bus
 
     monkeypatch.setattr(fg, "FEATURE_GATES_FILE", tmp_path / "feature_gates.json")
     fg.set_feature_enabled(fg.FEATURE_DOCS, True)
-
-    db_path = tmp_path / "quest.db"
-    sync_engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False},
-    )
-    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    event.listen(sync_engine, "connect", _fk_on)
-    event.listen(async_engine.sync_engine, "connect", _fk_on)
-    session_local = async_sessionmaker(async_engine, expire_on_commit=False)
-
-    import db.conversation_store as conversation_store
-    import db.doc_memory_store as doc_memory_store
-    import db.doc_note_suggestion_store as doc_note_suggestion_store
-    import db.doc_store as doc_store
-    import db.models as models
-    import db.project_store as project_store
-    import db.user_store as user_store
-    import db.action_request_store as action_request_store
-    import chat.storage as storage_mod
-
-    models.Base.metadata.create_all(sync_engine)
-    # user_store / action_request_store: the UI rows resolve owner / share
-    # recipient / last writer (incl. a recipient's approved card) through
-    # get_users_by_ids / get_action_request_owners (never the real data dir).
-    import db.table_store as table_store
-    # table_store: project and account deletes sweep table directories too.
-    # doc_memory_store: doc notes memories, read by the doc tools while the
-    # doc_notes gate is open. doc_note_suggestion_store: doc note suggestions.
-    for mod in (doc_store, doc_memory_store, doc_note_suggestion_store,
-                project_store, conversation_store, user_store,
-                action_request_store, table_store):
-        monkeypatch.setattr(mod, "AsyncSessionLocal", session_local)
 
     dirs = {name: tmp_path / name for name in ("chats", "projects", "docs")}
     for path in dirs.values():
@@ -128,7 +120,6 @@ def docs_env(tmp_path, monkeypatch):
     monkeypatch.setattr(storage_mod, "DOCS_DIR", dirs["docs"])
 
     published: list[tuple[int, dict]] = []
-    from chat.realtime import bus
     monkeypatch.setattr(
         bus, "publish_to_user", lambda user_id, ev: published.append((user_id, ev)),
     )
@@ -136,37 +127,23 @@ def docs_env(tmp_path, monkeypatch):
     # out to bus.connected_user_ids(); tests/test_docs_sharing.py overrides).
     monkeypatch.setattr(bus, "connected_user_ids", lambda: [])
 
-    async def _seed():
-        async with session_local() as db:
-            users = [
-                models.User(email=f"{name}@example.com", api_key=f"k-{uuid.uuid4().hex}")
-                for name in ("alice", "bob", "carol")
-            ]
-            db.add_all(users)
-            await db.commit()
-            for u in users:
-                await db.refresh(u)
-            return {u.email.split("@")[0]: {"id": u.id, "email": u.email} for u in users}
-
-    users = _run(_seed())
-    alice = users["alice"]["id"]
-    private_project = _run(project_store.create_project(alice, "Research"))["id"]
-    other_project = _run(project_store.create_project(alice, "Other"))["id"]
-    public_project = _run(project_store.create_project(alice, "Open", public=True))["id"]
-
-    yield SimpleNamespace(
-        tmp=tmp_path,
-        dirs=dirs,
-        users=users,
-        private_project=private_project,
-        other_project=other_project,
-        public_project=public_project,
-        published=published,
-        doc_store=doc_store,
-        fg=fg,
-    )
-    _run(async_engine.dispose())
-    sync_engine.dispose()
+    with isolated_db_context(
+        tmp_path / "quest.db",
+        monkeypatch,
+        template_name="docs_env",
+        seed_fn=_seed_docs_env,
+    ) as db:
+        yield SimpleNamespace(
+            tmp=tmp_path,
+            dirs=dirs,
+            users=db.seed["users"],
+            private_project=db.seed["private_project"],
+            other_project=db.seed["other_project"],
+            public_project=db.seed["public_project"],
+            published=published,
+            doc_store=doc_store,
+            fg=fg,
+        )
 
 
 def make_caller(env, who="alice", *, project=None, public=False,

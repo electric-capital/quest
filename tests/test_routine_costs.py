@@ -18,17 +18,12 @@ tests/test_admin_user_report_routines.py.
 """
 
 import asyncio
-import os
-import shutil
-import tempfile
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from chat.routine_costs import RECENT_RUNS_LIMIT, build_cost_report
 
@@ -278,41 +273,20 @@ def test_naive_conversation_timestamps_are_treated_as_utc():
 
 
 @pytest.fixture()
-def _isolated_db(monkeypatch):
-    tmpdir = tempfile.mkdtemp(prefix="quest_routine_costs_test_")
-    db_path = os.path.join(tmpdir, "quest.db")
-
-    sync_engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False},
-    )
-    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    test_session_local = async_sessionmaker(async_engine, expire_on_commit=False)
-
+def _isolated_db(isolated_db):
     import db.conversation_store as conversation_store_mod
     import db.llm_call_store as llm_call_store_mod
-    import db.models as models_mod
     import db.project_store as project_store_mod
     import db.routine_store as routine_store_mod
 
-    models_mod.Base.metadata.create_all(sync_engine)
-
-    for mod in (
-        conversation_store_mod, llm_call_store_mod, project_store_mod, routine_store_mod,
-    ):
-        monkeypatch.setattr(mod, "AsyncSessionLocal", test_session_local)
-
-    yield {
-        "models": models_mod,
+    return {
+        "models": isolated_db.models,
         "conversations": conversation_store_mod,
         "calls": llm_call_store_mod,
         "projects": project_store_mod,
         "routines": routine_store_mod,
-        "session": test_session_local,
+        "session": isolated_db.AsyncSessionLocal,
     }
-
-    _run(async_engine.dispose())
-    sync_engine.dispose()
-    shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 async def _create_user(models_mod, session_factory, email):
