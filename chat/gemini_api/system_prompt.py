@@ -16,15 +16,20 @@ from chat.gemini_api.constants import (
     SCRIPT_RUNNER_MAX_TIMEOUT,
     SCRIPT_RUNNER_TIMEOUT,
 )
+from chat.llm.run_profiles import (
+    INFERENCE_API_PROFILE,
+    PUBLIC_PROFILE,
+    PUBLIC_ROUTINE_PROFILE,
+    SUB_AGENT_PROFILE,
+    USER_SUBAGENT_PROFILE,
+    resolve_run_profile,
+)
+from chat.llm.tool_registry import TOOL_REGISTRY
 from chat.llm.tool_schemas import (
-    PROJECT_HIDDEN_WORKSPACE_TOOLS,
-    PROJECT_ONLY_TOOL_CALL_TOOLS,
-    SCHEME_FILE_TOOLS,
-    AUTOPROJECT_ONLY_TOOL_CALL_TOOLS,
+    AUTOPROJECT_RUN_EXCLUDED_TOOLS,
     AUTOPROJECT_RUN_FILE_TOOL_SPECS,
     TOOL_CALL_REGISTRY,
     format_tool_call_doc,
-    mutating_tool_call_tools,
     tool_is_advertised,
 )
 from chat.system_skills import build_system_skills_enumeration
@@ -32,65 +37,35 @@ from chat.browser_sessions import BROWSER_SERVICE_KEY
 from chat.project_db import PROJECT_DB_SERVICE_KEY
 
 
-def _doc_tool_names() -> frozenset[str]:
-    """The seven Quest Docs tools: the registry specs gated on the ``docs``
-    connected-services pseudo-key (``requires_service == DOCS_SERVICE_KEY``)."""
+def _tools_for_service(service_key: str) -> frozenset[str]:
     return frozenset(
         name for name, spec in TOOL_CALL_REGISTRY.items()
-        if spec.get("requires_service") == DOCS_SERVICE_KEY
+        if spec.get("requires_service") == service_key
     )
+
+
+def _doc_tool_names() -> frozenset[str]:
+    return _tools_for_service(DOCS_SERVICE_KEY)
 
 
 def _doc_note_tool_names() -> frozenset[str]:
-    """The two Quest Doc notes tools (list_doc_notes / suggest_doc_note):
-    the registry specs gated on the ``doc_notes`` connected-services
-    pseudo-key (``requires_service == DOC_NOTES_SERVICE_KEY``), which is
-    true only while the Quest Docs gate is open too. Kept apart from
-    _doc_tool_names() because the notes have their own gate."""
-    return frozenset(
-        name for name, spec in TOOL_CALL_REGISTRY.items()
-        if spec.get("requires_service") == DOC_NOTES_SERVICE_KEY
-    )
+    return _tools_for_service(DOC_NOTES_SERVICE_KEY)
 
 
 def _browser_tool_names() -> frozenset[str]:
-    """The browser tools: the registry specs gated on the ``browser``
-    pseudo-key (``requires_service == BROWSER_SERVICE_KEY``); public
-    projects only, documented by the ``system:browser`` skill."""
-    return frozenset(
-        name for name, spec in TOOL_CALL_REGISTRY.items()
-        if spec.get("requires_service") == BROWSER_SERVICE_KEY
-    )
+    return _tools_for_service(BROWSER_SERVICE_KEY)
 
 
 def _table_tool_names() -> frozenset[str]:
-    """The Quest Tables tools: the registry specs gated on the ``tables``
-    connected-services pseudo-key (``requires_service == TABLES_SERVICE_KEY``)."""
-    return frozenset(
-        name for name, spec in TOOL_CALL_REGISTRY.items()
-        if spec.get("requires_service") == TABLES_SERVICE_KEY
-    )
+    return _tools_for_service(TABLES_SERVICE_KEY)
 
 
 def _doc_write_tool_names() -> frozenset[str]:
-    """The Quest Docs write tools (create_doc / edit_doc / append_to_doc /
-    add_doc_image): the doc tools flagged ``mutating`` in the registry.
-
-    Hidden from the read-only tiers' prompts (sub-agents, cross-user
-    subagents; inference runs already drop every mutating tool), where
-    the access rule (chat/docs/access.py) refuses them anyway.
-    """
-    return _doc_tool_names() & mutating_tool_call_tools()
+    return _doc_tool_names() & TOOL_REGISTRY.mutating_tool_call_tools()
 
 
 def _table_write_tool_names() -> frozenset[str]:
-    """The Quest Tables row write tools (insert_rows / update_rows /
-    upsert_rows / delete_rows): the table tools flagged ``mutating``.
-
-    Hidden from the read-only tiers' prompts like the doc write tools; the
-    access rule (chat/tables/access.py) refuses them there anyway.
-    """
-    return _table_tool_names() & mutating_tool_call_tools()
+    return _table_tool_names() & TOOL_REGISTRY.mutating_tool_call_tools()
 
 
 # Public-project prompt paragraph shown while Quest Docs is enabled for the
@@ -413,10 +388,8 @@ _PROJECT_SCRIPT_EXAMPLE = (
 # reads (AUTOPROJECT_ONLY_TOOL_CALL_TOOLS), and hide the four *_workspace_file
 # tools and the rest of the project-only tools. Every other prompt hides
 # AUTOPROJECT_ONLY_TOOL_CALL_TOOLS.
-AUTOPROJECT_RUN_EXCLUDED_TOOLS: frozenset[str] = (
-    PROJECT_HIDDEN_WORKSPACE_TOOLS
-    | (PROJECT_ONLY_TOOL_CALL_TOOLS - SCHEME_FILE_TOOLS)
-)
+# (AUTOPROJECT_RUN_EXCLUDED_TOOLS is derived in chat.llm.tool_schemas from
+# TOOL_REGISTRY and re-exported here for callers/tests.)
 
 # Shared tail of the two AutoProject-run file-spaces paragraphs: the plain-path
 # rule and the *_workspace_file name mapping (the project paragraph's, with
@@ -668,22 +641,27 @@ _ROUTINE_NAMING_SECTION = """**Routine run:** This conversation is a routine run
 _AUTOPROJECT_RUN_NAMING_SECTION = """**AutoProject run:** This conversation is one run of an AutoProject and has no name of its own: do not try to set a conversation name; go straight to the work in the user's message. How to finish the run, ask the user and hand off to the next run is in the `## AutoProject` section at the end of this prompt. If the title shown there is still just the start of the first prompt, give this AutoProject a short title through `complete_autoproject_run`'s `autoproject_title` (it is ignored once a title has been set; changing a set title needs the user's approval through the `rename_autoproject` action request)."""
 
 # The three loop-level tools of an AutoProject run, appended to the numbered
-# tool list (which then counts sixteen). Their own function declarations carry
-# the parameters; the ``## AutoProject`` section says when to call them.
-_AUTOPROJECT_RUN_TOOL_LINES = (
-    "\n14. **complete_autoproject_run(summary, result, notes, brief?, "
+# tool list in get_system_prompt(). Their own function declarations carry the
+# parameters; the ``## AutoProject`` section says when to call them.
+_AUTOPROJECT_RUN_TOOL_ENTRIES: tuple[str, ...] = (
+    "**complete_autoproject_run(summary, result, notes, brief?, "
     "expected_brief_version?, autoproject_title?)** -- Finish this run: saves "
     "its log entry, applies the user-facing brief and ends the run. Call it "
-    "directly, not through `tool_call`."
-    "\n15. **ask_autoproject_question(question, options?)** -- Ask the user one "
+    "directly, not through `tool_call`.",
+    "**ask_autoproject_question(question, options?)** -- Ask the user one "
     "question on the AutoProject page and wait for the answer. Call it directly, "
-    "not through `tool_call`."
-    "\n16. **update_autoproject_agent_brief(agent_brief, "
+    "not through `tool_call`.",
+    "**update_autoproject_agent_brief(agent_brief, "
     "expected_agent_brief_version?)** -- Replace the AutoProject's agent-facing "
     "brief (internal notes, IDs, folder locations, schemas and conventions for "
     "future runs). Does not end the run. Call it directly, not through "
-    "`tool_call`."
+    "`tool_call`.",
 )
+
+
+def _format_numbered_tool_list(entries: list[str]) -> str:
+    """Render a 1-based numbered Markdown list of top-level tool summaries."""
+    return "\n".join(f"{idx}. {entry}" for idx, entry in enumerate(entries, start=1))
 
 
 def _connected_accounts_block(paragraph: str) -> str:
@@ -867,53 +845,19 @@ Facts the user has saved about themselves and how they want you to work, newest 
 
 """
 
-    # Build dynamic tools section, excluding the project-only tools
-    # (project_db_query, scheme-qualified file tools) for non-project
-    # conversations, and the four *_workspace_file tools for project ones
-    top_level_exclude: set[str] = set()
+    # Build dynamic tools section from the single RunProfile + ToolRegistry
+    # policy resolver (same policy dispatch enforces).
     is_autoproject_run = bool(autoproject_context and autoproject_context.strip())
-    if is_autoproject_run:
-        # An AutoProject run has chat:// and autoproject://: the scheme-qualified file
-        # tools (in their AutoProject-run wording) and the run log reads, and none
-        # of the other project-only tools.
-        top_level_exclude |= AUTOPROJECT_RUN_EXCLUDED_TOOLS
-    elif has_project:
-        # The scheme-qualified file tools replace the four workspace tools.
-        top_level_exclude |= PROJECT_HIDDEN_WORKSPACE_TOOLS
-    else:
-        top_level_exclude |= PROJECT_ONLY_TOOL_CALL_TOOLS
-    if not is_autoproject_run:
-        top_level_exclude |= AUTOPROJECT_ONLY_TOOL_CALL_TOOLS
-    if is_slack:
-        # Slack-driven runs have no web UI to resolve the
-        # create_action_request approval card, so hide it from the
-        # enumeration. With create_action_request now blocking until
-        # the user resolves the card, leaving it callable in Slack
-        # mode would deadlock the conversation. Memory writes ride on
-        # create_action_request (request_type="create_memory") so they
-        # inherit this gate. wait_for_handles is excluded for
-        # symmetry: the only handle-registering tool a Slack run could
-        # currently see was create_action_request, which is now gated.
-        top_level_exclude.add("wait_for_handles")
-        top_level_exclude.add("create_action_request")
-        # The inline connect card is a web-app card too.
-        top_level_exclude.add("request_service_connection")
-        top_level_exclude.add("list_service_connections")
-    if is_routine:
-        # Routine conversations already carry the routine's name; the model
-        # has nothing to name. A routine run is a canned task, not a
-        # conversation with the user, so it proposes nothing for review
-        # either: no personal or project memories and no doc notes (it
-        # still reads doc notes with list_doc_notes).
-        top_level_exclude.add("set_conversation_name")
-        top_level_exclude.add("suggest_memory")
-        top_level_exclude.add("suggest_project_memory")
-        top_level_exclude.add("suggest_doc_note")
-    if is_autoproject_run:
-        # A run conversation's name is never shown: the AutoProject page shows
-        # the AutoProject's title, which the first run sets through
-        # complete_autoproject_run's autoproject_title.
-        top_level_exclude.add("set_conversation_name")
+    profile = resolve_run_profile(
+        is_slack=is_slack,
+        is_routine=is_routine,
+        is_autoproject=is_autoproject_run,
+    )
+    top_level_exclude = TOOL_REGISTRY.excluded_dynamic_tools(
+        profile,
+        has_project=has_project,
+        is_autoproject_run=is_autoproject_run,
+    )
     dynamic_tools_section = _build_dynamic_tools_section(
         exclude=top_level_exclude, connected_services=connected_services,
         spec_overrides=AUTOPROJECT_RUN_FILE_TOOL_SPECS if is_autoproject_run else None,
@@ -930,8 +874,29 @@ Facts the user has saved about themselves and how they want you to work, newest 
     proxy_preamble = _build_proxy_preamble(base_url, user_api_key, connected_services)
 
     slack_section = _SLACK_REPLY_MODE_SECTION if is_slack else ""
-    tool_count = "fifteen" if is_autoproject_run else "thirteen"
-    autoproject_run_tool_lines = _AUTOPROJECT_RUN_TOOL_LINES if is_autoproject_run else ""
+    top_level_tool_entries = [
+        "**curl_proxy_get(url, headers?)** -- Make a GET request to a Quest API endpoint.",
+        "**curl_proxy_post(url, headers?, body?)** -- Make a POST request to a Quest API endpoint.",
+        "**tool_call(tool_name, arguments?)** -- Execute a tool by name. The 'Dynamic Tools' section below documents the core tools; every other tool is named on its System Skill's line, and loading that skill gives its parameters.",
+        "**load_gmail_attachment(message_id, attachment_id, filename?, mime_type?, account?)** -- Fetch a Gmail attachment and upload it for analysis. Use this to read PDF, image, or other file attachments from Gmail messages. Requires Google Services to be connected. (Load `system:gmail` for the full attachment workflow.)",
+        "**agent_task(name, prompt, description, model?)** -- Spawn a sub-agent to work on a specific task. The sub-agent has access to the same APIs and workspace files. Use this to delegate independent tasks like research, analysis, or multi-step API interactions. The sub-agent will work silently and return its findings. Optionally specify a model (e.g., 'gemini-3.8-flash' for simpler tasks, or 'gemini-3.5-flash-lite' for the simplest/cheapest tasks) -- defaults to your current model if omitted. If you need to run multiple independent sub-agent tasks, use agent_task_parallel instead.",
+        f"**agent_task_parallel(tasks)** -- Spawn multiple sub-agents to work on tasks in parallel (maximum {MAX_PARALLEL_TASKS} per call). All sub-agents run concurrently and the tool returns when all have completed. Each task needs an 'id' (to identify results), 'name', 'prompt', 'description', and optional 'model'. Use this instead of multiple sequential agent_task calls when the tasks are independent of each other.",
+        f"**agent_task_parallel_template(prompt_template, model, agents)** -- Batch-spawn sub-agents from a single prompt template. The prompt_template uses {{var}}-style placeholders that are filled from each agent's variable dict. The model is set once for the entire batch and must be a cheaper model (claude-haiku-4.5, claude-haiku-5-5, claude-sonnet-4-6, gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.7-flash, gemini-3.8-flash, or gemini-4-hydrogen). Each agent dict must include 'name' plus any template variables. Maximum {MAX_PARALLEL_TEMPLATE_TASKS} agents per call. Use this instead of agent_task_parallel when all sub-agents share the same prompt structure but differ only in specific parameters -- it saves output tokens by avoiding prompt repetition.",
+    ]
+    if profile.allow_action_requests:
+        top_level_tool_entries.append(
+            "**create_action_request(request_type, params, reasoning)** -- Create an action request for the user to approve. Used for sending messages, scheduling calendar events, editing spreadsheets, or other write operations in connected services. This call BLOCKS until the user approves, revises, or stops the request; the return value carries the verdict and any revise feedback directly (a Stop halts the conversation, and the call returns with `verdict: \"stopped\"` only once the user sends a new message, which arrives in the same turn). You MAY issue several `create_action_request` calls in one response (parallel tool calls) when the actions are independent -- each renders its own card, and your turn resumes only once the user has resolved every card, with each call's verdict returned on its own tool result. Load the `system:action_requests` skill for the full reference of supported request types and their param shapes."
+        )
+    top_level_tool_entries.extend([
+        f"**run_script(path, args?, timeout?)** -- Run a script from the workspace inside a sandboxed container with Python 3.12. Returns stdout, stderr, exit code. Default timeout is {SCRIPT_RUNNER_TIMEOUT} seconds (max {SCRIPT_RUNNER_MAX_TIMEOUT}). For full usage patterns, load the `system:workspace` skill.",
+        "**run_python(script, args?, timeout?)** -- Run inline Python in the same sandboxed container. For one-off tasks (no file written). For full usage patterns, load the `system:workspace` skill.",
+        "**list_skills()** -- List skills accessible to you, including built-in `system:*` skills.",
+        "**search_skills(keyword)** -- Search skills (DB + system) by keyword.",
+        "**load_skills(skill_ids)** -- Fetch full content for one or more skills (by `system:*` id or DB UUID). You can load multiple at once.",
+    ])
+    if is_autoproject_run:
+        top_level_tool_entries.extend(_AUTOPROJECT_RUN_TOOL_ENTRIES)
+    top_level_tools_list = _format_numbered_tool_list(top_level_tool_entries)
 
     # Nested sub-agent note: only present when the conversation flag is on. It is
     # appended to the sub-agent model-selection guidance so the top-level agent
@@ -993,25 +958,13 @@ Use the time information to answer time-sensitive questions correctly without ne
 
 **Conversation skills:** The user may load additional skills mid-conversation. When they do, a `<conversation_skills_loaded>` section will appear in that message. These skills are **persistent instructions that apply to the entire conversation from that point forward** — not just the single message they appear on. Follow them on all subsequent turns just as you would follow the system prompt.
 
-You have {tool_count} tools available:
+You have the following tools available:
 
 **How to access APIs:** There are two ways to make API requests, and choosing the right one matters:
 - `curl_proxy_get` / `curl_proxy_post` — for Quest's **local proxy** endpoints (`{base_url}/api/...`). These are APIs hosted by Quest itself; today that is only the Gmail Raw batch endpoint -- Slack, Telegram, Twitter/X and the Gmail Simple operations all have dedicated `tool_call` tools instead.
 - `tool_call(tool_name="authed_get", arguments={{"url": "https://..."}})` — for **external APIs** that Quest authenticates on your behalf (Gmail Raw API, Google Calendar, Google Drive, Google Docs, Google Sheets, Google Slides, Google Tasks, Google Cloud, Airtable, Ramp, Twitter/X, Federal Register, CoinGecko, plugin-registered hosts such as SEC EDGAR, etc.). These go directly to the external service URL, not through the local proxy. The few GCP POST reads (`organizations:search`, `entries:list`, `:getIamPolicy`) use `authed_post` instead. Load the relevant `system:<backend>` skill for endpoint-level details.
 
-1. **curl_proxy_get(url, headers?)** -- Make a GET request to a Quest API endpoint.
-2. **curl_proxy_post(url, headers?, body?)** -- Make a POST request to a Quest API endpoint.
-3. **tool_call(tool_name, arguments?)** -- Execute a tool by name. The 'Dynamic Tools' section below documents the core tools; every other tool is named on its System Skill's line, and loading that skill gives its parameters.
-4. **load_gmail_attachment(message_id, attachment_id, filename?, mime_type?, account?)** -- Fetch a Gmail attachment and upload it for analysis. Use this to read PDF, image, or other file attachments from Gmail messages. Requires Google Services to be connected. (Load `system:gmail` for the full attachment workflow.)
-5. **agent_task(name, prompt, description, model?)** -- Spawn a sub-agent to work on a specific task. The sub-agent has access to the same APIs and workspace files. Use this to delegate independent tasks like research, analysis, or multi-step API interactions. The sub-agent will work silently and return its findings. Optionally specify a model (e.g., 'gemini-3.8-flash' for simpler tasks, or 'gemini-3.5-flash-lite' for the simplest/cheapest tasks) -- defaults to your current model if omitted. If you need to run multiple independent sub-agent tasks, use agent_task_parallel instead.
-6. **agent_task_parallel(tasks)** -- Spawn multiple sub-agents to work on tasks in parallel (maximum {MAX_PARALLEL_TASKS} per call). All sub-agents run concurrently and the tool returns when all have completed. Each task needs an 'id' (to identify results), 'name', 'prompt', 'description', and optional 'model'. Use this instead of multiple sequential agent_task calls when the tasks are independent of each other.
-7. **agent_task_parallel_template(prompt_template, model, agents)** -- Batch-spawn sub-agents from a single prompt template. The prompt_template uses {{var}}-style placeholders that are filled from each agent's variable dict. The model is set once for the entire batch and must be a cheaper model (claude-haiku-4.5, claude-haiku-5-5, claude-sonnet-4-6, gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.7-flash, gemini-3.8-flash, or gemini-4-hydrogen). Each agent dict must include 'name' plus any template variables. Maximum {MAX_PARALLEL_TEMPLATE_TASKS} agents per call. Use this instead of agent_task_parallel when all sub-agents share the same prompt structure but differ only in specific parameters -- it saves output tokens by avoiding prompt repetition.
-8. **create_action_request(request_type, params, reasoning)** -- Create an action request for the user to approve. Used for sending messages, scheduling calendar events, editing spreadsheets, or other write operations in connected services. This call BLOCKS until the user approves, revises, or stops the request; the return value carries the verdict and any revise feedback directly (a Stop halts the conversation, and the call returns with `verdict: "stopped"` only once the user sends a new message, which arrives in the same turn). You MAY issue several `create_action_request` calls in one response (parallel tool calls) when the actions are independent -- each renders its own card, and your turn resumes only once the user has resolved every card, with each call's verdict returned on its own tool result. Load the `system:action_requests` skill for the full reference of supported request types and their param shapes.
-9. **run_script(path, args?, timeout?)** -- Run a script from the workspace inside a sandboxed container with Python 3.12. Returns stdout, stderr, exit code. Default timeout is {SCRIPT_RUNNER_TIMEOUT} seconds (max {SCRIPT_RUNNER_MAX_TIMEOUT}). For full usage patterns, load the `system:workspace` skill.
-10. **run_python(script, args?, timeout?)** -- Run inline Python in the same sandboxed container. For one-off tasks (no file written). For full usage patterns, load the `system:workspace` skill.
-11. **list_skills()** -- List skills accessible to you, including built-in `system:*` skills.
-12. **search_skills(keyword)** -- Search skills (DB + system) by keyword.
-13. **load_skills(skill_ids)** -- Fetch full content for one or more skills (by `system:*` id or DB UUID). You can load multiple at once.{autoproject_run_tool_lines}
+{top_level_tools_list}
 
 {dynamic_tools_section}
 
@@ -1164,20 +1117,9 @@ def get_user_subagent_system_prompt(
 """
 
     # Cross-user runs cannot mutate connected services or Quest artifacts.
-    # Dispatch enforces the boundary; the prompt advertises only reads.
-    # The run is a standalone conversation in the target's account, so the
-    # project-only tools never apply, nor do the AutoProject-run-only ones.
-    # Nobody reviews suggestions here, so the suggest tools are out (doc notes
-    # stay readable: list_doc_notes).
-    user_subagent_exclude = (
-        {
-            "wait_for_handles", "request_service_connection",
-            "list_service_connections",
-            "set_conversation_name", "suggest_memory", "suggest_doc_note",
-        }
-        | PROJECT_ONLY_TOOL_CALL_TOOLS
-        | AUTOPROJECT_ONLY_TOOL_CALL_TOOLS
-        | mutating_tool_call_tools()
+    # Derived from USER_SUBAGENT_PROFILE (same policy dispatch enforces).
+    user_subagent_exclude = TOOL_REGISTRY.excluded_dynamic_tools(
+        USER_SUBAGENT_PROFILE, has_project=False,
     )
     dynamic_tools = _build_dynamic_tools_section(
         exclude=user_subagent_exclude, connected_services=connected_services,
@@ -1271,22 +1213,9 @@ def get_inference_api_system_prompt(
 
 """
 
-    # Mutating dynamic tools are hidden here AND hard-rejected at dispatch
-    # (chat/gemini_api/tool_dispatch.py, is_inference_api): inference runs
-    # must not change anything. That covers the Quest Docs writes too.
-    # Inference runs are standalone conversations: no project-only or
-    # AutoProject-run-only tools.
-    # Nobody reviews suggestions in a headless run, so the suggest tools
-    # are out too (doc notes stay readable: list_doc_notes).
-    inference_exclude = (
-        {
-            "wait_for_handles", "request_service_connection",
-            "list_service_connections",
-            "set_conversation_name", "suggest_memory", "suggest_doc_note",
-        }
-        | PROJECT_ONLY_TOOL_CALL_TOOLS
-        | AUTOPROJECT_ONLY_TOOL_CALL_TOOLS
-        | mutating_tool_call_tools()
+    # Derived from INFERENCE_API_PROFILE (same policy dispatch enforces).
+    inference_exclude = TOOL_REGISTRY.excluded_dynamic_tools(
+        INFERENCE_API_PROFILE, has_project=False,
     )
     dynamic_tools = _build_dynamic_tools_section(
         exclude=inference_exclude, connected_services=connected_services,
@@ -1419,9 +1348,7 @@ def get_public_project_system_prompt(
     "Project Memories" paragraph as in get_system_prompt(): a public
     conversation sees its own project's memories and nothing else.
     """
-    from chat.llm.tool_schemas import (
-        TOOL_CALL_REGISTRY, PUBLIC_TOOL_CALL_ALLOWLIST, PUBLIC_SYSTEM_SKILLS,
-    )
+    profile = PUBLIC_ROUTINE_PROFILE if is_routine else PUBLIC_PROFILE
 
     identity_line = ""
     if user_email:
@@ -1466,34 +1393,28 @@ def get_public_project_system_prompt(
 
 """
 
-    # A public-project conversation always has a project, so the project-only
-    # tools (PROJECT_ONLY_TOOL_CALL_TOOLS, all in the allowlist) stay listed,
-    # while the four *_workspace_file tools (also allowlisted, so replayed
-    # calls still dispatch) are hidden from the prompt.
-    public_exclude = set(TOOL_CALL_REGISTRY) - set(PUBLIC_TOOL_CALL_ALLOWLIST)
-    # ... and the scheme-qualified file tools replace the workspace tools.
-    public_exclude |= PROJECT_HIDDEN_WORKSPACE_TOOLS
-    if is_routine:
-        public_exclude.add("set_conversation_name")
-        public_exclude.add("suggest_project_memory")
-        public_exclude.add("suggest_doc_note")
-    if not docs_enabled:
-        public_exclude |= _doc_tool_names()
-    if not (docs_enabled and doc_notes_enabled):
-        # Never the notes tools without the doc tools they point to (the
-        # caller reads the two gates separately).
-        public_exclude |= _doc_note_tool_names()
-    if not tables_enabled:
-        public_exclude |= _table_tool_names()
-    if not project_db_enabled:
-        public_exclude.add("project_db_query")
-    # The browser tools are skill-documented (system:browser): named on
-    # the public System Skills block below, never inlined here.
-    public_exclude |= _browser_tool_names()
+    # A public-project conversation always has a project, and gates are
+    # supplied explicitly as feature flags (no internal connectors). Derived
+    # from the single RunProfile + ToolRegistry policy resolver.
+    public_services = {
+        DOCS_SERVICE_KEY: docs_enabled,
+        DOC_NOTES_SERVICE_KEY: docs_enabled and doc_notes_enabled,
+        TABLES_SERVICE_KEY: tables_enabled,
+        PROJECT_DB_SERVICE_KEY: project_db_enabled,
+        BROWSER_SERVICE_KEY: browser_enabled,
+    }
+    # The browser tools are skill-documented (system:browser): named on the
+    # public System Skills block below, never inlined in Dynamic Tools.
+    public_exclude = TOOL_REGISTRY.excluded_dynamic_tools(
+        profile,
+        has_project=True,
+        connected_services=public_services,
+        extra_exclude=_browser_tool_names(),
+    )
     # Every inlined tool is documented in full (the public prompt has no
     # core tier); the skill-documented ones are the public system skills'.
     dynamic_tools_section = _build_dynamic_tools_section(
-        exclude=public_exclude, core_only=False,
+        exclude=public_exclude, core_only=profile.core_only_prompt,
     )
     docs_section = _PUBLIC_DOCS_SECTION if docs_enabled else ""
     if docs_enabled and doc_notes_enabled:
@@ -1504,11 +1425,14 @@ def get_public_project_system_prompt(
     # skill through the public connected-services map): the one place a
     # public prompt names a skill. Empty while every public skill is
     # gated off, and then load_skills is left out of the tool list too.
-    public_services = {BROWSER_SERVICE_KEY: browser_enabled}
-    skills_exclude = set(public_exclude) - _browser_tool_names() if browser_enabled else set(public_exclude)
+    skills_exclude = TOOL_REGISTRY.excluded_dynamic_tools(
+        profile,
+        has_project=True,
+        connected_services=public_services,
+    )
     public_skills_block = build_system_skills_enumeration(
         public_services, has_project=True, exclude_tools=skills_exclude,
-        include_only=PUBLIC_SYSTEM_SKILLS,
+        include_only=profile.allowed_system_skills,
     )
     if public_skills_block:
         tools_intro = "You have five tools available:"
@@ -1717,39 +1641,24 @@ def get_sub_agent_system_prompt(
 
 """
 
-    # Build dynamic tools section excluding top-level-only tools and the
-    # project-only tools when not in a project conversation. Sub-agents are
-    # read-only for Quest Docs (access rule run_kind "sub_agent": "only the
-    # top-level agent writes docs"), so the doc and table write tools are
-    # hidden too. Suggestions are the top-level agent's (memories, project
-    # memories, doc notes); a sub-agent still reads doc notes with
-    # list_doc_notes.
-    sub_agent_exclude = {
-        "wait_for_handles", "request_service_connection",
-        "list_service_connections",
-        "set_conversation_name", "suggest_memory", "suggest_project_memory",
-        "suggest_doc_note",
-    }
-    sub_agent_exclude |= _doc_write_tool_names() | _table_write_tool_names()
+    # Build dynamic tools section from SUB_AGENT_PROFILE + ToolRegistry
+    # (same policy dispatch enforces).
     is_autoproject_run = bool(autoproject_context and autoproject_context.strip())
-    if is_autoproject_run:
-        # The parent AutoProject run's file tools (chat:// and autoproject://)
-        # and run log reads; neither loop tool is a tool_call tool.
-        sub_agent_exclude |= AUTOPROJECT_RUN_EXCLUDED_TOOLS
-    elif has_project:
-        sub_agent_exclude |= PROJECT_HIDDEN_WORKSPACE_TOOLS
-    else:
-        sub_agent_exclude |= PROJECT_ONLY_TOOL_CALL_TOOLS
-    if not is_autoproject_run:
-        sub_agent_exclude |= AUTOPROJECT_ONLY_TOOL_CALL_TOOLS
+    sub_agent_exclude = TOOL_REGISTRY.excluded_dynamic_tools(
+        SUB_AGENT_PROFILE,
+        has_project=has_project,
+        is_autoproject_run=is_autoproject_run,
+    )
     sub_agent_dynamic_tools = _build_dynamic_tools_section(
         exclude=sub_agent_exclude, connected_services=connected_services,
         spec_overrides=AUTOPROJECT_RUN_FILE_TOOL_SPECS if is_autoproject_run else None,
     )
 
-    # Build the system-skills enumeration block
+    # Build the system-skills enumeration block (including is_autoproject_run
+    # so AutoProject sub-agents see system:autoprojects, matching _tool_load_skills).
     system_skills_block = build_system_skills_enumeration(
         connected_services, has_project, exclude_tools=sub_agent_exclude,
+        is_autoproject_run=is_autoproject_run,
     )
 
     # Build the proxy preamble (intro + auth header rule + numbered API list)
@@ -1771,7 +1680,6 @@ def get_sub_agent_system_prompt(
     # one tier of 2nd-level sub-agents on the two cheapest models. When off
     # (default, and ALWAYS for 2nd-level), the original leaf-agent copy stands.
     if can_nest:
-        tool_count_word = "eleven"
         nested_tool_line = (
             "\n11. **agent_task_nested(name, prompt, description, model)** -- Spawn ONE "
             "2nd-level (nested) sub-agent for a cheap leaf task (counting, retrieval, "
@@ -1796,7 +1704,6 @@ def get_sub_agent_system_prompt(
             "so the parent agent can issue the action request on your behalf."
         )
     else:
-        tool_count_word = "ten"
         nested_tool_line = ""
         spawning_rule = (
             "- **You do NOT have access to** `create_action_request`, "
@@ -1838,7 +1745,7 @@ Use the time information to answer time-sensitive questions correctly without ne
 
 **Conversation skills:** The user may load additional skills mid-conversation. When they do, a `<conversation_skills_loaded>` section will appear in that message. These skills are **persistent instructions that apply to the entire conversation from that point forward** — not just the single message they appear on. Follow them on all subsequent turns just as you would follow the system prompt.
 
-You have {tool_count_word} tools available:
+You have the following tools available:
 
 **How to access APIs:** There are two ways to make API requests, and choosing the right one matters:
 - `curl_proxy_get` / `curl_proxy_post` — for Quest's **local proxy** endpoints (`{base_url}/api/...`).

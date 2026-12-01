@@ -171,6 +171,19 @@ class EditRoutineHandler(ActionRequestHandler):
 
         return out
 
+    async def precard_check(
+        self,
+        params: dict,
+        user: dict,
+        *,
+        conversation_id: str | None = None,
+        project_id: str | None = None,
+        autoproject_id: str | None = None,
+        is_slack_origin: bool = False,
+    ) -> None:
+        from chat.action_request_types.routine_precard import routine_precard_check
+        await routine_precard_check(self.type_name.value, params, user, project_id)
+
     async def render_preview(self, params: dict, user: dict | None = None) -> list[dict]:
         routine_id = params.get("routine_id", "")
         # current_routine_name / skill_names / content_diff are

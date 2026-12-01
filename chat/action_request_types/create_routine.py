@@ -133,6 +133,19 @@ class CreateRoutineHandler(ActionRequestHandler):
             })
         return fields
 
+    async def precard_check(
+        self,
+        params: dict,
+        user: dict,
+        *,
+        conversation_id: str | None = None,
+        project_id: str | None = None,
+        autoproject_id: str | None = None,
+        is_slack_origin: bool = False,
+    ) -> None:
+        from chat.action_request_types.routine_precard import routine_precard_check
+        await routine_precard_check(self.type_name.value, params, user, project_id)
+
     async def execute(
         self,
         params: dict,

@@ -582,6 +582,7 @@ async def _run_sub_agent(
                 fc_event.tool_name, args, project_id=project_id,
                 model=model, is_sub_agent=True, agent_name=agent_name,
                 autoproject_id=autoproject_id, autoproject_run_id=autoproject_run_id,
+                connected_services=connected_services,
             )
 
             tool_duration_ms = int((time.time() - tool_start) * 1000)

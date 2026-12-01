@@ -163,6 +163,18 @@ class UploadToDriveHandler(ActionRequestHandler):
         path = str(params.get("path") or "")
         return str(params.get("filename") or "") or path.split("/")[-1]
 
+    async def enrich_params_for_preview(self, params: dict, user: dict) -> None:
+        if params.get("folder_id"):
+            folder_name = await _resolve_folder_name(params["folder_id"], user)
+            if folder_name:
+                params["folder_name"] = folder_name
+        if params.get("new_folder_parent_id"):
+            parent_name = await _resolve_folder_name(
+                params["new_folder_parent_id"], user,
+            )
+            if parent_name:
+                params["new_folder_parent_name"] = parent_name
+
     async def render_preview(self, params: dict, user: dict | None = None) -> list[dict]:
         entries = _upload_entries(params)
 

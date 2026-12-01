@@ -140,9 +140,10 @@ def test_section_sits_after_the_stable_sections_and_before_the_proxy_preamble():
 
 def test_run_prompt_offers_the_run_tools_and_hides_the_rest():
     prompt = _run_prompt()
-    assert "You have fifteen tools available:" in prompt
+    assert "You have the following tools available:" in prompt
     assert "14. **complete_autoproject_run(" in prompt
     assert "15. **ask_autoproject_question(" in prompt
+    assert "16. **update_autoproject_agent_brief(" in prompt
     for name in READ_TOOLS:
         assert core_bullet(name) in prompt, name
     for name in SCHEME_FILE_TOOLS:

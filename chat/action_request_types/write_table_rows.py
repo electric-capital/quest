@@ -188,6 +188,22 @@ class WriteTableRowsHandler(ActionRequestHandler):
     # Execute
     # ------------------------------------------------------------------
 
+    async def precard_check(
+        self,
+        params: dict,
+        user: dict,
+        *,
+        conversation_id: str | None = None,
+        project_id: str | None = None,
+        autoproject_id: str | None = None,
+        is_slack_origin: bool = False,
+    ) -> None:
+        from chat.action_request_types.table_precard import table_precard_check
+        await table_precard_check(
+            self.type_name.value, params, user, project_id, conversation_id,
+            is_slack_origin=is_slack_origin,
+        )
+
     async def execute(
         self,
         params: dict,

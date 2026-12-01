@@ -271,6 +271,22 @@ class EditSkillHandler(ActionRequestHandler):
 
         return out
 
+    async def precard_check(
+        self,
+        params: dict,
+        user: dict,
+        *,
+        conversation_id: str | None = None,
+        project_id: str | None = None,
+        autoproject_id: str | None = None,
+        is_slack_origin: bool = False,
+    ) -> None:
+        from chat.action_request_types.skill_precard import skill_precard_check
+        await skill_precard_check(
+            self.type_name.value, params, user, project_id,
+            conversation_id=conversation_id,
+        )
+
     async def render_preview(self, params: dict, user: dict | None = None) -> list[dict]:
         skill_id = params.get("skill_id", "")
         # current_skill_name is server-injected by the dispatch arm (not in
