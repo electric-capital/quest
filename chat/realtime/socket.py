@@ -941,8 +941,8 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
         except Exception:
             # A stale snapshot cannot establish that the user is still admitted.
             logger.warning(
-                "[realtime] fresh user re-load failed (user_id=%s)",
-                conn.user_id, exc_info=True,
+                "[realtime] fresh user re-load failed (conversation=%s)",
+                conv_id, exc_info=True,
             )
             await _fail_autoproject_run("the user could not be loaded")
             await _close_auth_revoked(conn)

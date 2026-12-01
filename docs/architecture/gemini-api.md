@@ -205,7 +205,7 @@ The `legacy_shared_workspace` and `converted_from_standalone` flags in `chat_his
 
 ## In-Memory Chat Session Store
 
-`_active_chats` in `chat/gemini_api/session.py` is a bounded LRU + idle-TTL cache (`MAX_ACTIVE_CHATS`, `SESSION_TTL_SECONDS`) of live provider sessions keyed by `(user_id, conversation_id)`. `get_or_create_chat()` fingerprints entries by `(model, thinking_effort, prompt_hash, tools_hash)` and auto-rebuilds (carrying over same-provider history) on changes; TTL-evicted entries reload from `sdk_history.json`. Sub-agent sessions bypass the store, and `RunHarness` (`chat/run_harness.py`) evicts sessions on terminal one-shot runs (`inference_api`, `scheduler`, terminal `user_subagent`, finished `autoproject`).
+`_active_chats` in `chat/gemini_api/session.py` is a bounded LRU + idle-TTL cache (`MAX_ACTIVE_CHATS`, `SESSION_TTL_SECONDS`) of live provider sessions keyed by `(user_id, conversation_id)`. `get_or_create_chat()` fingerprints entries by `(model, thinking_effort, system_prompt, tools_hash)` and auto-rebuilds (carrying over same-provider history) on changes; TTL-evicted entries reload from `sdk_history.json`. Sub-agent sessions bypass the store, and `RunHarness` (`chat/run_harness.py`) evicts sessions on terminal one-shot runs (`inference_api`, `scheduler`, terminal `user_subagent`, finished `autoproject`).
 
 `remove_chat_session()` drops one session (e.g. after cancel or compaction) and `invalidate_user_sessions()` drops all of a user's; grep their callers. The next message rebuilds from disk.
 

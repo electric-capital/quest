@@ -35,7 +35,7 @@ SESSION_TTL_SECONDS = 3600.0
 class _SessionMeta:
     """Fingerprint and recency metadata for one cached session."""
 
-    prompt_hash: str
+    system_prompt: str
     tools_hash: str
     thinking_effort: str | None
     last_used_at: float
@@ -43,10 +43,6 @@ class _SessionMeta:
 
 _active_chats: OrderedDict[tuple[int, str], tuple[str, Any]] = OrderedDict()
 _chat_meta: dict[tuple[int, str], _SessionMeta] = {}
-
-
-def _hash_prompt(system_prompt: str | None) -> str:
-    return hashlib.sha256((system_prompt or "").encode("utf-8")).hexdigest()
 
 
 def _hash_tools(tools: Any) -> str:
@@ -175,7 +171,7 @@ def get_or_create_chat(
     now = time.monotonic()
     key = (user_id, conversation_id)
     session_tools = tools if tools is not None else TOP_LEVEL_TOOLS
-    prompt_hash = _hash_prompt(system_prompt)
+    normalized_prompt = system_prompt or ""
     tools_hash = _hash_tools(session_tools)
 
     evicted = prune_expired_sessions(now=now)
@@ -193,7 +189,7 @@ def get_or_create_chat(
         meta = _chat_meta.get(key)
         fingerprint_matches = (
             meta is None
-            or (meta.prompt_hash == prompt_hash and meta.tools_hash == tools_hash)
+            or (meta.system_prompt == normalized_prompt and meta.tools_hash == tools_hash)
         )
         if stored_model == model and fingerprint_matches:
             if _session_thinking_effort(session) == thinking_effort:
@@ -301,7 +297,7 @@ def get_or_create_chat(
     _active_chats[key] = (model, new_session)
     _active_chats.move_to_end(key)
     _chat_meta[key] = _SessionMeta(
-        prompt_hash=prompt_hash,
+        system_prompt=normalized_prompt,
         tools_hash=tools_hash,
         thinking_effort=thinking_effort,
         last_used_at=now,
