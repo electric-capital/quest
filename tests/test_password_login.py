@@ -13,8 +13,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import auth.config as auth_config
 import auth.password_login as password_login
@@ -23,7 +21,6 @@ import config.password_hashing as hashing
 import db.password_store as password_store
 import db.user_store as user_store
 from auth.config import ALLOWED_DOMAIN, COOKIE_NAME
-from db.models import Base
 
 ALICE = f"alice@{ALLOWED_DOMAIN}"
 OUTSIDER = "mallory@elsewhere.test"
@@ -40,15 +37,8 @@ def _fast_scrypt(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _db(tmp_path, monkeypatch):
-    db_path = tmp_path / "quest.db"
-    Base.metadata.create_all(create_engine(f"sqlite:///{db_path}"))
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    factory = async_sessionmaker(engine, expire_on_commit=False)
-    monkeypatch.setattr(user_store, "AsyncSessionLocal", factory)
-    monkeypatch.setattr(password_store, "AsyncSessionLocal", factory)
-    yield
-    _run(engine.dispose())
+def _db(isolated_db):
+    return isolated_db
 
 
 @pytest.fixture(autouse=True)

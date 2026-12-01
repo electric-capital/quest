@@ -15,11 +15,10 @@ import re
 import uuid
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from chat.gemini_api.tool_dispatch import _dispatch_tool_call
+from tests.db_support import isolated_db_context
 
 from plugins.imap import tools as tools_mod
 from plugins.imap.manifest import _NO_CONNECTIONS
@@ -369,43 +368,33 @@ class TestNits:
 @pytest.fixture()
 def db_users(tmp_path, monkeypatch, fake_imap):
     """An isolated DB with two users, each with their own IMAP connection."""
-    db_path = tmp_path / "quest.db"
-    sync_engine = create_engine(f"sqlite:///{db_path}")
-    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}", poolclass=NullPool)
-    session_local = async_sessionmaker(async_engine, expire_on_commit=False)
-
-    import db.models as models
     import db.user_service_credential_store as cred_store
     import db.user_store as user_store
-
-    models.Base.metadata.create_all(sync_engine)
-    monkeypatch.setattr(cred_store, "AsyncSessionLocal", session_local)
-    monkeypatch.setattr(user_store, "AsyncSessionLocal", session_local)
 
     other = fake_imap.add_server("mail.other.org")
     other.add_account("bob@other.org", "bob-pass")
     fake_imap.admin.set("imap.example.com\nmail.other.org")
 
-    ids = {}
-    for name, row in (
-        ("a", fake_imap.row()),
-        ("b", fake_imap.row(server="mail.other.org:993 ssl", username="bob@other.org",
-                            password="bob-pass")),
-    ):
-        user = _run(user_store.create_user(
-            email=f"{name}-{uuid.uuid4().hex[:8]}@example.com", name=name,
-            api_key=f"k-{uuid.uuid4().hex}",
-        ))
-        _run(cred_store.create_connection(
-            user["id"], "imap", account=row["account"], oauth_blob=row["oauth_blob"],
-        ))
-        ids[name] = user["id"]
-    yield {
-        "a": _run(user_store.get_user_by_id(ids["a"])),
-        "b": _run(user_store.get_user_by_id(ids["b"])),
-        "other_server": other,
-    }
-    sync_engine.dispose()
+    with isolated_db_context(tmp_path / "quest.db", monkeypatch, poolclass=NullPool):
+        ids = {}
+        for name, row in (
+            ("a", fake_imap.row()),
+            ("b", fake_imap.row(server="mail.other.org:993 ssl", username="bob@other.org",
+                                password="bob-pass")),
+        ):
+            user = _run(user_store.create_user(
+                email=f"{name}-{uuid.uuid4().hex[:8]}@example.com", name=name,
+                api_key=f"k-{uuid.uuid4().hex}",
+            ))
+            _run(cred_store.create_connection(
+                user["id"], "imap", account=row["account"], oauth_blob=row["oauth_blob"],
+            ))
+            ids[name] = user["id"]
+        yield {
+            "a": _run(user_store.get_user_by_id(ids["a"])),
+            "b": _run(user_store.get_user_by_id(ids["b"])),
+            "other_server": other,
+        }
 
 
 class TestCrossUserIsolation:

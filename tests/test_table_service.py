@@ -21,8 +21,9 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine, event
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
+
+from tests.db_support import isolated_db_context
 
 from chat.tables import service, storage
 from chat.tables.access import DENY_READ_ONLY_SHARE, DENY_SUB_AGENT
@@ -50,44 +51,37 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-def _fk_on(dbapi_connection, _record):
-    dbapi_connection.execute("PRAGMA foreign_keys=ON")
+def _seed_table_service_env(sync_engine):
+    import db.models as models
+
+    with Session(sync_engine, expire_on_commit=False) as db:
+        users = [
+            models.User(email=f"{name}@example.com", api_key=f"k-{uuid.uuid4().hex}")
+            for name in ("alice", "bob", "carol")
+        ]
+        db.add_all(users)
+        db.flush()
+        alice = users[0].id
+        private_project = models.Project(user_id=alice, name="Research")
+        public_project = models.Project(user_id=alice, name="Open", public=True)
+        db.add_all([private_project, public_project])
+        db.commit()
+        return {
+            "users": {u.email.split("@")[0]: {"id": u.id, "email": u.email} for u in users},
+            "private_project": private_project.id,
+            "public_project": public_project.id,
+        }
 
 
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
+    import chat.storage as storage_mod
     import config.feature_gates as fg
+    import db.table_store as table_store
+    from chat.realtime import bus
 
     monkeypatch.setattr(fg, "FEATURE_GATES_FILE", tmp_path / "feature_gates.json")
     fg.set_feature_enabled(fg.FEATURE_TABLES, True)
-
-    db_path = tmp_path / "quest.db"
-    sync_engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False},
-    )
-    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    event.listen(sync_engine, "connect", _fk_on)
-    event.listen(async_engine.sync_engine, "connect", _fk_on)
-    session_local = async_sessionmaker(async_engine, expire_on_commit=False)
-
-    import chat.storage as storage_mod
-    import db.action_request_store as action_request_store
-    import db.autoproject_store as autoproject_store
-    import db.conversation_store as conversation_store
-    import db.doc_store as doc_store
-    import db.memory_store as memory_store
-    import db.models as models
-    import db.project_store as project_store
-    import db.routine_store as routine_store
-    import db.table_store as table_store
-    import db.user_store as user_store
-
-    models.Base.metadata.create_all(sync_engine)
-    for mod in (
-        action_request_store, autoproject_store, conversation_store, doc_store,
-        memory_store, project_store, routine_store, table_store, user_store,
-    ):
-        monkeypatch.setattr(mod, "AsyncSessionLocal", session_local)
 
     dirs = {name: tmp_path / name for name in ("chats", "projects", "docs", "tables")}
     for path in dirs.values():
@@ -99,36 +93,28 @@ def env(tmp_path, monkeypatch):
 
     published: list[tuple[int, dict]] = []
     connected: list[int] = []
-    from chat.realtime import bus
     monkeypatch.setattr(
         bus, "publish_to_user", lambda user_id, ev: published.append((user_id, ev)),
     )
     monkeypatch.setattr(bus, "connected_user_ids", lambda: list(connected))
 
-    async def _seed():
-        async with session_local() as db:
-            users = [
-                models.User(email=f"{name}@example.com", api_key=f"k-{uuid.uuid4().hex}")
-                for name in ("alice", "bob", "carol")
-            ]
-            db.add_all(users)
-            await db.commit()
-            for u in users:
-                await db.refresh(u)
-            return {u.email.split("@")[0]: {"id": u.id, "email": u.email} for u in users}
-
-    users = _run(_seed())
-    alice = users["alice"]["id"]
-    private_project = _run(project_store.create_project(alice, "Research"))["id"]
-    public_project = _run(project_store.create_project(alice, "Open", public=True))["id"]
-
-    yield SimpleNamespace(
-        tmp=tmp_path, dirs=dirs, users=users, published=published,
-        connected=connected, store=table_store, fg=fg,
-        private_project=private_project, public_project=public_project,
-    )
-    _run(async_engine.dispose())
-    sync_engine.dispose()
+    with isolated_db_context(
+        tmp_path / "quest.db",
+        monkeypatch,
+        template_name="table_service_env",
+        seed_fn=_seed_table_service_env,
+    ) as db:
+        yield SimpleNamespace(
+            tmp=tmp_path,
+            dirs=dirs,
+            users=db.seed["users"],
+            published=published,
+            connected=connected,
+            store=table_store,
+            fg=fg,
+            private_project=db.seed["private_project"],
+            public_project=db.seed["public_project"],
+        )
 
 
 def convo(env, who="alice", *, project=None, public=False, run_kind="top_level"):

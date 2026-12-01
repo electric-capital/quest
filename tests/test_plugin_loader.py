@@ -1187,14 +1187,12 @@ class TestStringKeyedActionTypes:
         assert get_handler("create_memory") is not None
         assert get_handler("create_calendar_invite") is not None
 
-    def test_plugin_type_string_round_trips_through_db(self):
-        from sqlalchemy import create_engine, select
+    def test_plugin_type_string_round_trips_through_db(self, isolated_db):
+        from sqlalchemy import select
         from sqlalchemy.orm import Session
-        from db.models import ActionRequest, Base, User
+        from db.models import ActionRequest, User
 
-        engine = create_engine("sqlite://")
-        Base.metadata.create_all(engine)
-        with Session(engine) as session:
+        with Session(isolated_db.engine) as session:
             user = User(email="t@example.com", api_key="k1", name="T")
             session.add(user)
             session.commit()

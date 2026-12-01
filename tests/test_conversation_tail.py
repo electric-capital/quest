@@ -16,17 +16,11 @@ Covers:
 import asyncio
 import importlib
 import json
-import os
-import shutil
-import tempfile
 import threading
 import uuid
-from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 
 def _run(coro):
@@ -34,7 +28,7 @@ def _run(coro):
 
 
 @pytest.fixture()
-def env(monkeypatch):
+def env(tmp_path, monkeypatch, isolated_db):
     """Throwaway sqlite + chats dir, and a fresh replay buffer.
 
     Patches attributes instead of reloading modules (see
@@ -42,28 +36,17 @@ def env(monkeypatch):
     buffer replaces both the module singleton (which the storage append
     paths import at call time) and the route module's own reference.
     """
-    tmpdir = tempfile.mkdtemp(prefix="quest_conversation_tail_test_")
-    db_path = os.path.join(tmpdir, "quest.db")
-    chats_dir = os.path.join(tmpdir, "chats")
-    os.makedirs(chats_dir, exist_ok=True)
+    chats_dir = tmp_path / "chats"
+    chats_dir.mkdir(exist_ok=True)
 
-    sync_engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False},
-    )
-    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    session_local = async_sessionmaker(async_engine, expire_on_commit=False)
-
-    import db.models as models_mod
-    import db.conversation_store as conv_store_mod
-    import chat.storage as storage_mod
     import chat.routes.conversations as routes_mod
+    import chat.storage as storage_mod
+    import db.conversation_store as conv_store_mod
     # The package re-exports the singleton under the submodule's name, so
     # ``import chat.realtime.replay_buffer as m`` would bind the instance.
     rb_mod = importlib.import_module("chat.realtime.replay_buffer")
 
-    models_mod.Base.metadata.create_all(sync_engine)
-    monkeypatch.setattr(conv_store_mod, "AsyncSessionLocal", session_local)
-    monkeypatch.setattr(storage_mod, "CHATS_DIR", Path(chats_dir), raising=True)
+    monkeypatch.setattr(storage_mod, "CHATS_DIR", chats_dir, raising=True)
 
     buffer = rb_mod.ReplayBuffer()
     monkeypatch.setattr(rb_mod, "replay_buffer", buffer, raising=True)
@@ -86,7 +69,7 @@ def env(monkeypatch):
     class Env:
         storage = storage_mod
         routes = routes_mod
-        models = models_mod
+        models = isolated_db.models
         conv_store = conv_store_mod
 
     e = Env()
@@ -96,11 +79,7 @@ def env(monkeypatch):
     e.rb_mod = rb_mod
     e.monkeypatch = monkeypatch
 
-    yield e
-
-    _run(async_engine.dispose())
-    sync_engine.dispose()
-    shutil.rmtree(tmpdir, ignore_errors=True)
+    return e
 
 
 async def _create_user(env) -> int:

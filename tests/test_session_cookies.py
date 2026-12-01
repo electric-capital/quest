@@ -17,8 +17,6 @@ from unittest.mock import patch
 import pytest
 from fastapi.responses import JSONResponse
 from itsdangerous import URLSafeSerializer, URLSafeTimedSerializer
-from sqlalchemy import create_engine
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.requests import Request
 
 import auth.session as session_mod
@@ -33,7 +31,6 @@ from auth.session import (
     set_impersonation_cookie,
     set_session_cookie,
 )
-from db.models import Base
 
 SECRET = "test-secret"
 ADMIN_EMAIL = "admin@example.test"
@@ -44,16 +41,8 @@ def _run(coro):
 
 
 @pytest.fixture(autouse=True)
-def _db(tmp_path, monkeypatch):
-    db_path = tmp_path / "quest.db"
-    Base.metadata.create_all(create_engine(f"sqlite:///{db_path}"))
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    factory = async_sessionmaker(engine, expire_on_commit=False)
-    monkeypatch.setattr(user_store, "AsyncSessionLocal", factory)
-    monkeypatch.setattr(password_store, "AsyncSessionLocal", factory)
-    monkeypatch.setattr(credential_store, "AsyncSessionLocal", factory)
-    yield
-    _run(engine.dispose())
+def _db(isolated_db):
+    return isolated_db
 
 
 @pytest.fixture(autouse=True)

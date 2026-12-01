@@ -15,17 +15,15 @@ tests/test_routine_costs.py.
 """
 
 import asyncio
-import os
-import shutil
-import tempfile
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from db import schedule_timing as st
+from tests.db_support import isolated_db_context
 
 UTC = timezone.utc
 
@@ -120,25 +118,36 @@ def test_validate_weekly_days():
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture()
-def env(monkeypatch):
-    tmpdir = tempfile.mkdtemp(prefix="quest_schedule_catchup_test_")
-    db_path = os.path.join(tmpdir, "quest.db")
-    sync_engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False},
-    )
-    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    session_local = async_sessionmaker(async_engine, expire_on_commit=False)
-
+def _seed_schedule_catchup_env(sync_engine):
     import db.models as models_mod
-    import db.project_store as project_store_mod
     import db.routine_store as routine_store_mod
-    import db.schedule_store as schedule_store_mod
-    import chat.scheduler as scheduler_mod
 
-    models_mod.Base.metadata.create_all(sync_engine)
-    for mod in (project_store_mod, routine_store_mod, schedule_store_mod):
-        monkeypatch.setattr(mod, "AsyncSessionLocal", session_local)
+    with Session(sync_engine, expire_on_commit=False) as db:
+        u = models_mod.User(email="alice@example.com", api_key=f"k-{uuid.uuid4().hex}")
+        db.add(u)
+        db.flush()
+        project = models_mod.Project(user_id=u.id, name="P")
+        db.add(project)
+        db.flush()
+        routine = models_mod.Routine(
+            user_id=u.id,
+            project_id=project.id,
+            name="Digest",
+            prompt="go",
+            updated_at=datetime.now(UTC),
+        )
+        db.add(routine)
+        db.commit()
+        return {
+            "user_id": u.id,
+            "routine": routine_store_mod._routine_to_dict(routine),
+        }
+
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    import chat.scheduler as scheduler_mod
+    import db.schedule_store as schedule_store_mod
 
     spawned: list[tuple[str, str]] = []
     monkeypatch.setattr(
@@ -155,31 +164,22 @@ def env(monkeypatch):
 
     monkeypatch.setattr(scheduler_mod, "_persist_scheduler_messages", _fake_persist)
 
-    async def _seed():
-        async with session_local() as db:
-            u = models_mod.User(email="alice@example.com", api_key=f"k-{uuid.uuid4().hex}")
-            db.add(u)
-            await db.commit()
-            await db.refresh(u)
-            user_id = u.id
-        project = await project_store_mod.create_project(user_id, name="P")
-        routine = await routine_store_mod.create_routine(user_id, project["id"], "Digest", "go")
-        return user_id, routine
-
-    user_id, routine = _run(_seed())
-    yield {
-        "models": models_mod,
-        "store": schedule_store_mod,
-        "scheduler": scheduler_mod,
-        "session": session_local,
-        "user_id": user_id,
-        "routine": routine,
-        "spawned": spawned,
-        "notices": notices,
-    }
-    _run(async_engine.dispose())
-    sync_engine.dispose()
-    shutil.rmtree(tmpdir, ignore_errors=True)
+    with isolated_db_context(
+        tmp_path / "quest.db",
+        monkeypatch,
+        template_name="schedule_catchup_env",
+        seed_fn=_seed_schedule_catchup_env,
+    ) as db:
+        yield {
+            "models": db.models,
+            "store": schedule_store_mod,
+            "scheduler": scheduler_mod,
+            "session": db.AsyncSessionLocal,
+            "user_id": db.seed["user_id"],
+            "routine": db.seed["routine"],
+            "spawned": spawned,
+            "notices": notices,
+        }
 
 
 def _create(env, **kwargs):

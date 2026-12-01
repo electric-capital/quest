@@ -17,20 +17,18 @@ Pins the fixes made after the storage review:
 
 import asyncio
 import os
-import shutil
-import tempfile
 import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, event
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
 
 from chat.docs import constants, files
 from chat.docs.files import DocFileError
+from tests.db_support import isolated_db_context
 
 
 def _run(coro):
@@ -166,46 +164,35 @@ def test_lock_table_does_not_retain_unused_locks(docs_dir):
 # ---------------------------------------------------------------------------
 
 
-def _fk_on(dbapi_connection, _record):
-    dbapi_connection.execute("PRAGMA foreign_keys=ON")
+def _seed_docs_hardening_env(sync_engine):
+    import db.models as models_mod
+
+    with Session(sync_engine, expire_on_commit=False) as db:
+        users = [
+            models_mod.User(email=f"{n}@example.com", api_key=f"k-{uuid.uuid4().hex}")
+            for n in ("alice", "bob")
+        ]
+        db.add_all(users)
+        db.commit()
+        return {"alice": users[0].id, "bob": users[1].id}
 
 
 @pytest.fixture()
-def env(monkeypatch):
-    tmpdir = tempfile.mkdtemp(prefix="quest_docs_hardening_")
-    db_path = os.path.join(tmpdir, "quest.db")
-    sync_engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False},
-    )
-    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    event.listen(sync_engine, "connect", _fk_on)
-    event.listen(async_engine.sync_engine, "connect", _fk_on)
-    session_local = async_sessionmaker(async_engine, expire_on_commit=False)
-
-    import db.models as models_mod
+def env(tmp_path, monkeypatch):
     import db.doc_store as doc_store_mod
 
-    models_mod.Base.metadata.create_all(sync_engine)
-    monkeypatch.setattr(doc_store_mod, "AsyncSessionLocal", session_local)
-
-    async def _seed():
-        async with session_local() as db:
-            users = [
-                models_mod.User(email=f"{n}@example.com", api_key=f"k-{uuid.uuid4().hex}")
-                for n in ("alice", "bob")
-            ]
-            db.add_all(users)
-            await db.commit()
-            for u in users:
-                await db.refresh(u)
-            return [u.id for u in users]
-
-    alice, bob = _run(_seed())
-    yield {"store": doc_store_mod, "models": models_mod, "session": session_local,
-           "alice": alice, "bob": bob}
-    _run(async_engine.dispose())
-    sync_engine.dispose()
-    shutil.rmtree(tmpdir, ignore_errors=True)
+    with isolated_db_context(
+        tmp_path / "quest.db",
+        monkeypatch,
+        template_name="docs_storage_hardening_env",
+        seed_fn=_seed_docs_hardening_env,
+    ) as db:
+        yield {
+            "store": doc_store_mod,
+            "models": db.models,
+            "session": db.AsyncSessionLocal,
+            **db.seed,
+        }
 
 
 def test_partial_unique_index_allows_one_everyone_row(env):

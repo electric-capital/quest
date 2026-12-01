@@ -15,15 +15,13 @@ import re
 import asyncio
 import json
 import os
-import shutil
-import tempfile
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
 
 import config.feature_gates as fg
+from tests.db_support import isolated_db_context
 
 from chat.gemini_api.tool_handlers import _build_script_podman_cmd
 from chat.llm.tool_schemas import (
@@ -517,31 +515,25 @@ class TestPublicSystemPrompt:
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture()
-def _isolated_project_store(monkeypatch):
-    tmpdir = tempfile.mkdtemp(prefix="quest_public_projects_test_")
-    db_path = os.path.join(tmpdir, "quest.db")
-
-    sync_engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False},
-    )
-    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    test_session_local = async_sessionmaker(async_engine, expire_on_commit=False)
-
-    import db.conversation_store as conversation_store_mod
+def _seed_public_projects_user(sync_engine):
     import db.models as models_mod
+
+    with Session(sync_engine) as db:
+        db.add(models_mod.User(id=1, email="user@example.com", api_key="k-user-1"))
+        db.commit()
+
+
+@pytest.fixture()
+def _isolated_project_store(tmp_path, monkeypatch):
     import db.project_store as project_store_mod
 
-    models_mod.Base.metadata.create_all(sync_engine)
-    monkeypatch.setattr(project_store_mod, "AsyncSessionLocal", test_session_local)
-    # The project list route also reads each project's unread conversations.
-    monkeypatch.setattr(conversation_store_mod, "AsyncSessionLocal", test_session_local)
-
-    yield project_store_mod
-
-    _run(async_engine.dispose())
-    sync_engine.dispose()
-    shutil.rmtree(tmpdir, ignore_errors=True)
+    with isolated_db_context(
+        tmp_path / "quest.db",
+        monkeypatch,
+        template_name="public_projects_store",
+        seed_fn=_seed_public_projects_user,
+    ):
+        yield project_store_mod
 
 
 class TestProjectPublicFlag:

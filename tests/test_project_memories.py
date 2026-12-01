@@ -12,13 +12,14 @@ from datetime import datetime, timezone
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from db.project_memory_suggestion_store import (
     MAX_PENDING_PER_CONVERSATION,
     SuggestionAlreadyResolvedError,
 )
+from tests.db_support import isolated_db_context
 
 API_KEY = "test-api-key"
 BASE_URL = "http://localhost:8000"
@@ -52,88 +53,86 @@ def _bullet(name: str) -> str:
     return f"- **{name}** --"
 
 
-def _fk_on(dbapi_connection, _record):
-    dbapi_connection.execute("PRAGMA foreign_keys=ON")
+def _seed_project_memories_env(sync_engine):
+    import db.models as models
+
+    with sync_engine.begin() as conn:
+        for ddl in _FTS_DDL:
+            conn.execute(text(ddl))
+
+    with Session(sync_engine, expire_on_commit=False) as db:
+        users = [
+            models.User(email=f"{name}@example.com", api_key=f"k-{uuid.uuid4().hex}")
+            for name in ("alice", "bob")
+        ]
+        db.add_all(users)
+        db.flush()
+        alice = users[0].id
+        project = models.Project(user_id=alice, name="Launch")
+        public_project = models.Project(user_id=alice, name="Open", public=True)
+        db.add_all([project, public_project])
+        db.flush()
+        now = datetime.now(timezone.utc)
+        cid = str(uuid.uuid4())
+        public_cid = str(uuid.uuid4())
+        db.add_all([
+            models.Conversation(
+                id=cid, user_id=alice, project_id=project.id,
+                created_at=now, last_message_at=now,
+            ),
+            models.Conversation(
+                id=public_cid, user_id=alice, project_id=public_project.id,
+                created_at=now, last_message_at=now,
+            ),
+        ])
+        db.commit()
+        return {
+            "users": {u.email.split("@")[0]: {"id": u.id, "email": u.email} for u in users},
+            "project_id": project.id,
+            "public_project_id": public_project.id,
+            "cid": cid,
+            "public_cid": public_cid,
+        }
 
 
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     """Isolated DB: alice owns a private and a public project, each with one
     conversation; bob owns nothing. Events captured."""
-    db_path = tmp_path / "quest.db"
-    sync_engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False},
-    )
-    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    event.listen(sync_engine, "connect", _fk_on)
-    event.listen(async_engine.sync_engine, "connect", _fk_on)
-    session_local = async_sessionmaker(async_engine, expire_on_commit=False)
-
-    import db.conversation_store as conversation_store
     import db.memory_store as memory_store
-    import db.models as models
     import db.project_memory_store as project_memory_store
     import db.project_memory_suggestion_store as suggestion_store
     import db.project_store as project_store
-
-    models.Base.metadata.create_all(sync_engine)
-    with sync_engine.begin() as conn:
-        for ddl in _FTS_DDL:
-            conn.execute(text(ddl))
-    for mod in (
-        conversation_store, memory_store, project_memory_store,
-        suggestion_store, project_store,
-    ):
-        monkeypatch.setattr(mod, "AsyncSessionLocal", session_local)
+    from chat.realtime import bus
 
     published: list[tuple[int, dict]] = []
-    from chat.realtime import bus
     monkeypatch.setattr(
         bus, "publish_to_user", lambda user_id, ev: published.append((user_id, ev)),
     )
 
-    async def _seed():
-        async with session_local() as db:
-            users = [
-                models.User(email=f"{name}@example.com", api_key=f"k-{uuid.uuid4().hex}")
-                for name in ("alice", "bob")
-            ]
-            db.add_all(users)
-            await db.commit()
-            for u in users:
-                await db.refresh(u)
-            return {u.email.split("@")[0]: {"id": u.id, "email": u.email} for u in users}
+    with isolated_db_context(
+        tmp_path / "quest.db",
+        monkeypatch,
+        template_name="project_memories_env",
+        seed_fn=_seed_project_memories_env,
+    ) as db:
+        class Env:
+            pass
 
-    users = _run(_seed())
-    alice = users["alice"]["id"]
-    project = _run(project_store.create_project(alice, "Launch"))
-    public_project = _run(project_store.create_project(alice, "Open", public=True))
-    cid = str(uuid.uuid4())
-    _run(conversation_store.create_conversation(
-        alice, cid, datetime.now(timezone.utc), project_id=project["id"],
-    ))
-    public_cid = str(uuid.uuid4())
-    _run(conversation_store.create_conversation(
-        alice, public_cid, datetime.now(timezone.utc), project_id=public_project["id"],
-    ))
-
-    class Env:
-        pass
-
-    e = Env()
-    e.users = users
-    e.project_id = project["id"]
-    e.public_project_id = public_project["id"]
-    e.cid = cid
-    e.public_cid = public_cid
-    e.published = published
-    e.session_local = session_local
-    e.models = models
-    e.memories = project_memory_store
-    e.user_memories = memory_store
-    e.store = suggestion_store
-    e.project_store = project_store
-    return e
+        e = Env()
+        e.users = db.seed["users"]
+        e.project_id = db.seed["project_id"]
+        e.public_project_id = db.seed["public_project_id"]
+        e.cid = db.seed["cid"]
+        e.public_cid = db.seed["public_cid"]
+        e.published = published
+        e.session_local = db.AsyncSessionLocal
+        e.models = db.models
+        e.memories = project_memory_store
+        e.user_memories = memory_store
+        e.store = suggestion_store
+        e.project_store = project_store
+        yield e
 
 
 def _uid(env, who="alice"):

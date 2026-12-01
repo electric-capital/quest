@@ -11,15 +11,9 @@ Calls the route function directly with an isolated DB and a captured bus.
 """
 
 import asyncio
-import os
-import shutil
-import tempfile
 import uuid
-from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 
 def _run(coro):
@@ -27,39 +21,22 @@ def _run(coro):
 
 
 @pytest.fixture()
-def _isolated_storage(monkeypatch):
+def _isolated_storage(tmp_path, monkeypatch, isolated_db):
     """Point the store modules at a throwaway sqlite file + data dirs
     (same no-reload pattern as test_convert_conversation_to_project.py)."""
-    tmpdir = tempfile.mkdtemp(prefix="quest_project_conv_event_test_")
-    db_path = os.path.join(tmpdir, "quest.db")
-    chats_dir = os.path.join(tmpdir, "chats")
-    projects_dir = os.path.join(tmpdir, "projects")
-    os.makedirs(chats_dir, exist_ok=True)
-    os.makedirs(projects_dir, exist_ok=True)
+    chats_dir = tmp_path / "chats"
+    projects_dir = tmp_path / "projects"
+    chats_dir.mkdir(exist_ok=True)
+    projects_dir.mkdir(exist_ok=True)
 
-    sync_engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False},
-    )
-    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    test_session_local = async_sessionmaker(async_engine, expire_on_commit=False)
-
-    import db.models as models_mod
+    import chat.storage as storage_mod
     import db.conversation_store as conv_store_mod
     import db.project_store as project_store_mod
-    import chat.storage as storage_mod
 
-    models_mod.Base.metadata.create_all(sync_engine)
+    monkeypatch.setattr(storage_mod, "CHATS_DIR", chats_dir, raising=True)
+    monkeypatch.setattr(storage_mod, "PROJECTS_DIR", projects_dir, raising=True)
 
-    monkeypatch.setattr(conv_store_mod, "AsyncSessionLocal", test_session_local)
-    monkeypatch.setattr(project_store_mod, "AsyncSessionLocal", test_session_local)
-    monkeypatch.setattr(storage_mod, "CHATS_DIR", Path(chats_dir), raising=True)
-    monkeypatch.setattr(storage_mod, "PROJECTS_DIR", Path(projects_dir), raising=True)
-
-    yield storage_mod, conv_store_mod, project_store_mod, models_mod
-
-    _run(async_engine.dispose())
-    sync_engine.dispose()
-    shutil.rmtree(tmpdir, ignore_errors=True)
+    return storage_mod, conv_store_mod, project_store_mod, isolated_db.models
 
 
 @pytest.fixture()

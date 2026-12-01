@@ -19,17 +19,15 @@ foreign_keys=ON`` on every connection like db/engine.py).
 """
 
 import asyncio
-import os
-import shutil
-import tempfile
 import uuid
 from datetime import datetime
 
 import pytest
-from sqlalchemy import create_engine, event, select, text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
 
 from chat.tables.constants import TABLE_DESCRIPTION_MAX_LEN, TABLE_TITLE_MAX_LEN
+from tests.db_support import isolated_db_context
 
 SCHEMA = [{"key": "c1", "name": "Name", "type": "text"}]
 
@@ -38,62 +36,47 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-def _fk_on(dbapi_connection, _record):
-    dbapi_connection.execute("PRAGMA foreign_keys=ON")
+def _seed_table_store_env(sync_engine):
+    import db.models as models_mod
+
+    with Session(sync_engine, expire_on_commit=False) as db:
+        users = [
+            models_mod.User(email=f"{name}@example.com", api_key=f"k-{uuid.uuid4().hex}")
+            for name in ("alice", "bob", "carol")
+        ]
+        db.add_all(users)
+        db.flush()
+        p1 = models_mod.Project(user_id=users[0].id, name="Research")
+        p2 = models_mod.Project(user_id=users[0].id, name="Other")
+        pub = models_mod.Project(user_id=users[0].id, name="Open", public=True)
+        db.add_all([p1, p2, pub])
+        db.commit()
+        return {
+            "alice": users[0].id,
+            "bob": users[1].id,
+            "carol": users[2].id,
+            "p1": p1.id,
+            "p2": p2.id,
+            "pub": pub.id,
+        }
 
 
 @pytest.fixture()
-def env(monkeypatch):
-    tmpdir = tempfile.mkdtemp(prefix="quest_table_store_test_")
-    db_path = os.path.join(tmpdir, "quest.db")
-    sync_engine = create_engine(
-        f"sqlite:///{db_path}", connect_args={"check_same_thread": False},
-    )
-    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
-    event.listen(sync_engine, "connect", _fk_on)
-    event.listen(async_engine.sync_engine, "connect", _fk_on)
-    session_local = async_sessionmaker(async_engine, expire_on_commit=False)
-
-    import db.models as models_mod
+def env(tmp_path, monkeypatch):
     import db.table_store as store_mod
 
-    models_mod.Base.metadata.create_all(sync_engine)
-    monkeypatch.setattr(store_mod, "AsyncSessionLocal", session_local)
-
-    async def _seed():
-        async with session_local() as db:
-            users = [
-                models_mod.User(email=f"{name}@example.com", api_key=f"k-{uuid.uuid4().hex}")
-                for name in ("alice", "bob", "carol")
-            ]
-            db.add_all(users)
-            await db.commit()
-            for u in users:
-                await db.refresh(u)
-            p1 = models_mod.Project(user_id=users[0].id, name="Research")
-            p2 = models_mod.Project(user_id=users[0].id, name="Other")
-            pub = models_mod.Project(user_id=users[0].id, name="Open", public=True)
-            db.add_all([p1, p2, pub])
-            await db.commit()
-            for p in (p1, p2, pub):
-                await db.refresh(p)
-            return [u.id for u in users], p1.id, p2.id, pub.id
-
-    (alice, bob, carol), p1, p2, pub = _run(_seed())
-    yield {
-        "store": store_mod,
-        "models": models_mod,
-        "session": session_local,
-        "alice": alice,
-        "bob": bob,
-        "carol": carol,
-        "p1": p1,
-        "p2": p2,
-        "pub": pub,
-    }
-    _run(async_engine.dispose())
-    sync_engine.dispose()
-    shutil.rmtree(tmpdir, ignore_errors=True)
+    with isolated_db_context(
+        tmp_path / "quest.db",
+        monkeypatch,
+        template_name="table_store_env",
+        seed_fn=_seed_table_store_env,
+    ) as db:
+        yield {
+            "store": store_mod,
+            "models": db.models,
+            "session": db.AsyncSessionLocal,
+            **db.seed,
+        }
 
 
 def _create(env, owner=None, title="Contacts", **kw):

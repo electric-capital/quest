@@ -13,13 +13,12 @@ import uuid
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import auth.connections as connections_mod
 from config import plugins as plugins_mod
 from config.plugin_types import QuestPlugin, UserConnectionSpec
+from tests.db_support import isolated_db_context
 
 SERVICE = "multiconn"
 HOST = "mail.example.com"
@@ -32,49 +31,37 @@ def _run(coro):
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     """Isolated DB, two users, a recorder for session invalidation."""
-    db_path = tmp_path / "quest.db"
-    sync_engine = create_engine(f"sqlite:///{db_path}")
-    async_engine = create_async_engine(
-        f"sqlite+aiosqlite:///{db_path}", poolclass=NullPool,
-    )
-    session_local = async_sessionmaker(async_engine, expire_on_commit=False)
-
-    import db.models as models
+    import chat.gemini_api as gemini_api
     import db.user_service_credential_store as cred_store
     import db.user_store as user_store
 
-    models.Base.metadata.create_all(sync_engine)
-    monkeypatch.setattr(cred_store, "AsyncSessionLocal", session_local)
-    monkeypatch.setattr(user_store, "AsyncSessionLocal", session_local)
-
-    users = {
-        name: _run(user_store.create_user(
-            email=f"{name}-{uuid.uuid4().hex[:8]}@example.com",
-            name=name.title(),
-            api_key=f"k-{uuid.uuid4().hex}",
-        ))
-        for name in ("alice", "bob")
-    }
-
     invalidated: list[int] = []
-    import chat.gemini_api as gemini_api
     monkeypatch.setattr(
         gemini_api, "invalidate_user_sessions",
         lambda user_id: invalidated.append(user_id),
     )
     connections_mod.reset_rate_limits()
 
-    class Env:
-        pass
+    with isolated_db_context(tmp_path / "quest.db", monkeypatch, poolclass=NullPool):
+        users = {
+            name: _run(user_store.create_user(
+                email=f"{name}-{uuid.uuid4().hex[:8]}@example.com",
+                name=name.title(),
+                api_key=f"k-{uuid.uuid4().hex}",
+            ))
+            for name in ("alice", "bob")
+        }
 
-    e = Env()
-    e.users = users
-    e.invalidated = invalidated
-    e.store = cred_store
-    e.user_store = user_store
-    yield e
-    connections_mod.reset_rate_limits()
-    sync_engine.dispose()
+        class Env:
+            pass
+
+        e = Env()
+        e.users = users
+        e.invalidated = invalidated
+        e.store = cred_store
+        e.user_store = user_store
+        yield e
+        connections_mod.reset_rate_limits()
 
 
 def client(env, who="alice"):
