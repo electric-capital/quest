@@ -20,20 +20,33 @@ The ORM stores import ``db.engine.AsyncSessionLocal`` at import time, so
 A failing migration surfaces as the exception the revision raised
 (``RuntimeError`` for the encryption-key guards); nothing is committed,
 matching the non-zero exit a CLI run would report.
+
+To keep the suite fast without sacrificing coverage, ``Deployment.alembic()``
+runs SQLite connections with ``PRAGMA synchronous=OFF`` (installed only for
+the duration of the Alembic call) and caches empty migrated SQLite snapshots
+for explicit past revisions in a per-worker temp directory (cleaned up at
+session teardown). Upgrades to ``"head"`` and calls with ``cached=False``
+always run uncached from ``base``, and a cached revision that required the
+encryption key still validates ``encryption.get_data_key()`` (falling back to
+a live upgrade so fail-closed guards raise their own ``RuntimeError``).
 """
 
 from __future__ import annotations
 
 import asyncio
+import atexit
 import importlib
+import shutil
 import sqlite3
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
+from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -105,22 +118,181 @@ def run(coro):
     return asyncio.run(coro)
 
 
+def _set_sqlite_synchronous_off(dbapi_connection, _connection_record) -> None:
+    if isinstance(dbapi_connection, sqlite3.Connection):
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA synchronous=OFF")
+        finally:
+            cursor.close()
+
+
+@contextmanager
+def _fast_sqlite_migrations():
+    """Disable fsync on throwaway SQLite connections opened during Alembic runs."""
+    event.listen(Engine, "connect", _set_sqlite_synchronous_off)
+    try:
+        yield
+    finally:
+        event.remove(Engine, "connect", _set_sqlite_synchronous_off)
+
+
+class _SnapshotCache:
+    """Per-worker cache of empty SQLite databases upgraded to past revisions.
+
+    Entries map a canonical Alembic revision ID to ``(snapshot_path, needs_key)``.
+    Building a new entry starts from the closest already-cached ancestor when
+    one exists, so a worker running several migration files does not replay the
+    whole history from ``base`` for each ``PREVIOUS`` revision.
+    """
+
+    def __init__(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="quest_mig_cache_"))
+        self._entries: dict[str, tuple[Path, bool]] = {}
+        self._script_dir = None
+        self._ancestors_by_rev: dict[str, list[str]] = {}
+
+    def _script(self):
+        if self._script_dir is None:
+            from alembic.script import ScriptDirectory
+
+            self._script_dir = ScriptDirectory.from_config(alembic_config())
+        return self._script_dir
+
+    def ancestors(self, revision: str) -> list[str] | None:
+        """Strict ancestors of ``revision`` (nearest-first), or ``None`` if
+        ``revision`` is not a cacheable explicit revision ID (e.g. ``"head"``)."""
+        if revision in ("head", "heads") or revision.startswith(("+", "-")) or ":" in revision:
+            return None
+        if revision not in self._ancestors_by_rev:
+            script = self._script()
+            try:
+                rev_obj = script.get_revision(revision)
+            except Exception:
+                return None
+            if rev_obj is None or rev_obj.revision != revision:
+                return None
+            chain = [r.revision for r in script.iterate_revisions(revision, "base")]
+            self._ancestors_by_rev[revision] = chain[1:]
+        return self._ancestors_by_rev[revision]
+
+    def get(self, revision: str) -> tuple[Path, bool] | None:
+        return self._entries.get(revision)
+
+    def closest_ancestor(self, revision: str) -> tuple[Path, bool] | None:
+        for anc in self.ancestors(revision) or ():
+            entry = self._entries.get(anc)
+            if entry is not None:
+                return entry
+        return None
+
+    def put(self, revision: str, db_path: Path, *, needs_key: bool) -> None:
+        dest = self.root / f"{revision}.db"
+        shutil.copyfile(db_path, dest)
+        self._entries[revision] = (dest, needs_key)
+
+    def cleanup(self) -> None:
+        shutil.rmtree(self.root, ignore_errors=True)
+        self._entries.clear()
+
+
+_SNAPSHOT_CACHE: _SnapshotCache | None = None
+
+
+def _get_snapshot_cache(config: pytest.Config | None = None) -> _SnapshotCache:
+    global _SNAPSHOT_CACHE
+    if _SNAPSHOT_CACHE is None:
+        cache = _SnapshotCache()
+        _SNAPSHOT_CACHE = cache
+
+        def _cleanup() -> None:
+            global _SNAPSHOT_CACHE
+            cache.cleanup()
+            if _SNAPSHOT_CACHE is cache:
+                _SNAPSHOT_CACHE = None
+
+        atexit.register(_cleanup)
+        if config is not None:
+            config.add_cleanup(_cleanup)
+    return _SNAPSHOT_CACHE
+
+
 class Deployment:
     """A prod-mode deployment rooted at a temp data dir (see ``deployment``)."""
 
-    def __init__(self, data_dir: Path, monkeypatch: pytest.MonkeyPatch):
+    def __init__(
+        self,
+        data_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        snapshot_cache: _SnapshotCache | None = None,
+    ):
         self.data_dir = data_dir
         self.db_path = data_dir / "quest.db"
         self.key_file = data_dir / "encryption_key.json"
         self.password = PASSWORD
         self._monkeypatch = monkeypatch
         self._async_engine = None
+        self._snapshot_cache = snapshot_cache
 
     # -- Alembic -----------------------------------------------------------
 
-    def alembic(self, verb: str, revision: str) -> None:
-        """``alembic <verb> <revision>`` for upgrade / downgrade / stamp."""
-        getattr(command, verb)(alembic_config(), revision)
+    def _run_alembic(self, verb: str, revision: str) -> None:
+        with _fast_sqlite_migrations():
+            getattr(command, verb)(alembic_config(), revision)
+
+    def alembic(self, verb: str, revision: str, *, cached: bool = True) -> None:
+        """``alembic <verb> <revision>`` for upgrade / downgrade / stamp.
+
+        When ``verb == "upgrade"`` against a brand-new (non-existent) database
+        for an explicit past revision (never ``"head"``), a per-worker cached
+        SQLite snapshot is reused via ``shutil.copyfile`` so repeated migration
+        tests do not replay the full history from ``base`` every time. Pass
+        ``cached=False`` when the test asserts side effects of upgrading a
+        fresh database to ``revision``.
+        """
+        cache = self._snapshot_cache
+        if (
+            not cached
+            or cache is None
+            or verb != "upgrade"
+            or self.db_path.exists()
+            or cache.ancestors(revision) is None
+        ):
+            self._run_alembic(verb, revision)
+            return
+
+        hit = cache.get(revision)
+        if hit is not None:
+            snapshot_path, needs_key = hit
+            if needs_key:
+                try:
+                    encryption.get_data_key()
+                except encryption.EncryptionError:
+                    # Fall back to a live upgrade so the migration raises its
+                    # own fail-closed RuntimeError.
+                    self._run_alembic(verb, revision)
+                    return
+            shutil.copyfile(snapshot_path, self.db_path)
+            return
+
+        # Cache miss: start from the closest already-cached ancestor if valid.
+        anc_needs_key = False
+        anc = cache.closest_ancestor(revision)
+        if anc is not None:
+            anc_path, anc_needs_key = anc
+            if anc_needs_key:
+                try:
+                    encryption.get_data_key()
+                except encryption.EncryptionError:
+                    self._run_alembic(verb, revision)
+                    return
+            shutil.copyfile(anc_path, self.db_path)
+
+        self._run_alembic(verb, revision)
+        if self.db_path.exists():
+            needs_key = anc_needs_key or (encryption._LOADED is not None)
+            cache.put(revision, self.db_path, needs_key=needs_key)
 
     # -- Environment -------------------------------------------------------
 
@@ -160,7 +332,7 @@ class Deployment:
 
 
 @pytest.fixture()
-def deployment(tmp_path, monkeypatch):
+def deployment(tmp_path, monkeypatch, request):
     """The process as a prod deployment whose data dir is under ``tmp_path``.
 
     Sets ``QUEST_ENV=prod``, ``QUEST_DATA_DIR``, ``QUEST_ENCRYPTION_KEY_FILE``
@@ -182,7 +354,11 @@ def deployment(tmp_path, monkeypatch):
 
     data_dir = tmp_path / "data"
     data_dir.mkdir()
-    dep = Deployment(data_dir, monkeypatch)
+    dep = Deployment(
+        data_dir,
+        monkeypatch,
+        snapshot_cache=_get_snapshot_cache(request.config),
+    )
 
     monkeypatch.setenv("QUEST_ENV", "prod")
     monkeypatch.setenv("QUEST_DATA_DIR", str(data_dir))

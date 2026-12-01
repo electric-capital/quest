@@ -37,6 +37,24 @@ def own_key(monkeypatch, tmp_path):
 # Key file
 # ---------------------------------------------------------------------------
 
+def test_production_kdf_params_meet_owasp_defaults():
+    """The test session lowers encryption._KDF_PARAMS for speed; pin the
+    OWASP-class production defaults declared in config/encryption.py directly."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "_config_encryption_prod_defaults", encryption.__file__,
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module._KDF_PARAMS == {
+        "iterations": 3,
+        "memory_cost": 64 * 1024,
+        "lanes": 4,
+        "length": 32,
+    }
+
+
 def test_create_key_file_is_private_and_wraps_a_random_key(own_key):
     data = encryption.create_key_file("correct horse", own_key)
     assert own_key.exists()
