@@ -45,7 +45,12 @@ vi.mock('./AutoProjectHeader', () => ({
 vi.mock('./AutoProjectComposer', () => ({
   AutoProjectComposer: (props: NonNullable<typeof mocks.composerProps>) => {
     mocks.composerProps = props;
-    return <div data-testid="composer">{props.placeholder}</div>;
+    return (
+      <div data-testid="composer">
+        <textarea aria-label="Composer input" placeholder={props.placeholder} disabled={props.busy || props.disabled} />
+        {props.placeholder}
+      </div>
+    );
   },
 }));
 vi.mock('./AutoProjectUpdates', () => ({
@@ -369,5 +374,113 @@ describe('AutoProjectMainColumn composer routing', () => {
     expect(screen.getByText('This AutoProject is archived.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Unarchive' })).toBeTruthy();
     expect(screen.queryByTestId('composer')).toBeNull();
+  });
+});
+
+describe('AutoProjectMainColumn floating composer / working button', () => {
+  function stubScrollBoxes(boxes: { composerTop: number; updates: Record<string, number> }) {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const box = (top: number, height = 200) =>
+        ({ top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+      if (this.classList.contains('autoproject-page-scroller')) return box(0, 600);
+      if (this.classList.contains('autoproject-composer-block')) return box(boxes.composerTop, 120);
+      const id = (this as HTMLElement).dataset?.runId;
+      if (id && id in boxes.updates) return box(boxes.updates[id], 200);
+      return box(0, 0);
+    });
+  }
+
+  function setupScroller(container: HTMLElement): { scroller: HTMLElement; scrollTo: ReturnType<typeof vi.fn> } {
+    const scroller = container.querySelector('.autoproject-page-scroller') as HTMLElement;
+    Object.defineProperty(scroller, 'scrollHeight', { value: 2400, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { value: 600, configurable: true });
+    const scrollTo = vi.fn();
+    scroller.scrollTo = scrollTo;
+    return { scroller, scrollTo };
+  }
+
+  it('jumps to and focuses the composer when idle', () => {
+    stubScrollBoxes({ composerTop: 820, updates: { r1: 1000 } });
+    const { container } = render(<Column runs={runsView([run(1)], { hasOlder: false })} />);
+    const { scrollTo } = setupScroller(container);
+
+    const btn = screen.getByRole('button', { name: 'Jump to composer' });
+    fireEvent.click(btn);
+    // 820 - 12px margin = 808
+    expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 808 }));
+    expect(document.activeElement).toBe(screen.getByLabelText('Composer input'));
+  });
+
+  it('turns into an animated spinner while a run is working and scrolls to the latest update', () => {
+    stubScrollBoxes({ composerTop: 820, updates: { r1: 1300, r2: 1000 } });
+    const running = run(2, { status: 'running', result: null, finished_at: null });
+    const { container } = render(
+      <Column
+        runs={runsView([run(1), running], { hasOlder: false })}
+        autoproject={{ ...AUTOPROJECT, active_run: { id: 'r2', seq: 2, status: 'running' } } as AutoProject}
+      />,
+    );
+    const { scrollTo } = setupScroller(container);
+
+    const btn = screen.getByRole('button', { name: 'Working — jump to latest update' });
+    expect(btn.querySelector('.autoproject-floating-spinner')).toBeTruthy();
+    fireEvent.click(btn);
+    // Recent first: r2 is at the top (1000 - 12 = 988).
+    expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 988 }));
+  });
+
+  it('scrolls to the newest update in oldest-first order when working', () => {
+    localStorage.setItem('quest_autoproject_updates_order', 'oldest');
+    // The mock renders recent-first in DOM, so the last article is r1; oldest-first treats last DOM element as newest.
+    stubScrollBoxes({ composerTop: 820, updates: { r2: 1000, r1: 1500 } });
+    const running = run(2, { status: 'running', result: null, finished_at: null });
+    const { container } = render(
+      <Column
+        runs={runsView([run(1), running], { hasOlder: false })}
+        autoproject={{ ...AUTOPROJECT, active_run: { id: 'r2', seq: 2, status: 'running' } } as AutoProject}
+      />,
+    );
+    const { scrollTo } = setupScroller(container);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Working — jump to latest update' }));
+    expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 1488 }));
+  });
+
+  it('turns into the spinner while a fallback active_run is running before the run loads', () => {
+    stubScrollBoxes({ composerTop: 820, updates: { r1: 1000 } });
+    render(
+      <Column
+        runs={runsView([run(1)], { hasOlder: false })}
+        autoproject={{ ...AUTOPROJECT, active_run: { id: 'r9', seq: 9, status: 'running' } } as AutoProject}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Working — jump to latest update' })).toBeTruthy();
+  });
+
+  it('jumps to the composer when waiting on a pending question, and to the latest update when waiting on a card', () => {
+    const question: AutoProjectQuestion = {
+      handle_id: 'h1', question: 'Which option?', options: [], answer: null, status: 'pending', asked_at: null, answered_at: null,
+    };
+    stubScrollBoxes({ composerTop: 820, updates: { r2: 1050 } });
+    const waitingQuestion = run(2, { status: 'waiting', result: null, questions: [question] });
+    const { container, rerender } = render(
+      <Column runs={runsView([waitingQuestion], { hasOlder: false })} />,
+    );
+    const { scrollTo } = setupScroller(container);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to composer to answer' }));
+    expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 808 }));
+    expect(document.activeElement).toBe(screen.getByLabelText('Composer input'));
+
+    scrollTo.mockClear();
+    const waitingCard = run(2, { status: 'waiting', result: null, questions: [] });
+    rerender(<Column runs={runsView([waitingCard], { hasOlder: false })} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to latest update (needs your input)' }));
+    expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 1038 }));
+  });
+
+  it('omits the floating button on archived AutoProjects', () => {
+    render(<Column runs={runsView([run(1)], { hasOlder: false })} autoproject={{ ...AUTOPROJECT, archived: true }} />);
+    expect(screen.queryByRole('button', { name: /composer|latest update/i })).toBeNull();
   });
 });
