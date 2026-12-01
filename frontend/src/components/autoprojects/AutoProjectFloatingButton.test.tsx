@@ -5,7 +5,7 @@ import { AutoProjectFloatingButton } from './AutoProjectFloatingButton';
 afterEach(cleanup);
 
 describe('AutoProjectFloatingButton', () => {
-  it('renders a Composer button in idle mode and invokes onJumpToComposer', () => {
+  it('renders a New Request button in idle mode and invokes onJumpToComposer', () => {
     const onJumpToComposer = vi.fn();
     const onJumpToLatest = vi.fn();
     render(
@@ -15,8 +15,8 @@ describe('AutoProjectFloatingButton', () => {
         onJumpToLatest={onJumpToLatest}
       />,
     );
-    const btn = screen.getByRole('button', { name: 'Jump to composer' });
-    expect(btn.textContent).toBe('Composer');
+    const btn = screen.getByRole('button', { name: 'New Request — jump to composer' });
+    expect(btn.textContent).toBe('New Request');
     expect(btn.dataset.mode).toBe('composer');
     fireEvent.click(btn);
     expect(onJumpToComposer).toHaveBeenCalledTimes(1);

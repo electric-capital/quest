@@ -404,7 +404,7 @@ describe('AutoProjectMainColumn floating composer / working button', () => {
     const { container } = render(<Column runs={runsView([run(1)], { hasOlder: false })} />);
     const { scrollTo } = setupScroller(container);
 
-    const btn = screen.getByRole('button', { name: 'Jump to composer' });
+    const btn = screen.getByRole('button', { name: 'New Request — jump to composer' });
     fireEvent.click(btn);
     // 820 - 12px margin = 808
     expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 808 }));

@@ -1,4 +1,4 @@
-import { MessageSquare } from 'lucide-react'
+import { SquarePen } from 'lucide-react'
 import { QuestLogo } from '../QuestLogo'
 import './AutoProjectFloatingButton.css'
 
@@ -32,7 +32,7 @@ function buttonLabel(mode: AutoProjectFloatingButtonMode): string {
     case 'answer':
       return 'Jump to composer to answer'
     case 'composer':
-      return 'Jump to composer'
+      return 'New Request — jump to composer'
   }
 }
 
@@ -74,8 +74,8 @@ export function AutoProjectFloatingButton({
         </>
       ) : (
         <>
-          <MessageSquare size={15} className="autoproject-floating-icon" aria-hidden="true" />
-          <span>{mode === 'answer' ? 'Answer' : 'Composer'}</span>
+          <SquarePen size={15} className="autoproject-floating-icon" aria-hidden="true" />
+          <span>{mode === 'answer' ? 'Answer' : 'New Request'}</span>
           {mode === 'answer' && <span className="autoproject-floating-dot" aria-hidden="true" />}
         </>
       )}
