@@ -24,7 +24,10 @@ from config.plugins import PLUGINS_DIR
 
 from tests.db_support import isolated_db  # noqa: F401  (fixture, re-exported)
 from tests.plugin_support import plugin_fixture
-from tests.route_table_support import quest_route_table  # noqa: F401  (fixture, re-exported)
+from tests.route_table_support import (  # noqa: F401  (fixtures, re-exported)
+    quest_app_probe,
+    quest_route_table,
+)
 
 # The _example smoke plugin (never discovered in production -- the loader
 # skips _-prefixed directories, but plugin_fixture imports it directly) is
