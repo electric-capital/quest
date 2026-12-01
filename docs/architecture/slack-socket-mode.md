@@ -11,7 +11,7 @@ When the user replies in that thread, the Socket Mode worker resolves the row an
 ## Key Files
 
 - [`chat/slack_socket_mode.py`](../../chat/slack_socket_mode.py) -- Socket Mode client, lifespan hooks, DM filter, top-level/threaded dispatch, and the headless model-run coroutine (`_dispatch_slack_model_run`) that calls `run_conversation_turn` with `origin="slack"`
-- [`chat/slack_driven_runtime.py`](../../chat/slack_driven_runtime.py) -- Shared runtime state for in-flight Slack runs: `AsyncWebClient` reference, app reference for resume kicks, debounce buffer per `(channel, thread_ts)`, active-run registry, typing-indicator helper, and `shutdown()` drain. The debounce flush also publishes `wait_handle_resolved` on the user channel so any viewing web tab updates in place. Pending `slack_reply` wait-handle rows are NOT touched on shutdown -- they survive restart and resume from DB on next boot
+- [`chat/slack_driven_runtime.py`](../../chat/slack_driven_runtime.py) -- Shared runtime state for in-flight Slack runs: `AsyncWebClient` reference, app reference for resume kicks, debounce buffer per `(channel, thread_ts)`, active-run helpers delegating to `ConversationRunManager` (`chat/run_manager.py`), typing-indicator helper, and `shutdown()` drain. The debounce flush also publishes `wait_handle_resolved` on the user channel so any viewing web tab updates in place. Pending `slack_reply` wait-handle rows are NOT touched on shutdown -- they survive restart and resume from DB on next boot
 - [`chat/slack_conversation_store.py`](../../chat/slack_conversation_store.py) -- `slack_conversations` table access (`create_slack_conversation`, `get_slack_conversation`, `list_slack_conversations_for_user`)
 - [`chat/storage.py`](../../chat/storage.py) -- `ChatStorage.create_slack_conversation()` creates the Quest conversation row (with `origin="slack"`) plus its `slack_conversations` mapping and on-disk directory
 - [`chat/gemini_api/conversation.py`](../../chat/gemini_api/conversation.py) -- `run_conversation_turn(origin, slack_context, ...)` wires the Slack-only tool schema and the Slack system prompt branch; the `send_slack_reply_and_get_response` dispatch handler lives in `chat/gemini_api/turn_tools.py`
@@ -63,7 +63,7 @@ The handler classifies an accepted DM by whether its `thread_ts` is unset or equ
 1. `ChatStorage.create_slack_conversation()` creates a new conversation with `origin="slack"`, writes the initial `chat_history.json`, inserts the `conversations` row, and inserts the `slack_conversations` row keyed by `(slack_channel_id, slack_thread_ts=ts)`
 2. The user's message is appended to `chat_history.json`
 3. Best-effort typing indicator via `slack_driven_runtime.set_typing()`
-4. Kicks off `_dispatch_slack_model_run()` as an asyncio task registered with `slack_driven_runtime.register_run()`
+4. Kicks off `_dispatch_slack_model_run()` as an asyncio task reserved in `ConversationRunManager` (`chat/run_manager.py`) under `origin="slack"`
 
 **Threaded reply** -- `_handle_threaded_reply()`:
 1. Looks up the thread in `slack_conversations`; drops silently when the thread root is not tracked (e.g., a reply to a bot-authored message in an unrelated thread)
@@ -79,8 +79,8 @@ The handler classifies an accepted DM by whether its `thread_ts` is unset or equ
 `_dispatch_slack_model_run()` mirrors the pattern used by the scheduler (see [Scheduling Architecture](scheduling.md)) but with three Slack-specific knobs:
 
 - `origin="slack"` and `slack_context={"channel_id", "thread_ts"}` are passed to `run_conversation_turn` so the system prompt switches to Slack Reply Mode and the blocking tool knows where to post
-- Incremental flushing: the caller passes a shared `messages_out` list plus an `on_event` callback built from `make_flush_callback()` in `chat/_flush_helper.py`, which writes newly-appended structured messages to `chat_history.json` on the events in `FLUSH_EVENT_TYPES` (`tool_use`, `tool_result` and the other durable boundaries listed there). This is critical because the model suspends inside `send_slack_reply_and_get_response` for potentially hours -- without incremental flushing the web UI would show only the initial user message on refresh
-- Cancellation: the task is registered in `slack_driven_runtime._active_runs`; `shutdown()` cancels it, the coroutine catches `CancelledError`, flushes what it has, and re-raises
+- Incremental flushing and live mirroring: `_dispatch_slack_model_run()` drives `run_conversation_turn` through `RunHarness` (`chat/run_harness.py`), which flushes structured messages to `chat_history.json` on `FLUSH_EVENT_TYPES`, mirrors transient events onto the conversation bus, and emits paired `resume_started` / `send_message_finished` envelopes. This is critical because the model suspends inside `send_slack_reply_and_get_response` for potentially hours -- without incremental flushing the web UI would show only the initial user message on refresh
+- Cancellation: the task is tracked in `ConversationRunManager` (`chat/run_manager.py`); `shutdown()` or WS `stop` cancels it, and `RunHarness` saves interrupted SDK history, evicts the session, flushes, clears the typing indicator, and re-raises
 
 The conversation's model is read from `db/conversation_store.get_conversation_meta()` so threaded replies reuse the same model the conversation was first run with. The model for a newly-created Slack conversation is chosen by `_handle_top_level_dm()`; see [Per-User Default Model](#per-user-default-model) below.
 

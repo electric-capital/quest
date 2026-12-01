@@ -6,17 +6,119 @@ via ``tool_wait_handles`` rows in the DB; the resume path in
 conversation continues across a server restart.
 """
 
+import hashlib
+import json
 import logging
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# In-memory chat session store
+# In-memory chat session store (bounded LRU + TTL + config fingerprint)
 # ---------------------------------------------------------------------------
 
-_active_chats: dict[tuple[int, str], tuple[str, Any]] = {}
+# Maximum number of live SDK sessions retained in memory across all users.
+# Evicted sessions reload transparently from ``sdk_history.json`` on their
+# next turn.
+MAX_ACTIVE_CHATS = 128
+
+# Idle TTL (seconds) after which an untouched session is evicted on the next
+# lookup/insertion, preventing unbounded memory growth from abandoned chats.
+SESSION_TTL_SECONDS = 3600.0
+
+
+@dataclass
+class _SessionMeta:
+    """Fingerprint and recency metadata for one cached session."""
+
+    prompt_hash: str
+    tools_hash: str
+    thinking_effort: str | None
+    last_used_at: float
+
+
+_active_chats: OrderedDict[tuple[int, str], tuple[str, Any]] = OrderedDict()
+_chat_meta: dict[tuple[int, str], _SessionMeta] = {}
+
+
+def _hash_prompt(system_prompt: str | None) -> str:
+    return hashlib.sha256((system_prompt or "").encode("utf-8")).hexdigest()
+
+
+def _hash_tools(tools: Any) -> str:
+    try:
+        serialized = json.dumps(tools, sort_keys=True, default=str)
+    except Exception:
+        serialized = repr(tools)
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _conversation_is_running(conversation_id: str) -> bool:
+    try:
+        from chat.run_manager import run_manager
+        return run_manager.has_active_run(conversation_id)
+    except Exception:
+        return False
+
+
+def prune_expired_sessions(*, now: float | None = None) -> set[tuple[int, str]]:
+    """Evict sessions whose idle time exceeds :data:`SESSION_TTL_SECONDS`.
+
+    Conversations with an active run in :data:`chat.run_manager.run_manager`
+    are never evicted mid-turn. Returns the set of evicted ``(user_id, conv_id)``
+    keys.
+    """
+    current_time = time.monotonic() if now is None else now
+
+    # Drop orphaned metadata whose cache entry was cleared directly (e.g. tests).
+    for key in list(_chat_meta.keys()):
+        if key not in _active_chats:
+            _chat_meta.pop(key, None)
+
+    evicted: set[tuple[int, str]] = set()
+    if SESSION_TTL_SECONDS <= 0:
+        return evicted
+
+    for key in list(_active_chats.keys()):
+        meta = _chat_meta.get(key)
+        if meta is None:
+            continue
+        if current_time - meta.last_used_at > SESSION_TTL_SECONDS:
+            if _conversation_is_running(key[1]):
+                continue
+            _active_chats.pop(key, None)
+            _chat_meta.pop(key, None)
+            evicted.add(key)
+    return evicted
+
+
+def _evict_lru_if_needed(*, protect_key: tuple[int, str] | None = None) -> int:
+    """Enforce :data:`MAX_ACTIVE_CHATS` by evicting the least-recently-used idle entries."""
+    evicted = 0
+    while len(_active_chats) > MAX_ACTIVE_CHATS:
+        victim: tuple[int, str] | None = None
+        for key in _active_chats:
+            if key == protect_key:
+                continue
+            if not _conversation_is_running(key[1]):
+                victim = key
+                break
+        if victim is None:
+            # Fallback if every cached entry has an active run.
+            for key in _active_chats:
+                if key != protect_key:
+                    victim = key
+                    break
+        if victim is None:
+            break
+        _active_chats.pop(victim, None)
+        _chat_meta.pop(victim, None)
+        evicted += 1
+    return evicted
 
 
 def get_or_create_chat(
@@ -68,19 +170,51 @@ def get_or_create_chat(
         Session object (type varies by provider).
     """
     from chat.llm.config import get_provider_for_model
+    from chat.llm.tool_schemas import TOP_LEVEL_TOOLS
 
+    now = time.monotonic()
     key = (user_id, conversation_id)
+    session_tools = tools if tools is not None else TOP_LEVEL_TOOLS
+    prompt_hash = _hash_prompt(system_prompt)
+    tools_hash = _hash_tools(session_tools)
+
+    evicted = prune_expired_sessions(now=now)
+    if key in evicted and history is None and disk_history:
+        try:
+            target_provider_name = get_provider_for_model(model)
+        except ValueError:
+            target_provider_name = None
+        if target_provider_name and disk_provider == target_provider_name:
+            history = disk_history
+
     existing = _active_chats.get(key)
     if existing is not None:
         stored_model, session = existing
-        if stored_model == model:
+        meta = _chat_meta.get(key)
+        fingerprint_matches = (
+            meta is None
+            or (meta.prompt_hash == prompt_hash and meta.tools_hash == tools_hash)
+        )
+        if stored_model == model and fingerprint_matches:
             if _session_thinking_effort(session) == thinking_effort:
+                _active_chats.move_to_end(key)
+                if meta is not None:
+                    meta.last_used_at = now
                 return session
             if provider.set_thinking_effort(session, thinking_effort):
+                _active_chats.move_to_end(key)
+                if meta is not None:
+                    meta.thinking_effort = thinking_effort
+                    meta.last_used_at = now
                 return session
             logger.info(
                 "Thinking effort changed to %r for conversation %s; rebuilding session.",
                 thinking_effort, conversation_id,
+            )
+        elif stored_model == model:
+            logger.info(
+                "System prompt or tools changed for conversation %s; rebuilding session.",
+                conversation_id,
             )
         else:
             # Model changed — determine if old and new models use the same provider.
@@ -139,8 +273,8 @@ def get_or_create_chat(
                     conversation_id,
                 )
         del _active_chats[key]
-    from chat.llm.tool_schemas import TOP_LEVEL_TOOLS
-    session_tools = tools if tools is not None else TOP_LEVEL_TOOLS
+        _chat_meta.pop(key, None)
+
     loaded_history = None
     if history:
         loaded_history = provider.load_history(history)
@@ -165,6 +299,14 @@ def get_or_create_chat(
         thinking_effort=thinking_effort,
     )
     _active_chats[key] = (model, new_session)
+    _active_chats.move_to_end(key)
+    _chat_meta[key] = _SessionMeta(
+        prompt_hash=prompt_hash,
+        tools_hash=tools_hash,
+        thinking_effort=thinking_effort,
+        last_used_at=now,
+    )
+    _evict_lru_if_needed(protect_key=key)
     return new_session
 
 
@@ -215,6 +357,7 @@ def remove_chat_session(user_id: int, conversation_id: str) -> bool:
         True if a session was removed, False if none existed.
     """
     key = (user_id, conversation_id)
+    _chat_meta.pop(key, None)
     return _active_chats.pop(key, None) is not None
 
 
@@ -284,4 +427,5 @@ def invalidate_user_sessions(user_id: int) -> int:
     keys_to_remove = [k for k in _active_chats if k[0] == user_id]
     for key in keys_to_remove:
         del _active_chats[key]
+        _chat_meta.pop(key, None)
     return len(keys_to_remove)

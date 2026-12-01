@@ -21,7 +21,8 @@ from slack_sdk.web.async_client import AsyncWebClient
 
 from auth.config import load_slack_bot_token, load_slack_socket_mode_token
 from chat import slack_driven_runtime
-from chat._flush_helper import FLUSH_EVENT_TYPES, make_flush_callback
+from chat.run_harness import RunHarness, resolve_user_timezone
+from chat.run_manager import ActiveRun, run_manager
 from chat.slack_conversation_store import (
     get_slack_conversation,
 )
@@ -408,6 +409,16 @@ def _start_model_run(
         )
         return
 
+    entry = run_manager.reserve(
+        conversation_id, origin="slack", user_id=user["id"], streaming=False,
+    )
+    if entry is None:
+        logger.info(
+            "[slack-socket] Skipping dispatch: active run already holds conversation=%s",
+            conversation_id,
+        )
+        return
+
     task = asyncio.create_task(
         _dispatch_slack_model_run(
             app=app,
@@ -416,12 +427,10 @@ def _start_model_run(
             channel=channel,
             thread_ts=thread_ts,
             text=text,
+            run_entry=entry,
         )
     )
-    slack_driven_runtime.register_run(conversation_id, task)
-    task.add_done_callback(
-        lambda t, cid=conversation_id: slack_driven_runtime.unregister_run(cid)
-    )
+    run_manager.attach_task(entry, task, streaming=False)
 
 
 async def _dispatch_slack_model_run(
@@ -431,45 +440,27 @@ async def _dispatch_slack_model_run(
     channel: str,
     thread_ts: str,
     text: str,
+    *,
+    run_entry: ActiveRun | None = None,
 ) -> None:
-    """Run a headless Gemini/Claude turn for a Slack-driven conversation.
-
-    Mirrors chat/scheduler.py:_execute_scheduled_run but:
-    - Uses origin="slack" so the system prompt and tools reflect Slack mode.
-    - Passes slack_context so the send_slack_reply_and_get_response tool
-      knows where to post.
-    - Persists messages_out to chat_history.json incrementally as the
-      model produces structured events. Incremental persistence is
-      critical here because the model suspends inside
-      ``send_slack_reply_and_get_response`` awaiting the user's next
-      reply; without it the web UI would show only the initial user
-      message until the conversation eventually exits (which for a
-      long-running Slack thread may be hours or never).
-    """
+    """Run a headless LLM turn for a Slack-driven conversation via RunHarness."""
     from chat.gemini_api import run_conversation_turn
     from db.conversation_store import get_conversation_meta
 
-    meta = await get_conversation_meta(user["id"], conversation_id)
-    model = (meta or {}).get("model")
-
-    messages_out: list[dict] = []
-
-    _flush_new_messages, _ = make_flush_callback(
-        conversation_id, messages_out, log_prefix="[slack-socket]",
-    )
-
-    async def on_event(event: dict) -> None:
-        if event.get("type") in FLUSH_EVENT_TYPES:
-            await _flush_new_messages()
-
     suspended_for_slack_reply = False
-    try:
+
+    async def _drive(messages_out: list[dict], on_event) -> None:
+        nonlocal suspended_for_slack_reply
+        meta = await get_conversation_meta(user["id"], conversation_id)
+        model = (meta or {}).get("model")
+        user_tz = resolve_user_timezone(user)
+
         await run_conversation_turn(
             app=app,
             user=user,
             message=text,
             conversation_id=conversation_id,
-            timezone="UTC",
+            timezone=user_tz,
             model=model,
             on_event=on_event,
             messages_out=messages_out,
@@ -477,12 +468,8 @@ async def _dispatch_slack_model_run(
             slack_context={"channel_id": channel, "thread_ts": thread_ts},
         )
         # Detect a slack_reply suspend (run_conversation_turn swallows the
-        # sentinel into a normal return) by inspecting the saved
-        # transcript for a dangling send_slack_reply_and_get_response
-        # tool_use. If suspended, Slack already auto-cleared the typing
-        # indicator via chat.postMessage and we must not race the resume
-        # bucket. Otherwise, the run truly ended and we clear the
-        # indicator below to avoid a stale "Quest is working..." sticking.
+        # sentinel into a normal return) by inspecting the saved transcript
+        # for a dangling send_slack_reply_and_get_response tool_use.
         try:
             from chat.wait_handles.resume import (
                 _conversation_has_dangling_slack_reply,
@@ -492,54 +479,8 @@ async def _dispatch_slack_model_run(
             )
         except Exception:
             suspended_for_slack_reply = False
-    except asyncio.CancelledError:
-        logger.info(
-            "[slack-socket] Model run cancelled (conversation=%s)",
-            conversation_id,
-        )
-        # Save the in-memory SDK session history before the process tears
-        # down. Without this, a shutdown that cancels the run while the
-        # model is suspended inside send_slack_reply_and_get_response
-        # leaves sdk_history.json either absent or out of date, so the
-        # next user reply in this thread (on the restarted server) would
-        # rebuild an empty session. We use the same interrupted-save
-        # helper the web path uses so the cancellation marker keeps the
-        # assistant-role alternation valid.
-        try:
-            from chat.routes._helpers import _save_interrupted_sdk_history
-            from chat.gemini_api.session import remove_chat_session
-            _save_interrupted_sdk_history(
-                user["id"], conversation_id, messages_out,
-            )
-            # Discard the in-memory session so any follow-up turn in this
-            # process rebuilds cleanly from the just-saved sdk_history.json
-            # (mirrors the web-mode cancellation behaviour).
-            remove_chat_session(user["id"], conversation_id)
-        except Exception:
-            logger.exception(
-                "[slack-socket] Failed to save interrupted SDK history "
-                "(conversation=%s)",
-                conversation_id,
-            )
-        # Still persist what we have below, then re-raise.
-        raise
-    except Exception:
-        logger.exception(
-            "[slack-socket] Model run failed (conversation=%s, user=%s)",
-            conversation_id, user.get("email"),
-        )
-    finally:
-        try:
-            await _flush_new_messages()
-        except Exception:
-            logger.exception(
-                "[slack-socket] Final flush failed (conversation=%s)",
-                conversation_id,
-            )
-        # Clear the Slack typing indicator unless the model suspended on
-        # another slack_reply wait handle (in which case Slack already
-        # cleared it on the chat.postMessage and the resume task will
-        # re-set it when processing actually resumes).
+
+    async def _on_finally(_interrupted: bool, _run_failed: bool) -> None:
         if not suspended_for_slack_reply:
             try:
                 await slack_driven_runtime.set_typing(channel, thread_ts, "")
@@ -548,3 +489,19 @@ async def _dispatch_slack_model_run(
                     "[slack-socket] set_typing clear on dispatch end failed",
                     exc_info=True,
                 )
+
+    harness = RunHarness(
+        conversation_id=conversation_id,
+        user_id=user["id"],
+        log_prefix="[slack-socket]",
+        run_entry=run_entry,
+        publish_started=True,
+        publish_finished=True,
+        mirror_transient=True,
+        mark_unread=False,
+        cancel_wait_handles=True,
+        re_raise_cancel=True,
+        re_raise_error=False,
+        on_finally=_on_finally,
+    )
+    await harness.run(_drive)

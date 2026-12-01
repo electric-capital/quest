@@ -36,8 +36,8 @@ The scheduler runs as an asyncio background task within the FastAPI process, sta
 3. The scheduler sleeps for `POLL_INTERVAL_SECONDS` (30 seconds) between poll cycles
 4. On FastAPI shutdown (Ctrl+C, SIGTERM, or admin-triggered shutdown via `POST /app/api/admin/shutdown`):
    - The scheduler loop task is cancelled
-   - All in-progress execution tasks tracked in `_active_execution_tasks` are cancelled via `scheduler.shutdown()`
-   - `_execute_scheduled_run()` handles `CancelledError` by marking the ledger row `interrupted`, persisting partial output plus an interruption notice, and re-raising
+   - All in-progress execution tasks tracked in `ConversationRunManager` (`chat/run_manager.py`) are cancelled and drained via `run_manager.shutdown_all()` (and `scheduler.shutdown()` delegates to `run_manager.shutdown_all(origins={"scheduler"})`)
+   - `_execute_scheduled_run()` runs via `RunHarness` (`chat/run_harness.py`), handling `CancelledError` by marking the ledger row `interrupted` on shutdown (or `failed` on user `stop`), persisting partial output plus an interruption notice, evicting the session, and re-raising
 
 ### Poll Cycle
 
@@ -47,7 +47,7 @@ Each poll cycle in `_poll_and_execute()`:
 2. Retries eligible interrupted runs (`_retry_interrupted_runs()`)
 3. Queries `list_enabled_schedules()` to get all enabled schedules with their routine data
 4. Checks each schedule: `_check_anchored()` for daily / weekly / hourly, `_check_interval()` for every_n_minutes. A schedule whose routine is paused is passed over instead -- any routine in an archived project (`project_archived` on the routine summary, see [Projects](projects.md)), via `_schedule_paused_reason()` / `_skip_paused_schedule()`: no run, no ledger row, an anchored `next_due_at` moves to the next occurrence so nothing is caught up when the pause lifts, and interrupted runs are not retried meanwhile
-5. A due occurrence is first **claimed** (`claim_occurrence()` in `db/schedule_store.py`: one transaction inserts the `running` ledger row, sets `is_running` + `last_run_started_at`, and advances `next_due_at`), then `_execute_scheduled_run()` is spawned as an independent asyncio task (tracked in `_active_execution_tasks` so it can be cancelled during shutdown)
+5. A due occurrence is first **claimed** (`claim_occurrence()` in `db/schedule_store.py`: one transaction inserts the `running` ledger row, sets `is_running` + `last_run_started_at`, and advances `next_due_at`), then `_execute_scheduled_run()` is spawned as an independent asyncio task tracked in `ConversationRunManager` (`chat/run_manager.py`) and driven through `RunHarness` (`chat/run_harness.py`) so viewing tabs observe live streaming, `run_active: true`, mutual exclusion, and `stop` cancellation
 
 ### Due-Checking Logic
 
@@ -187,7 +187,7 @@ A second restart during the retry is more likely a problem with the run than bad
 Historical: the scheduler used to compare against `daily_time_utc`. It now fires from `next_due_at`; `daily_time_utc` stays as an informational API field and is kept current across DST by the daily reconversion.
 
 **Why fire-and-forget for scheduled run execution?**
-Each scheduled run is spawned as an independent asyncio task so the scheduler loop continues polling without waiting for Gemini to complete. This allows multiple runs to execute concurrently. Tasks are tracked in `_active_execution_tasks` so they can be cleanly cancelled during server shutdown (both Ctrl+C and admin-triggered).
+Each scheduled run is spawned as an independent asyncio task so the scheduler loop continues polling without waiting for the model to complete. This allows multiple runs to execute concurrently. Tasks are tracked in `ConversationRunManager` (`chat/run_manager.py`) so viewing tabs see live streaming and `stop` works consistently, and so runs are drained cleanly during server shutdown (both Ctrl+C and admin-triggered).
 
 **Why create headless conversations instead of a separate execution model?**
 Scheduled runs create real conversations that appear in the project's sidebar, grouped under the routine that created them (via `routine_id`). This reuses the existing conversation infrastructure (message persistence, workspace access, skill auto-loads) and gives users visibility into what the scheduler produced.

@@ -26,28 +26,26 @@ import asyncio
 import logging
 from typing import Optional
 
-from chat._flush_helper import FLUSH_EVENT_TYPES, FlushFn, make_flush_callback
-from chat.storage import utc_timestamp
+from chat._flush_helper import make_flush_callback
+from chat.run_harness import RunHarness, resolve_user_timezone
+from chat.run_manager import ActiveRun, run_manager
 
 logger = logging.getLogger(__name__)
-
-
-# Active resume tasks keyed by conversation_id, so we don't double-fire
-# if the user clicks Accept on multiple stale cards in quick succession
-# or if two REST callers race on the same handle resolution.
-_active_resumes: dict[str, asyncio.Task] = {}
 
 
 def get_active_resume(conversation_id: str) -> Optional[asyncio.Task]:
     """Return the in-flight resume task for a conversation, if any.
 
-    Used by the WS ``stop`` handler: the FE shows the same stop button
-    during a headless resume as during a send, so stop must be able to
-    cancel the resume task too.
+    Delegates to :data:`chat.run_manager.run_manager`.
     """
-    task = _active_resumes.get(conversation_id)
-    if task is not None and not task.done():
-        return task
+    entry = run_manager.get_run(conversation_id)
+    if (
+        entry is not None
+        and entry.origin == "resume"
+        and entry.task is not None
+        and not entry.task.done()
+    ):
+        return entry.task
     return None
 
 
@@ -56,22 +54,14 @@ def is_resuming(conversation_id: str) -> bool:
     return get_active_resume(conversation_id) is not None
 
 
-# Conversations whose resume task has passed the hold gates and published
-# ``resume_started`` -- i.e. is actually streaming. A held resume (sibling
-# cards still pending, or a stopped card) sits in ``_active_resumes`` for a
-# moment without ever emitting the paired lifecycle envelopes, so the WS
-# ``run_active`` report must not count it as live: a client that latched a
-# streaming state on it would wait for a ``send_message_finished`` that
-# never comes.
-_streaming_resumes: set[str] = set()
-
-
 def is_resume_streaming(conversation_id: str) -> bool:
     """True while a resume run is streaming on this conversation (between
     its ``resume_started`` and ``send_message_finished`` publishes)."""
+    entry = run_manager.get_run(conversation_id)
     return (
-        conversation_id in _streaming_resumes
-        and get_active_resume(conversation_id) is not None
+        entry is not None
+        and entry.origin == "resume"
+        and entry.is_streaming_live()
     )
 
 
@@ -245,38 +235,42 @@ async def _stopped_handle_ids(
     return stopped
 
 
+def _routine_already_completed(conversation_id: str) -> bool:
+    """True if the conversation's saved transcript already contains a
+    ``routine_completed`` tool call (so a resumed card belongs to a later
+    user follow-up rather than the initial routine run)."""
+    from chat.routine_runs import routine_completed_called
+    from chat.storage import ChatStorage
+
+    try:
+        data = ChatStorage.get_conversation(conversation_id) or {}
+        messages = data.get("messages") or []
+    except Exception:
+        return False
+    return isinstance(messages, list) and routine_completed_called(messages)
+
+
 async def _run_resume(
-    app, user: dict, conversation_id: str,
+    app,
+    user: dict,
+    conversation_id: str,
+    *,
+    run_entry: Optional[ActiveRun] = None,
 ) -> None:
     """Drive one ``run_conversation_turn`` continuation with no fresh user input.
 
-    Picks up the conversation's stored ``origin`` so a Slack-driven
-    conversation resumes with ``origin="slack"`` and the right
-    ``slack_context`` -- otherwise the model would re-enter with web tools
-    and have no way to reply to the user in Slack after closing the
-    dangling ``send_slack_reply_and_get_response`` tool_use.
-
-    Publishes the same run-lifecycle envelopes as a WS send --
-    ``resume_started`` at the top, ``send_message_finished`` in the
-    ``finally`` -- and mirrors transient events (text deltas, sub-agent
-    updates) on the conversation channel, so viewing tabs render the
-    resumed run live and hold the composer in the streaming/stop state
-    until it ends. The two lifecycle publishes are paired inside this
-    coroutine: a task cancelled before its first tick emits neither, so a
-    client can never latch a streaming state that no terminal event will
-    clear.
+    Picks up the conversation's stored ``origin``, ``thinking_effort``,
+    routine/AutoProject drivers, and the user's configured timezone so a
+    resumed turn preserves the original run's full configuration.
     """
     from chat.gemini_api import run_conversation_turn
-    from chat.realtime.bus import bus
-    from chat.realtime.socket import _publish_transient_event
     from db.conversation_store import get_conversation_meta
 
     # Multi-card gate: hold the continuation while any sibling card of a
     # parallel card batch (approval, connect, AutoProject question) is still
     # pending. Best-effort -- a failing check falls through to the
-    # pre-gate behavior. Runs
-    # BEFORE ``resume_started`` so a held resume publishes nothing and the
-    # composer stays locked on the remaining pending_wait_handles.
+    # pre-gate behavior. Runs BEFORE RunHarness so a held resume publishes
+    # nothing and the composer stays locked on the remaining handles.
     try:
         still_pending = await _unresolved_blocking_handle_ids(
             user["id"], conversation_id,
@@ -313,35 +307,28 @@ async def _run_resume(
         )
         return
 
-    # Mark the run live BEFORE ``resume_started`` goes out so a subscribe
-    # ack computed after that publish reports ``run_active: true``.
-    _streaming_resumes.add(conversation_id)
-    try:
-        bus.publish_to_conversation(conversation_id, {
-            "type": "resume_started",
-            "conversation_id": conversation_id,
-        })
-    except Exception:
-        logger.debug(
-            "[wait-resume] publish resume_started failed (conversation=%s)",
-            conversation_id, exc_info=True,
-        )
-
-    messages_out: list[dict] = []
-    _flush: Optional[FlushFn] = None
-    interrupted = False
-    run_failed = False
     origin = "web"
     slack_context: Optional[dict] = None
     suspended_for_slack_reply = False
+    final_autoproject_run: Optional[dict] = None
 
-    try:
+    def _should_evict_session() -> bool:
+        if final_autoproject_run is None:
+            return False
+        from chat.autoprojects.constants import AUTOPROJECT_RUN_FINISHED_STATUSES
+        return final_autoproject_run.get("status") in AUTOPROJECT_RUN_FINISHED_STATUSES
+
+    async def _drive(messages_out: list[dict], on_event) -> None:
+        nonlocal origin, slack_context, suspended_for_slack_reply, final_autoproject_run
+
         meta = await get_conversation_meta(user["id"], conversation_id)
         model = (meta or {}).get("model")
+        thinking_effort = (meta or {}).get("thinking_effort")
         project_id = (meta or {}).get("project_id")
         routine_id = (meta or {}).get("routine_id")
         autoproject_id = (meta or {}).get("autoproject_id")
         origin = (meta or {}).get("origin") or "web"
+        user_tz = resolve_user_timezone(user)
 
         if origin == "slack":
             try:
@@ -362,10 +349,6 @@ async def _run_resume(
                     "thread_ts": slack_row.get("slack_thread_ts", ""),
                 }
             else:
-                # No row to recover Slack thread coordinates -- the model has
-                # nowhere to post its next reply, so dropping back to web mode
-                # would still leave the conversation broken. Log loudly and
-                # bail; the Socket Mode path will retry on the next user reply.
                 logger.error(
                     "[wait-resume] origin=slack but no slack_conversations row "
                     "found for conversation %s; cannot dispatch Slack resume",
@@ -373,24 +356,7 @@ async def _run_resume(
                 )
                 return
 
-        # Slack-driven runs need to be tracked in slack_driven_runtime's
-        # _active_runs registry so Socket Mode's is_run_active check sees the
-        # in-flight resume (otherwise a fresh user reply mid-resume would
-        # double-dispatch a parallel turn against the same conversation).
-        if origin == "slack":
             from chat import slack_driven_runtime
-            current_task = asyncio.current_task()
-            if current_task is not None:
-                slack_driven_runtime.register_run(conversation_id, current_task)
-                current_task.add_done_callback(
-                    lambda t, cid=conversation_id: slack_driven_runtime.unregister_run(cid)
-                )
-            # Re-assert the typing indicator now that processing is actually
-            # resuming (Slack auto-cleared it when the bot posted the previous
-            # reply, and we deliberately did NOT re-set it before the suspend
-            # so the user-wait period showed no stale "working" status). This
-            # mirrors the legacy await_user_reply path that called set_typing
-            # right after the user's reply unblocked the future.
             if slack_context is not None:
                 try:
                     await slack_driven_runtime.set_typing(
@@ -405,9 +371,7 @@ async def _run_resume(
                     )
 
         # Load per-conversation flags so a resumed turn honors the same opt-in
-        # behaviors (e.g. nested_subagents) as the original turn. Flags are set at
-        # the start of the conversation and read from the DB on every turn; the
-        # resume path has no ``meta`` dict so it queries directly. Best-effort.
+        # behaviors (e.g. nested_subagents) as the original turn. Best-effort.
         from db.conversation_store import get_conversation_flags
         try:
             resumed_flags = await get_conversation_flags(conversation_id)
@@ -418,53 +382,27 @@ async def _run_resume(
             )
             resumed_flags = []
 
-        _flush, _ = make_flush_callback(
-            conversation_id, messages_out, log_prefix="[wait-resume]",
-        )
-        flush = _flush
-
-        async def _on_event(event: dict) -> None:
-            if event.get("type") in FLUSH_EVENT_TYPES:
-                await flush()
-            # Transient mirroring on the conversation channel (text deltas,
-            # sub-agent updates), same as the WS send path, so viewing tabs
-            # stream the resumed run live instead of only seeing durable
-            # message_appended boundaries.
-            try:
-                _publish_transient_event(conversation_id, event)
-            except Exception:
-                logger.debug(
-                    "[wait-resume] publish_transient_event failed "
-                    "(conversation=%s, type=%s)",
-                    conversation_id, event.get("type"),
-                    exc_info=True,
-                )
-
         async def run_turn(message: str) -> None:
             await run_conversation_turn(
                 app=app,
                 user=user,
                 message=message,
                 conversation_id=conversation_id,
-                timezone="UTC",
+                timezone=user_tz,
                 model=model,
-                on_event=_on_event,
+                on_event=on_event,
                 messages_out=messages_out,
                 project_id=project_id,
                 routine_id=routine_id,
                 origin=origin,
                 slack_context=slack_context,
                 flags=resumed_flags or None,
+                thinking_effort=thinking_effort,
                 autoproject_id=autoproject_id,
             )
 
         autoproject_run: Optional[dict] = None
         if autoproject_id:
-            # An AutoProject run's resume turn goes through its driver, which
-            # moves the run back to ``running``, sets its status from how
-            # the turn ended (and nudges a run that ended without
-            # complete_autoproject_run), and runs no turn at all for a run that
-            # already finished (a card approved after a Stop).
             from db.autoproject_store import get_run_by_conversation
             autoproject_run = await get_run_by_conversation(conversation_id)
             if autoproject_run is None:
@@ -472,27 +410,31 @@ async def _run_resume(
                     "[wait-resume] AutoProject conversation %s has no run row; "
                     "resuming without the AutoProject run driver", conversation_id,
                 )
+
         if autoproject_run is not None:
             from chat.autoprojects.runs import drive_autoproject_run
-            await drive_autoproject_run(
+            final_autoproject_run = await drive_autoproject_run(
                 run_turn,
                 run=autoproject_run,
                 prompt=None,
                 messages_out=messages_out,
-                on_event=_on_event,
+                on_event=on_event,
                 log_prefix="[wait-resume]",
                 user=user,
             )
+        elif routine_id and not _routine_already_completed(conversation_id):
+            from chat.routine_runs import drive_routine_run
+            await drive_routine_run(
+                run_turn,
+                prompt="",
+                messages_out=messages_out,
+                on_event=on_event,
+                conversation_id=conversation_id,
+                log_prefix="[wait-resume]",
+            )
         else:
             await run_turn("")
-        # Detect a slack_reply suspend by inspecting the saved transcript:
-        # run_conversation_turn converts SuspendForSlackReply into a normal return,
-        # so the dispatcher cannot tell apart "model finished" from "model
-        # suspended awaiting user reply" by the return alone. A dangling
-        # send_slack_reply_and_get_response tool_use on disk means the latter,
-        # in which case Slack already auto-cleared the typing indicator on
-        # the chat.postMessage and we must NOT re-clear it (clearing is fine
-        # only when the run truly ended, which is what we use it for below).
+
         if origin == "slack":
             try:
                 suspended_for_slack_reply = (
@@ -500,63 +442,8 @@ async def _run_resume(
                 )
             except Exception:
                 suspended_for_slack_reply = False
-    except asyncio.CancelledError:
-        interrupted = True
-        logger.info(
-            "[wait-resume] Resume task cancelled (conversation=%s)",
-            conversation_id,
-        )
-        try:
-            from chat.routes._helpers import _save_interrupted_sdk_history
-            from chat.gemini_api.session import remove_chat_session
-            _save_interrupted_sdk_history(
-                user["id"], conversation_id, messages_out,
-            )
-            remove_chat_session(user["id"], conversation_id)
-        except Exception:
-            logger.exception(
-                "[wait-resume] Failed to save interrupted SDK history "
-                "(conversation=%s)", conversation_id,
-            )
-        raise
-    except Exception:
-        run_failed = True
-        logger.exception(
-            "[wait-resume] run_conversation_turn failed (conversation=%s)",
-            conversation_id,
-        )
-    finally:
-        if interrupted and _flush is not None:
-            # Durable marker mirroring the send path's stop handling, so a
-            # stopped resume shows "interrupted" after a reload too.
-            messages_out.append({
-                "type": "interrupted",
-                "timestamp": utc_timestamp(),
-            })
-        if _flush is not None:
-            try:
-                await _flush()
-            except Exception:
-                logger.exception(
-                    "[wait-resume] Final flush failed (conversation=%s)",
-                    conversation_id,
-                )
-            # Same rule as the WS send path: a run that ended on its own
-            # leaves the conversation unread, a stopped one does not. A
-            # resume continues the run that suspended, so it is never
-            # user-started (a routine's own run stays read). Kept before
-            # the terminal publish, which must be followed by no await
-            # (see the ``_streaming_resumes`` note below).
-            if not interrupted:
-                from chat.unread import mark_unread_after_run
-                await mark_unread_after_run(conversation_id, user_started=False)
-        # Clear the Slack typing indicator now that this resume task has
-        # finished, EXCEPT when the model suspended again on another
-        # send_slack_reply_and_get_response (in which case Slack already
-        # cleared it on the chat.postMessage and we should not race the
-        # suspend bucket). For natural turn-end / errors / cancellations,
-        # clearing prevents the stale "Quest is working..." indicator that
-        # would otherwise persist until the next user message.
+
+    async def _on_finally(_interrupted: bool, _run_failed: bool) -> None:
         if origin == "slack" and not suspended_for_slack_reply and slack_context is not None:
             try:
                 from chat import slack_driven_runtime
@@ -570,39 +457,25 @@ async def _run_resume(
                     "[wait-resume] set_typing clear on resume end failed",
                     exc_info=True,
                 )
-        # Terminal lifecycle envelope for every subscribed tab -- same type
-        # as the WS send path so the FE drains its streaming buffer and
-        # re-enables the composer through one code path.
-        try:
-            bus.publish_to_conversation(conversation_id, {
-                "type": "send_message_finished",
-                "conversation_id": conversation_id,
-                "interrupted": interrupted,
-                "error": run_failed,
-            })
-        except Exception:
-            logger.debug(
-                "[wait-resume] publish send_message_finished failed "
-                "(conversation=%s)", conversation_id, exc_info=True,
-            )
-        # Same event-loop step as the publish above: nothing may await
-        # between the two, so a subscribe ack never sees a finished run
-        # as live (``is_resume_streaming``).
-        _streaming_resumes.discard(conversation_id)
 
-
-def _rekick_when_done(
-    blocker: asyncio.Task, app, user: dict, conversation_id: str,
-) -> None:
-    """Re-run :func:`maybe_kick_resume` once ``blocker`` completes.
-
-    The re-entry re-checks ``_conversation_has_dangling_wait``, so this
-    is a no-op when the blocking run already closed the dangling
-    tool_use itself.
-    """
-    blocker.add_done_callback(
-        lambda _t: maybe_kick_resume(app, user, conversation_id)
+    harness = RunHarness(
+        conversation_id=conversation_id,
+        user_id=user["id"],
+        log_prefix="[wait-resume]",
+        run_entry=run_entry,
+        publish_started=True,
+        publish_finished=True,
+        mirror_transient=True,
+        mark_unread=True,
+        user_started=False,
+        cancel_wait_handles=True,
+        evict_session=_should_evict_session,
+        re_raise_cancel=True,
+        re_raise_error=False,
+        on_finally=_on_finally,
+        make_flush=make_flush_callback,
     )
+    await harness.run(_drive)
 
 
 def maybe_kick_resume(
@@ -610,50 +483,44 @@ def maybe_kick_resume(
 ) -> Optional[asyncio.Task]:
     """Start a headless resume task if one is not already running.
 
-    Returns the task (newly created or pre-existing), or None when no
-    resume is appropriate (e.g. saved history has no dangling
-    wait_for_handles, so there is nothing to drive).
+    Returns the task (newly created or pre-existing resume task), or None
+    when deferred behind another active run or when no resume is
+    appropriate (e.g. saved history has no dangling wait_for_handles).
 
     Safe to call from any HTTP handler: the heavy work runs on the asyncio
     loop after the request returns.
     """
-    existing = _active_resumes.get(conversation_id)
-    if existing is not None and not existing.done():
-        # The in-flight resume may be about to finish WITHOUT seeing the
-        # handle that was just resolved (e.g. the user approved the next
-        # card while the previous resume task was still unwinding from
-        # its suspend). Re-check once it completes so that resolution is
-        # never silently dropped.
-        _rekick_when_done(existing, app, user, conversation_id)
-        return existing
-
-    # Cross-guard against an in-flight WS send run: both paths drive
-    # run_conversation_turn over the same shared in-memory session, and
-    # concurrent appends interleave messages, orphaning tool_use blocks
-    # (every later Anthropic call then 400s). Defer until the send
-    # completes; the re-entry no-ops if the send run itself closed the
-    # dangling tool_use.
-    try:
-        from chat.realtime.socket import get_active_send_run
-        send_task = get_active_send_run(conversation_id)
-    except Exception:
-        send_task = None
-    if send_task is not None:
-        logger.info(
-            "[wait-resume] Send run active for conversation %s; deferring "
-            "resume until it completes", conversation_id,
+    existing = run_manager.get_run(conversation_id)
+    if existing is not None:
+        # Defer until the active run (whether another resume, a WS send, a
+        # scheduled routine, or a Slack turn) finishes, then re-check so a
+        # resolution arriving mid-unwind is never dropped.
+        run_manager.add_done_callback(
+            conversation_id,
+            lambda: maybe_kick_resume(app, user, conversation_id),
         )
-        _rekick_when_done(send_task, app, user, conversation_id)
+        if existing.origin == "resume":
+            return existing.task
+        logger.info(
+            "[wait-resume] Run (%s) active for conversation %s; deferring "
+            "resume until it completes",
+            existing.origin, conversation_id,
+        )
         return None
 
     if not _conversation_has_dangling_wait(conversation_id):
         return None
 
-    task = asyncio.create_task(_run_resume(app, user, conversation_id))
-    _active_resumes[conversation_id] = task
-    task.add_done_callback(
-        lambda t, cid=conversation_id: _active_resumes.pop(cid, None)
+    entry = run_manager.reserve(
+        conversation_id, origin="resume", user_id=user["id"], streaming=False,
     )
+    if entry is None:
+        return None
+
+    task = asyncio.create_task(
+        _run_resume(app, user, conversation_id, run_entry=entry)
+    )
+    run_manager.attach_task(entry, task, streaming=False)
     logger.info(
         "[wait-resume] Kicked headless resume for conversation %s",
         conversation_id,

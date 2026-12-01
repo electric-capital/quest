@@ -42,6 +42,8 @@ from db.user_store import get_user_by_api_key, get_user_by_id
 from chat.auth import check_user_allowed
 from chat.realtime.bus import SubscriberQueue, bus
 from chat.realtime.replay_buffer import replay_buffer
+from chat.run_harness import RunHarness, resolve_user_timezone
+from chat.run_manager import ActiveRun, run_manager
 from chat._flush_helper import FLUSH_EVENT_TYPES, make_flush_callback
 from chat.gemini_api import (
     cancel_pending_wait_handles_for_conversation,
@@ -99,9 +101,8 @@ class _Connection:
         # deadline; explicit ``unsubscribe`` removes immediately.
         self.conversation_subs: dict[str, float] = {}
         # In-flight model run tasks owned by this connection, keyed by
-        # conversation_id. Used by ``stop`` to cancel only the run started
-        # from this connection (the cross-tab send lock is enforced at the
-        # module level by ``_active_send_runs``).
+        # conversation_id. Cross-tab and cross-origin mutual exclusion is
+        # enforced by ``chat.run_manager.run_manager``.
         self.send_tasks: dict[str, asyncio.Task] = {}
         # Timestamps for heartbeat / auth revalidation.
         self.last_pong_at: float = time.monotonic()
@@ -111,81 +112,45 @@ class _Connection:
         self.shutdown: asyncio.Event = asyncio.Event()
 
 
-# Module-level per-conversation send registry. The presence of an in-flight
-# task in this map blocks a second tab's ``send_message`` for the same
-# conversation; the rejected sender gets ``send_message_rejected`` and the
-# composer can re-enable when it observes a ``message_appended`` from the
-# winning run. Cleared on task completion (success, error, or cancel).
-_active_send_runs: dict[str, asyncio.Task] = {}
-
-
 def get_active_send_run(conversation_id: str) -> Optional[asyncio.Task]:
     """Return the in-flight WS send task for a conversation, if any.
 
-    Used by ``chat.wait_handles.resume`` as the other half of the
-    send-vs-resume cross-guard: a headless resume must not start while a
-    send run is driving the same shared in-memory session.
+    Delegates to :data:`chat.run_manager.run_manager`.
     """
-    task = _active_send_runs.get(conversation_id)
-    if task is not None and not task.done():
-        return task
+    entry = run_manager.get_run(conversation_id)
+    if (
+        entry is not None
+        and entry.origin == "web"
+        and entry.task is not None
+        and not entry.task.done()
+    ):
+        return entry.task
     return None
 
 
 def cancel_conversation_runs(conversation_id: str) -> list[asyncio.Task]:
-    """Cancel every in-flight model run of a conversation: the WS send run
-    and the headless wait-handle resume (the continuation after an
-    approval, a connect card or an AutoProject question).
+    """Cancel any in-flight model run of a conversation regardless of origin
+    (WS send, headless wait-handle resume, scheduled routine, Slack run,
+    cross-user subagent, or inference API run).
 
     Returns the asyncio tasks it cancelled, so a caller about to delete the
     conversation can await them (a cancelled turn still flushes its
     transcript on the way out). Wait handles are not touched: the caller
     cancels those. Used by the WS ``stop`` op and the AutoProject deletes.
     """
-    cancelled: list[asyncio.Task] = []
-    task = _active_send_runs.get(conversation_id)
-    if task is not None and not task.done():
-        task.cancel()
-        cancelled.append(task)
-    try:
-        from chat.wait_handles import resume as wait_resume
-        resume_task = wait_resume.get_active_resume(conversation_id)
-    except Exception:
-        resume_task = None
-    if resume_task is not None:
-        resume_task.cancel()
-        cancelled.append(resume_task)
-    return cancelled
+    return run_manager.cancel_run(conversation_id, reason="user_stop")
 
 
 def is_run_active(conversation_id: str) -> bool:
-    """True while a model run is streaming on this conversation.
+    """True while a model run is actively streaming on this conversation.
 
-    Covers the WS ``send_message`` run and a headless wait-handle resume
-    that has passed its hold gates (``chat.wait_handles.resume``). Reported
-    as ``run_active`` on every ``subscribed`` ack so a client that (re)opens
-    the channel can reconcile its streaming state: the run-lifecycle
-    envelopes (``resume_started`` / ``send_message_finished``) are
-    transient, so one published while the client's socket was down is
-    gone -- without this field a tab that reconnects across the end of a
-    run keeps its "generating" spinner and locked composer until reload.
-
-    Both registries drop a run in the same event-loop step that publishes
-    its ``send_message_finished`` (no await between the publish and the
-    task returning), so an ack computed after that publish never reports a
-    finished run as live.
+    Delegates to :data:`chat.run_manager.run_manager`, covering every run
+    kind (WS sends, wait-handle resumes that have passed their hold gates,
+    scheduled routines, Slack runs, cross-user subagents, and inference API
+    runs). Reported as ``run_active`` on every ``subscribed`` ack so a
+    client that (re)opens the channel can reconcile its streaming state.
     """
-    if get_active_send_run(conversation_id) is not None:
-        return True
-    try:
-        from chat.wait_handles import resume as wait_resume
-        return wait_resume.is_resume_streaming(conversation_id)
-    except Exception:
-        logger.debug(
-            "[realtime] resume liveness check failed (conversation=%s)",
-            conversation_id, exc_info=True,
-        )
-        return False
+    return run_manager.is_run_active(conversation_id)
 
 
 @router.websocket("/stream")
@@ -689,12 +654,11 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
         })
         return
 
-    # Cross-user subagent conversations are read-only for their owner: the
-    # loop is driven headlessly by chat/user_subagent.py and interaction
-    # happens only through the subagent_return approval card. Inference API
-    # conversations (driven headlessly by chat/inference_api.py behind a
-    # single blocking HTTP request) are likewise read-only transcripts.
-    if (meta.get("origin") or "web") in ("user_subagent", "inference_api"):
+    # Cross-user subagent conversations (chat/user_subagent.py), inference API
+    # conversations (chat/inference_api.py), and Slack-driven conversations
+    # (chat/slack_socket_mode.py) are read-only in the web UI: their loops are
+    # driven headlessly by their own runtimes and must never accept WS sends.
+    if (meta.get("origin") or "web") in ("user_subagent", "inference_api", "slack"):
         await _send_to_client(conn, {
             "type": "send_message_rejected",
             "conversation_id": conv_id,
@@ -750,11 +714,15 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
                 })
                 return
 
-    # Per-conversation send lock: a second tab racing the same send must
-    # be told no rather than smashing chat_history.json + sdk_history.json
-    # twice.
-    existing = _active_send_runs.get(conv_id)
-    if existing is not None and not existing.done():
+    # Atomic per-conversation reservation BEFORE crossing any subsequent
+    # ``await`` (attachments resume check, expensive-resume gate, flag
+    # persistence, AutoProject run start, message append, fresh user reload).
+    # Closes the send-lock TOCTOU race across tabs and against every other
+    # run origin (wait-handle resumes, scheduled routines, etc.).
+    reservation = run_manager.reserve(
+        conv_id, origin="web", user_id=conn.user_id, streaming=False,
+    )
+    if reservation is None:
         await _send_to_client(conn, {
             "type": "send_message_rejected",
             "conversation_id": conv_id,
@@ -762,299 +730,285 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
         })
         return
 
-    # Cross-guard against a headless wait-handle resume: approving an
-    # action request kicks a background run on this same conversation
-    # (chat/wait_handles/resume.py) and the composer unlocks the moment
-    # the handle resolves, so a user send can land while that resume is
-    # still streaming. Both runs would append to the same in-memory
-    # session; interleaved appends orphan tool_use blocks and every
-    # later Anthropic call is rejected with a 400. Reject exactly like
-    # a concurrent tab send.
-    from chat.wait_handles import resume as wait_resume
-    if wait_resume.is_resuming(conv_id):
-        await _send_to_client(conn, {
-            "type": "send_message_rejected",
-            "conversation_id": conv_id,
-            "reason": "already_running",
-        })
-        return
+    task_attached = False
+    try:
+        # Reject attachments-during-resume: a pasted-image send into a
+        # conversation with a dangling tool_use would need to be folded into
+        # the synthesized tool_results, which is delicate and out of scope.
+        # An AutoProject run takes one message only, so neither this check nor the
+        # expensive-resume gate below applies to it: a second message must be
+        # refused as ``autoproject_run_single_message`` by ``start_run``.
+        if attachments and not autoproject_id:
+            try:
+                from chat.gemini_api.history import _load_sdk_history
+                from chat.llm.config import get_provider_for_model, get_provider_instance
 
-    # Reject attachments-during-resume: a pasted-image send into a
-    # conversation with a dangling tool_use would need to be folded into
-    # the synthesized tool_results, which is delicate and out of scope.
-    # An AutoProject run takes one message only, so neither this check nor the
-    # expensive-resume gate below applies to it: a second message must be
-    # refused as ``autoproject_run_single_message`` by ``start_run``.
-    if attachments and not autoproject_id:
-        try:
-            from chat.gemini_api.history import _load_sdk_history
-            from chat.llm.config import get_provider_for_model, get_provider_instance
-
-            disk_result = _load_sdk_history(conv_id)
-            if disk_result is not None:
-                disk_history, disk_provider = disk_result
-                effective_provider_name = (
-                    get_provider_for_model(selected_model)
-                    if selected_model else disk_provider
-                )
-                if (
-                    disk_history
-                    and disk_provider == effective_provider_name
-                ):
-                    provider = get_provider_instance(effective_provider_name)
-                    pending = provider.get_pending_tool_use_args_from_history(
-                        list(disk_history),
+                disk_result = _load_sdk_history(conv_id)
+                if disk_result is not None:
+                    disk_history, disk_provider = disk_result
+                    effective_provider_name = (
+                        get_provider_for_model(selected_model)
+                        if selected_model else disk_provider
                     )
-                    if pending:
-                        await _send_to_client(conn, {
-                            "type": "send_message_rejected",
-                            "conversation_id": conv_id,
-                            "reason": "attachments_unsupported_during_resume",
-                        })
-                        return
-        except Exception:
-            # The resume-detection is purely defensive; on any failure
-            # fall through and let the normal path handle the send.
-            logger.debug(
-                "[realtime] resume-detection failed (conversation=%s)",
-                conv_id, exc_info=True,
-            )
+                    if (
+                        disk_history
+                        and disk_provider == effective_provider_name
+                    ):
+                        provider = get_provider_instance(effective_provider_name)
+                        pending = provider.get_pending_tool_use_args_from_history(
+                            list(disk_history),
+                        )
+                        if pending:
+                            await _send_to_client(conn, {
+                                "type": "send_message_rejected",
+                                "conversation_id": conv_id,
+                                "reason": "attachments_unsupported_during_resume",
+                            })
+                            return
+            except Exception:
+                # The resume-detection is purely defensive; on any failure
+                # fall through and let the normal path handle the send.
+                logger.debug(
+                    "[realtime] resume-detection failed (conversation=%s)",
+                    conv_id, exc_info=True,
+                )
 
-    # Expensive-resume gate: resuming a long-idle, long-context conversation
-    # on a costly model re-reads the whole context at uncached rates, so the
-    # server refuses the turn until the client explicitly acknowledges the
-    # cost (the FE shows a warning card and resends with the ack flag after
-    # the user clicks "Continue anyway"). The checker's DB-free pre-check
-    # (model + idle time from ``meta``) keeps the common send path free of
-    # any llm_calls read; check_expensive_resume returns None on any
-    # internal failure, so this gate can never block a healthy send.
-    if (
-        not is_first_message
-        and not autoproject_id
-        and data.get("expensive_resume_acknowledged") is not True
-    ):
-        from chat.expensive_resume import check_expensive_resume
-        if await check_expensive_resume(conv_id, meta) is not None:
-            await _send_to_client(conn, {
-                "type": "send_message_rejected",
-                "conversation_id": conv_id,
-                "reason": "expensive_resume_unacknowledged",
-            })
-            return
+        # Expensive-resume gate: resuming a long-idle, long-context conversation
+        # on a costly model re-reads the whole context at uncached rates, so the
+        # server refuses the turn until the client explicitly acknowledges the
+        # cost (the FE shows a warning card and resends with the ack flag after
+        # the user clicks "Continue anyway"). The checker's DB-free pre-check
+        # (model + idle time from ``meta``) keeps the common send path free of
+        # any llm_calls read; check_expensive_resume returns None on any
+        # internal failure, so this gate can never block a healthy send.
+        if (
+            not is_first_message
+            and not autoproject_id
+            and data.get("expensive_resume_acknowledged") is not True
+        ):
+            from chat.expensive_resume import check_expensive_resume
+            if await check_expensive_resume(conv_id, meta) is not None:
+                await _send_to_client(conn, {
+                    "type": "send_message_rejected",
+                    "conversation_id": conv_id,
+                    "reason": "expensive_resume_unacknowledged",
+                })
+                return
 
-    # Merge the recognized first-message flags from the two activation paths:
-    # the ``%%flags`` magic line (``parsed_flags``) and the out-of-band composer
-    # popover field (``oob_flags``). Out-of-band flags are honored on the first
-    # message only; on a later message they are ignored (the setter is idempotent
-    # and would no-op anyway, but ignoring early avoids confusion). Both paths are
-    # rarely used together, but a defensive union keeps either one working.
-    # An AutoProject run takes no flags from either path (``parsed_flags`` is empty
-    # for one, since the magic line is not parsed).
-    merged_flags: list[str] = list(parsed_flags)
-    if is_first_message and not autoproject_id:
-        seen_merged = set(merged_flags)
-        for name in oob_flags:
-            if name not in seen_merged:
-                merged_flags.append(name)
-                seen_merged.add(name)
+        # Merge the recognized first-message flags from the two activation paths:
+        # the ``%%flags`` magic line (``parsed_flags``) and the out-of-band composer
+        # popover field (``oob_flags``). Out-of-band flags are honored on the first
+        # message only; on a later message they are ignored (the setter is idempotent
+        # and would no-op anyway, but ignoring early avoids confusion). Both paths are
+        # rarely used together, but a defensive union keeps either one working.
+        # An AutoProject run takes no flags from either path (``parsed_flags`` is empty
+        # for one, since the magic line is not parsed).
+        merged_flags: list[str] = list(parsed_flags)
+        if is_first_message and not autoproject_id:
+            seen_merged = set(merged_flags)
+            for name in oob_flags:
+                if name not in seen_merged:
+                    merged_flags.append(name)
+                    seen_merged.add(name)
 
-    # Server-global feature gates: a flag whose feature an admin has not
-    # enabled (Settings > Features) is dropped here -- covering both
-    # activation paths before persistence -- matching the forgiving
-    # unknown-flag behavior of the %%flags parser.
-    if merged_flags:
-        from config.feature_gates import filter_gated_flags
-        merged_flags = filter_gated_flags(merged_flags)
+        # Server-global feature gates: a flag whose feature an admin has not
+        # enabled (Settings > Features) is dropped here -- covering both
+        # activation paths before persistence -- matching the forgiving
+        # unknown-flag behavior of the %%flags parser.
+        if merged_flags:
+            from config.feature_gates import filter_gated_flags
+            merged_flags = filter_gated_flags(merged_flags)
 
-    # Persist any recognized first-message flags before the append. This runs
-    # only after the empty-after-strip re-check and the send-lock / resume
-    # gates above have passed, so a rejected send never leaves stray flags.
-    # set_conversation_flags is a no-op when the list is empty or already set.
-    if merged_flags:
-        from db.conversation_store import set_conversation_flags
+        # Persist any recognized first-message flags before the append. This runs
+        # only after the empty-after-strip re-check and the send-lock / resume
+        # gates above have passed, so a rejected send never leaves stray flags.
+        # set_conversation_flags is a no-op when the list is empty or already set.
+        if merged_flags:
+            from db.conversation_store import set_conversation_flags
+            try:
+                await set_conversation_flags(conv_id, merged_flags)
+            except Exception:
+                logger.exception(
+                    "[realtime] set_conversation_flags failed (conversation=%s)",
+                    conv_id,
+                )
+                # Non-fatal: fall through and run with the in-memory merged_flags so
+                # the turn still honors the requested behavior.
+
+        # AutoProject run: the AutoProject service allocates the run row (the feature
+        # gate, one message per run conversation, one active run per AutoProject, the
+        # archive flag and the model rule) BEFORE the append, so a refused send
+        # leaves nothing in the transcript. Every early return between here and
+        # the run's asyncio task creation fails the allocated run (``_fail_autoproject_run``).
+        autoproject_run: Optional[dict] = None
+        if autoproject_id:
+            from chat.autoprojects import service as autoproject_service
+            from db.autoproject_store import AutoProjectStoreError
+            try:
+                started = await autoproject_service.start_run(
+                    conn.user, meta,
+                    prompt=user_message,
+                    model=selected_model,
+                    thinking_effort=thinking_effort,
+                )
+            except AutoProjectStoreError as exc:
+                rejection: dict[str, Any] = {
+                    "type": "send_message_rejected",
+                    "conversation_id": conv_id,
+                    "reason": exc.code,
+                    "message": exc.message,
+                }
+                if "active_run" in exc.details:
+                    rejection["active_run"] = exc.details["active_run"]
+                await _send_to_client(conn, rejection)
+                return
+            except Exception:
+                logger.exception(
+                    "[realtime] AutoProject run start failed (conversation=%s, autoproject=%s)",
+                    conv_id, autoproject_id,
+                )
+                await _send_to_client(conn, {
+                    "type": "send_message_rejected",
+                    "conversation_id": conv_id,
+                    "reason": "autoproject_run_start_failed",
+                })
+                return
+            autoproject_run = started.run
+            selected_model = started.model
+            thinking_effort = started.thinking_effort
+
+        async def _fail_autoproject_run(error: str) -> None:
+            if autoproject_run is not None:
+                from chat.autoprojects.service import fail_unstarted_run
+                await fail_unstarted_run(autoproject_run["id"], error)
+
+        # Persist the user message before kicking the run so the new bubble
+        # is visible to all subscribers via ``message_appended``.
+        user_timestamp = utc_timestamp()
         try:
-            await set_conversation_flags(conv_id, merged_flags)
+            user_seq, _user_row = await ChatStorage.append_message(
+                conversation_id=conv_id,
+                role="user",
+                # Persist/display the ORIGINAL text (magic ``%%flags`` line intact)
+                # so the visible bubble is copy-paste-able. The sidebar auto-title is
+                # derived from a flags-stripped copy inside append_message.
+                content=original_message,
+                timestamp=user_timestamp,
+                attachments=attachments or None,
+            )
         except Exception:
             logger.exception(
-                "[realtime] set_conversation_flags failed (conversation=%s)",
+                "[realtime] append user message failed (conversation=%s)",
                 conv_id,
             )
-            # Non-fatal: fall through and run with the in-memory merged_flags so
-            # the turn still honors the requested behavior.
-
-    # AutoProject run: the AutoProject service allocates the run row (the feature
-    # gate, one message per run conversation, one active run per AutoProject, the
-    # archive flag and the model rule) BEFORE the append, so a refused send
-    # leaves nothing in the transcript. Every early return between here and
-    # the run's asyncio task creation fails the allocated run (``_fail_autoproject_run``).
-    autoproject_run: Optional[dict] = None
-    if autoproject_id:
-        from chat.autoprojects import service as autoproject_service
-        from db.autoproject_store import AutoProjectStoreError
-        try:
-            started = await autoproject_service.start_run(
-                conn.user, meta,
-                prompt=user_message,
-                model=selected_model,
-                thinking_effort=thinking_effort,
-            )
-        except AutoProjectStoreError as exc:
-            rejection: dict[str, Any] = {
-                "type": "send_message_rejected",
-                "conversation_id": conv_id,
-                "reason": exc.code,
-                "message": exc.message,
-            }
-            if "active_run" in exc.details:
-                rejection["active_run"] = exc.details["active_run"]
-            await _send_to_client(conn, rejection)
-            return
-        except Exception:
-            logger.exception(
-                "[realtime] AutoProject run start failed (conversation=%s, autoproject=%s)",
-                conv_id, autoproject_id,
-            )
+            await _fail_autoproject_run("the message could not be saved")
             await _send_to_client(conn, {
-                "type": "send_message_rejected",
+                "type": "error",
+                "code": CLOSE_INTERNAL,
+                "error": "append_failed",
                 "conversation_id": conv_id,
-                "reason": "autoproject_run_start_failed",
             })
             return
-        autoproject_run = started.run
-        selected_model = started.model
-        thinking_effort = started.thinking_effort
 
-    async def _fail_autoproject_run(error: str) -> None:
-        if autoproject_run is not None:
-            from chat.autoprojects.service import fail_unstarted_run
-            await fail_unstarted_run(autoproject_run["id"], error)
-
-    # Persist the user message before kicking the run so the new bubble
-    # is visible to all subscribers via ``message_appended``.
-    user_timestamp = utc_timestamp()
-    try:
-        user_seq, _user_row = await ChatStorage.append_message(
-            conversation_id=conv_id,
-            role="user",
-            # Persist/display the ORIGINAL text (magic ``%%flags`` line intact)
-            # so the visible bubble is copy-paste-able. The sidebar auto-title is
-            # derived from a flags-stripped copy inside append_message.
-            content=original_message,
-            timestamp=user_timestamp,
-            attachments=attachments or None,
-        )
-    except Exception:
-        logger.exception(
-            "[realtime] append user message failed (conversation=%s)",
-            conv_id,
-        )
-        await _fail_autoproject_run("the message could not be saved")
-        await _send_to_client(conn, {
-            "type": "error",
-            "code": CLOSE_INTERNAL,
-            "error": "append_failed",
+        # Delivery receipt for the SENDING tab: the row is on disk, here is its
+        # seq. ``message_appended`` fans out to every subscriber, but the sender
+        # needs a direct, unambiguous signal that its frame was received --
+        # a half-open mobile socket accepts ``ws.send`` into the OS buffer and
+        # never delivers it, and the client has no other way to tell that
+        # apart from a slow run. ``client_send_id`` is echoed verbatim so the
+        # client can match the receipt to the optimistic bubble it stamped.
+        ack: dict[str, Any] = {
+            "type": "send_message_accepted",
             "conversation_id": conv_id,
-        })
-        return
+            "seq": user_seq,
+        }
+        client_send_id = data.get("client_send_id")
+        if isinstance(client_send_id, str) and client_send_id:
+            ack["client_send_id"] = client_send_id
+        await _send_to_client(conn, ack)
 
-    # Delivery receipt for the SENDING tab: the row is on disk, here is its
-    # seq. ``message_appended`` fans out to every subscriber, but the sender
-    # needs a direct, unambiguous signal that its frame was received --
-    # a half-open mobile socket accepts ``ws.send`` into the OS buffer and
-    # never delivers it, and the client has no other way to tell that
-    # apart from a slow run. ``client_send_id`` is echoed verbatim so the
-    # client can match the receipt to the optimistic bubble it stamped.
-    ack: dict[str, Any] = {
-        "type": "send_message_accepted",
-        "conversation_id": conv_id,
-        "seq": user_seq,
-    }
-    client_send_id = data.get("client_send_id")
-    if isinstance(client_send_id, str) and client_send_id:
-        ack["client_send_id"] = client_send_id
-    await _send_to_client(conn, ack)
-
-    # Re-read the user fresh from the DB at the start of each turn.
-    # Credential/connection-gated decisions in the run (system:* skill
-    # gates, connected-services enumeration, authed_get token loaders,
-    # sub-agent spawns) must NEVER depend on the connect-time ``conn.user``
-    # snapshot, which goes stale when a service is connected/disconnected
-    # mid-session (the persistent WS is held open for the whole browser
-    # session and is never re-handshaked on an OAuth connect). This
-    # restores parity with the deleted per-turn endpoint, which
-    # re-authenticated (and thus re-read the row) on every turn.
-    try:
-        fresh_user = await get_user_by_id(conn.user_id)
-    except Exception:
-        # A stale snapshot cannot establish that the user is still admitted.
-        logger.warning(
-            "[realtime] fresh user re-load failed (user_id=%s)",
-            conn.user_id, exc_info=True,
-        )
-        await _fail_autoproject_run("the user could not be loaded")
-        await _close_auth_revoked(conn)
-        return
-    else:
-        if fresh_user is None:
-            # User row is gone (deleted). Reject the send rather than
-            # silently running with a stale dict.
-            await _fail_autoproject_run("the user no longer exists")
-            await _send_to_client(conn, {
-                "type": "send_message_rejected",
-                "conversation_id": conv_id,
-                "reason": "user_not_found",
-            })
+        # Re-read the user fresh from the DB at the start of each turn.
+        # Credential/connection-gated decisions in the run (system:* skill
+        # gates, connected-services enumeration, authed_get token loaders,
+        # sub-agent spawns) must NEVER depend on the connect-time ``conn.user``
+        # snapshot, which goes stale when a service is connected/disconnected
+        # mid-session (the persistent WS is held open for the whole browser
+        # session and is never re-handshaked on an OAuth connect). This
+        # restores parity with the deleted per-turn endpoint, which
+        # re-authenticated (and thus re-read the row) on every turn.
+        try:
+            fresh_user = await get_user_by_id(conn.user_id)
+        except Exception:
+            # A stale snapshot cannot establish that the user is still admitted.
+            logger.warning(
+                "[realtime] fresh user re-load failed (user_id=%s)",
+                conn.user_id, exc_info=True,
+            )
+            await _fail_autoproject_run("the user could not be loaded")
+            await _close_auth_revoked(conn)
             return
-        # Keep the connection snapshot from rotting so any future consumer
-        # of conn.user benefits from the fresh read too.
-        conn.user = fresh_user
+        else:
+            if fresh_user is None:
+                # User row is gone (deleted). Reject the send rather than
+                # silently running with a stale dict.
+                await _fail_autoproject_run("the user no longer exists")
+                await _send_to_client(conn, {
+                    "type": "send_message_rejected",
+                    "conversation_id": conv_id,
+                    "reason": "user_not_found",
+                })
+                return
+            # Keep the connection snapshot from rotting so any future consumer
+            # of conn.user benefits from the fresh read too.
+            conn.user = fresh_user
 
-    if not check_user_allowed(fresh_user.get("email", "")):
-        await _fail_autoproject_run("the user is no longer allowed to sign in")
-        await _close_auth_revoked(conn)
-        return
+        if not check_user_allowed(fresh_user.get("email", "")):
+            await _fail_autoproject_run("the user is no longer allowed to sign in")
+            await _close_auth_revoked(conn)
+            return
 
-    task = asyncio.create_task(
-        _run_send_message(
-            app=conn.websocket.app,
-            user=fresh_user,
-            conversation_id=conv_id,
-            # The model receives the STRIPPED text (magic line removed) so it is
-            # never instructed by the ``%%flags`` syntax on the first turn.
-            user_message=model_message,
-            timezone_str=timezone_str,
-            selected_model=selected_model,
-            thinking_effort=thinking_effort,
-            project_id=project_id,
-            routine_id=routine_id,
-            skill_ids=skill_ids,
-            attachments=attachments or None,
-            # Effective flags for this run: existing row flags win (set on a
-            # prior first message), else the flags just merged off this message
-            # (magic ``%%flags`` line + out-of-band composer selection). An
-            # AutoProject run has none.
-            flags=None if autoproject_id else ((meta.get("flags") or merged_flags) or None),
-            attached_filenames=attached_filenames or None,
-            # The first message of a routine conversation is the routine
-            # prompt auto-sent by the one-click run (ChatPanel's
-            # pendingRoutineMessage effect): drive it like the scheduler
-            # does, nudging the model once if it ends without calling
-            # routine_completed. Later messages are the user's own
-            # follow-ups and run as ordinary turns.
-            routine_run=bool(routine_id) and is_first_message,
-            autoproject_id=autoproject_id,
-            autoproject_run=autoproject_run,
+        effective_tz = data.get("timezone") or resolve_user_timezone(fresh_user)
+
+        task = asyncio.create_task(
+            _run_send_message(
+                app=conn.websocket.app,
+                user=fresh_user,
+                conversation_id=conv_id,
+                # The model receives the STRIPPED text (magic line removed) so it is
+                # never instructed by the ``%%flags`` syntax on the first turn.
+                user_message=model_message,
+                timezone_str=effective_tz,
+                selected_model=selected_model,
+                thinking_effort=thinking_effort,
+                project_id=project_id,
+                routine_id=routine_id,
+                skill_ids=skill_ids,
+                attachments=attachments or None,
+                # Effective flags for this run: existing row flags win (set on a
+                # prior first message), else the flags just merged off this message
+                # (magic ``%%flags`` line + out-of-band composer selection). An
+                # AutoProject run has none.
+                flags=None if autoproject_id else ((meta.get("flags") or merged_flags) or None),
+                attached_filenames=attached_filenames or None,
+                # The first message of a routine conversation is the routine
+                # prompt auto-sent by the one-click run (ChatPanel's
+                # pendingRoutineMessage effect): drive it like the scheduler
+                # does, nudging the model once if it ends without calling
+                # routine_completed. Later messages are the user's own
+                # follow-ups and run as ordinary turns.
+                routine_run=bool(routine_id) and is_first_message,
+                autoproject_id=autoproject_id,
+                autoproject_run=autoproject_run,
+                run_entry=reservation,
+            )
         )
-    )
-    _active_send_runs[conv_id] = task
-    conn.send_tasks[conv_id] = task
-
-    def _cleanup(t: asyncio.Task, cid: str = conv_id) -> None:
-        if _active_send_runs.get(cid) is t:
-            _active_send_runs.pop(cid, None)
-        conn.send_tasks.pop(cid, None)
-
-    task.add_done_callback(_cleanup)
+        run_manager.attach_task(reservation, task, streaming=True)
+        task_attached = True
+        conn.send_tasks[conv_id] = task
+        task.add_done_callback(lambda _t, cid=conv_id: conn.send_tasks.pop(cid, None))
+    finally:
+        if not task_attached:
+            run_manager.release(conv_id, reservation)
 
 
 async def _handle_stop(conn: _Connection, data: dict) -> None:
@@ -1138,13 +1092,10 @@ async def _run_send_message(
     thinking_effort: Optional[str] = None,
     autoproject_id: Optional[str] = None,
     autoproject_run: Optional[dict] = None,
+    run_entry: Optional[ActiveRun] = None,
 ) -> None:
     """Background task that drives ``run_conversation_turn`` for a persistent-WS
-    send. Kept symmetrical with ``_handle_api_mode`` so the regression
-    surface is the same: sentinel suspends close themselves via the
-    pre-dispatch SDK history save, cancellations save an interrupted SDK
-    history plus cancel pending wait handles, and a final flush captures any
-    trailing messages.
+    send via :class:`chat.run_harness.RunHarness`.
 
     ``routine_run`` marks the one-click routine run (the routine prompt as
     the conversation's first message): the turn is driven through
@@ -1158,64 +1109,47 @@ async def _run_send_message(
     the turn is driven through ``chat.autoprojects.runs.drive_autoproject_run``, which
     sets the run's status (completed, waiting, failed, stopped), nudging
     once when the run ends without ``complete_autoproject_run``; it re-raises a
-    cancellation or a failure after recording it, so the handlers below
-    run unchanged. ``run_conversation_turn`` resolves the run row from
-    ``autoproject_id``.
+    cancellation or a failure after recording it, so the harness cleanup runs
+    unchanged. Finished AutoProject runs evict their cached chat session.
     """
     user_id = user["id"]
-    shared_messages: list[dict] = []
-    stop_requested_event = asyncio.Event()
-    run_failed = False
+    final_autoproject_run: Optional[dict] = None
 
-    flush_new_messages, _ = make_flush_callback(
-        conversation_id, shared_messages, log_prefix="[realtime]",
-    )
+    def _should_evict_session() -> bool:
+        if final_autoproject_run is None:
+            return False
+        from chat.autoprojects.constants import AUTOPROJECT_RUN_FINISHED_STATUSES
+        return final_autoproject_run.get("status") in AUTOPROJECT_RUN_FINISHED_STATUSES
 
-    async def on_event(event: dict) -> None:
-        # Durable flush boundary: ``message_appended`` fan-out is handled
-        # by make_flush_callback after the disk write succeeds.
-        if event.get("type") in FLUSH_EVENT_TYPES:
-            await flush_new_messages()
+    async def _drive(shared_messages: list[dict], on_event) -> None:
+        nonlocal final_autoproject_run
+        turns_started = 0
 
-        # Transient mirroring on the conversation channel.
-        try:
-            _publish_transient_event(conversation_id, event)
-        except Exception:
-            logger.debug(
-                "[realtime] publish_transient_event failed "
-                "(conversation=%s, type=%s)",
-                conversation_id, event.get("type"),
-                exc_info=True,
+        async def run_turn(message: str) -> None:
+            nonlocal turns_started
+            # Attachments ride on the user's own message (always the first
+            # turn); a routine nudge turn carries none.
+            first_turn = turns_started == 0
+            turns_started += 1
+            await run_conversation_turn(
+                app=app,
+                user=user,
+                message=message,
+                conversation_id=conversation_id,
+                timezone=timezone_str,
+                model=selected_model,
+                on_event=on_event,
+                messages_out=shared_messages,
+                project_id=project_id,
+                routine_id=routine_id,
+                skill_ids=skill_ids,
+                attachments=attachments if first_turn else None,
+                flags=flags,
+                attached_filenames=attached_filenames if first_turn else None,
+                thinking_effort=thinking_effort,
+                autoproject_id=autoproject_id,
             )
 
-    turns_started = 0
-
-    async def run_turn(message: str) -> None:
-        nonlocal turns_started
-        # Attachments ride on the user's own message (always the first
-        # turn); a routine nudge turn carries none.
-        first_turn = turns_started == 0
-        turns_started += 1
-        await run_conversation_turn(
-            app=app,
-            user=user,
-            message=message,
-            conversation_id=conversation_id,
-            timezone=timezone_str,
-            model=selected_model,
-            on_event=on_event,
-            messages_out=shared_messages,
-            project_id=project_id,
-            routine_id=routine_id,
-            skill_ids=skill_ids,
-            attachments=attachments if first_turn else None,
-            flags=flags,
-            attached_filenames=attached_filenames if first_turn else None,
-            thinking_effort=thinking_effort,
-            autoproject_id=autoproject_id,
-        )
-
-    try:
         if routine_run:
             from chat.routine_runs import drive_routine_run
             await drive_routine_run(
@@ -1229,7 +1163,7 @@ async def _run_send_message(
         elif autoproject_run is not None:
             # Imported here: chat.autoprojects.events imports this package.
             from chat.autoprojects.runs import drive_autoproject_run
-            await drive_autoproject_run(
+            final_autoproject_run = await drive_autoproject_run(
                 run_turn,
                 run=autoproject_run,
                 prompt=user_message,
@@ -1239,76 +1173,28 @@ async def _run_send_message(
             )
         else:
             await run_turn(user_message)
-    except asyncio.CancelledError:
-        stop_requested_event.set()
-        logger.info(
-            "[realtime] send_message run cancelled (conversation=%s, user=%s)",
-            conversation_id, user.get("email"),
-        )
-        try:
-            _save_interrupted_sdk_history(
-                user_id, conversation_id, shared_messages,
-            )
-            remove_chat_session(user_id, conversation_id)
-            await cancel_pending_wait_handles_for_conversation(
-                user_id, conversation_id,
-            )
-        except Exception:
-            logger.exception(
-                "[realtime] interrupted-cancel cleanup failed "
-                "(conversation=%s)", conversation_id,
-            )
-    except Exception:
-        run_failed = True
-        logger.exception(
-            "[realtime] send_message run failed (conversation=%s)",
-            conversation_id,
-        )
-    finally:
-        if stop_requested_event.is_set():
-            shared_messages.append({
-                "type": "interrupted",
-                "timestamp": utc_timestamp(),
-            })
-        try:
-            await flush_new_messages()
-        except Exception:
-            logger.exception(
-                "[realtime] final flush failed (conversation=%s)",
-                conversation_id,
-            )
-        # The run left something for the user to look at (a finished answer,
-        # an error, or a card it is waiting on): mark the conversation
-        # unread. A stopped run does not: the user was looking at it. Nor
-        # does a routine's own run, which ``user_started`` tells apart from
-        # the user's follow-ups. Must stay BEFORE the publish below, which
-        # may have no await between it and the task returning (see
-        # ``is_run_active``).
-        if not stop_requested_event.is_set():
-            # Imported here: chat.unread imports this package.
-            from chat.unread import mark_unread_after_run
-            await mark_unread_after_run(
-                conversation_id, user_started=not routine_run,
-            )
-        # Tell every subscribed client (sender + onlookers) that this run
-        # is done so they can drain any remaining streaming-text buffer
-        # and stop showing a "thinking" spinner.
-        try:
-            bus.publish_to_conversation(conversation_id, {
-                "type": "send_message_finished",
-                "conversation_id": conversation_id,
-                "interrupted": stop_requested_event.is_set(),
-                # True when run_conversation_turn raised; the durable error bubble
-                # arrives separately via message_appended -- this flag lets
-                # clients distinguish "died" from "finished cleanly" (e.g.
-                # to skip the success desktop notification).
-                "error": run_failed,
-            })
-        except Exception:
-            logger.debug(
-                "[realtime] publish send_message_finished failed",
-                exc_info=True,
-            )
+
+    harness = RunHarness(
+        conversation_id=conversation_id,
+        user_id=user_id,
+        log_prefix="[realtime]",
+        run_entry=run_entry,
+        publish_started=False,
+        publish_finished=True,
+        mirror_transient=True,
+        mark_unread=True,
+        user_started=not routine_run,
+        cancel_wait_handles=True,
+        evict_session=_should_evict_session,
+        re_raise_cancel=False,
+        re_raise_error=False,
+        make_flush=make_flush_callback,
+        bus_obj=bus,
+        save_interrupted_fn=_save_interrupted_sdk_history,
+        remove_session_fn=remove_chat_session,
+        cancel_wait_handles_fn=cancel_pending_wait_handles_for_conversation,
+    )
+    await harness.run(_drive)
 
 
 def _publish_transient_event(conversation_id: str, event: dict) -> None:

@@ -462,9 +462,18 @@ def test_shutdown_cancellation_marks_run_interrupted(env, monkeypatch):
         started.set()
         await asyncio.sleep(3600)
 
+    persisted: list[tuple[str, list]] = []
+
+    async def _append_structured(conversation_id, messages):
+        persisted.append((conversation_id, list(messages)))
+        return [(i + 1, m) for i, m in enumerate(messages)]
+
     monkeypatch.setattr(user_store_mod, "get_user_by_id", _user)
     monkeypatch.setattr(ChatStorage, "create_project_conversation", staticmethod(_create_conv))
     monkeypatch.setattr(ChatStorage, "append_message", staticmethod(_append))
+    monkeypatch.setattr(
+        ChatStorage, "append_structured_messages", staticmethod(_append_structured),
+    )
     monkeypatch.setattr(gemini_api_mod, "run_conversation_turn", _forever)
 
     schedules = _run(env["store"].list_enabled_schedules())
@@ -481,7 +490,9 @@ def test_shutdown_cancellation_marks_run_interrupted(env, monkeypatch):
     _run(_go())
     assert _runs(env) == [(DUE, "interrupted", 1)]
     assert _schedule(env)["is_running"] is False
-    (conv, msgs), = env["notices"]
+    assert persisted
+    conv = persisted[0][0]
+    msgs = [m for _cid, batch in persisted for m in batch]
     assert conv == "conv-9"
     # Partial output is kept, followed by the interruption notice.
     assert msgs[0]["content"] == "partial"

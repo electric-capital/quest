@@ -655,31 +655,16 @@ def compaction_count(conversation_id: str) -> int:
 
 
 def conversation_run_active(conversation_id: str) -> bool:
-    """True while a model run is in flight on this conversation.
+    """True while any model run is in flight on this conversation.
 
-    Composes the registries the run drivers already keep: the WS send run
-    (``get_active_send_run()`` in chat/realtime/socket.py), a headless
-    wait-handle resume, held ones included (``is_resuming()`` in
-    chat/wait_handles/resume.py), which together are the guard the WS send
-    path itself applies, and a Slack-driven run (``is_run_active()`` in
-    chat/slack_driven_runtime.py). Scheduled routine runs
-    (chat/scheduler.py) and cross-user subagent runs (chat/user_subagent.py)
-    keep no per-conversation entry and are not seen here; the
-    history-changed check in :func:`compact_conversation` catches one that
-    saved while the summary was being written, but not one that saves its
-    older session over the compacted history afterwards. Those runs are
-    project, fresh or cross-user conversations, which the expensive-resume
-    card that offers compaction does not reach.
+    Delegates to :data:`chat.run_manager.run_manager`, covering every run
+    kind (WS sends, wait-handle resumes including held ones, Slack runs,
+    scheduled routine runs, cross-user subagent runs, and inference API
+    runs).
     """
-    from chat import slack_driven_runtime
-    from chat.realtime.socket import get_active_send_run
-    from chat.wait_handles.resume import is_resuming
+    from chat.run_manager import run_manager
 
-    return (
-        get_active_send_run(conversation_id) is not None
-        or is_resuming(conversation_id)
-        or slack_driven_runtime.is_run_active(conversation_id)
-    )
+    return run_manager.has_active_run(conversation_id)
 
 
 def _history_stamp(conversation_dir) -> Optional[tuple[int, int, int]]:

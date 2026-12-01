@@ -25,8 +25,13 @@ from typing import Optional
 from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from chat._flush_helper import FLUSH_EVENT_TYPES, FlushFn, make_flush_callback
 from chat.auth import check_user_allowed
+from chat.run_harness import (
+    RunHarness,
+    drive_completion_nudge_loop,
+    resolve_user_timezone,
+)
+from chat.run_manager import run_manager
 from db import inference_api_key_store
 
 logger = logging.getLogger(__name__)
@@ -167,7 +172,6 @@ async def run_inference(
     """
     from chat.gemini_api import run_conversation_turn
     from chat.realtime import bus, events as realtime_events
-    from chat.realtime.socket import _publish_transient_event
     from chat.storage import ChatStorage, utc_timestamp
 
     conversation_id = await ChatStorage.create_inference_api_conversation(
@@ -191,44 +195,33 @@ async def run_inference(
             exc_info=True,
         )
 
-    user_tz = (user.get("settings") or {}).get("timezone") or "UTC"
+    user_tz = resolve_user_timezone(user)
+    entry = run_manager.reserve(
+        conversation_id,
+        origin="inference_api",
+        user_id=user["id"],
+        task=asyncio.current_task(),
+        streaming=False,
+    )
 
-    messages_out: list[dict] = []
-    _flush: Optional[FlushFn] = None
-    try:
-        _flush, _ = make_flush_callback(
-            conversation_id, messages_out, log_prefix="[inference-api]",
-        )
-        flush = _flush
+    # An inference token is deliberately narrower than the owner's
+    # reusable ``users.api_key`` (that key authenticates the whole app
+    # surface via get_current_user_cookie_or_apikey). Everything the
+    # model can see -- the system-prompt proxy preamble and the
+    # system-skill docs rendered by load_skills -- is delivered to the
+    # token holder through the final response, so the broader key must
+    # never enter this run. In-process tools (tool_call, curl_proxy_*
+    # via route dispatch) authenticate from the user dict itself and
+    # keep working, and run_script/run_python containers still get the
+    # loopback tool-API bridge: their QUEST_API_KEY is a per-run
+    # ephemeral sandbox token minted from ``user["id"]``
+    # (chat/sandbox_tokens.py), not this field.
+    run_user = {**user, "api_key": ""}
 
-        async def _on_event(event: dict) -> None:
-            if event.get("type") in FLUSH_EVENT_TYPES:
-                await flush()
-            try:
-                _publish_transient_event(conversation_id, event)
-            except Exception:
-                logger.debug(
-                    "[inference-api] publish_transient_event failed "
-                    "(conversation=%s, type=%s)",
-                    conversation_id, event.get("type"), exc_info=True,
-                )
+    async def _drive(messages_out: list[dict], on_event) -> dict:
+        final_response: Optional[str] = None
 
-        # An inference token is deliberately narrower than the owner's
-        # reusable ``users.api_key`` (that key authenticates the whole app
-        # surface via get_current_user_cookie_or_apikey). Everything the
-        # model can see -- the system-prompt proxy preamble and the
-        # system-skill docs rendered by load_skills -- is delivered to the
-        # token holder through the final response, so the broader key must
-        # never enter this run. In-process tools (tool_call, curl_proxy_*
-        # via route dispatch) authenticate from the user dict itself and
-        # keep working, and run_script/run_python containers still get the
-        # loopback tool-API bridge: their QUEST_API_KEY is a per-run
-        # ephemeral sandbox token minted from ``user["id"]``
-        # (chat/sandbox_tokens.py), not this field.
-        run_user = {**user, "api_key": ""}
-
-        message = prompt
-        for attempt in range(_MAX_RETURN_NUDGES + 1):
+        async def run_turn(message: str) -> None:
             await run_conversation_turn(
                 app=app,
                 user=run_user,
@@ -236,35 +229,46 @@ async def run_inference(
                 conversation_id=conversation_id,
                 timezone=user_tz,
                 model=model,
-                on_event=_on_event,
+                on_event=on_event,
                 messages_out=messages_out,
                 origin="inference_api",
             )
 
-            response = extract_final_response(messages_out)
-            if response is not None:
-                return {
-                    "conversation_id": conversation_id,
-                    "response": response,
-                }
+        async def _check_done(_attempt: int, _idx: int) -> bool:
+            nonlocal final_response
+            final_response = extract_final_response(messages_out)
+            return final_response is not None
 
-            if attempt < _MAX_RETURN_NUDGES:
-                logger.info(
-                    "[inference-api] Conversation %s ended its loop "
-                    "without a return call; nudging (attempt %d)",
-                    conversation_id, attempt + 1,
+        async def _prepare_nudge(attempt: int) -> str:
+            logger.info(
+                "[inference-api] Conversation %s ended its loop "
+                "without a return call; nudging (attempt %d)",
+                conversation_id, attempt,
+            )
+            try:
+                await ChatStorage.append_message(
+                    conversation_id, "user", _NUDGE_MESSAGE,
+                    timestamp=utc_timestamp(),
                 )
-                message = _NUDGE_MESSAGE
-                try:
-                    await ChatStorage.append_message(
-                        conversation_id, "user", _NUDGE_MESSAGE,
-                        timestamp=utc_timestamp(),
-                    )
-                except Exception:
-                    logger.debug(
-                        "[inference-api] persisting nudge message failed "
-                        "(conversation=%s)", conversation_id, exc_info=True,
-                    )
+            except Exception:
+                logger.debug(
+                    "[inference-api] persisting nudge message failed "
+                    "(conversation=%s)", conversation_id, exc_info=True,
+                )
+            return _NUDGE_MESSAGE
+
+        await drive_completion_nudge_loop(
+            run_turn,
+            initial_message=prompt,
+            max_nudges=_MAX_RETURN_NUDGES,
+            check_done=_check_done,
+            prepare_nudge=_prepare_nudge,
+        )
+        if final_response is not None:
+            return {
+                "conversation_id": conversation_id,
+                "response": final_response,
+            }
 
         raise HTTPException(
             status_code=502,
@@ -278,15 +282,28 @@ async def run_inference(
                 "conversation_id": conversation_id,
             },
         )
+
+    harness = RunHarness(
+        conversation_id=conversation_id,
+        user_id=user["id"],
+        log_prefix="[inference-api]",
+        run_entry=entry,
+        publish_started=True,
+        publish_finished=True,
+        mirror_transient=True,
+        mark_unread=False,
+        cancel_wait_handles=True,
+        evict_session=True,
+        re_raise_cancel=True,
+        re_raise_error=True,
+    )
+    try:
+        result = await harness.run(_drive)
     finally:
-        if _flush is not None:
-            try:
-                await _flush()
-            except Exception:
-                logger.exception(
-                    "[inference-api] Final flush failed (conversation=%s)",
-                    conversation_id,
-                )
+        if entry is not None:
+            run_manager.release(conversation_id, entry)
+    assert result is not None
+    return result
 
 
 async def inference_endpoint(

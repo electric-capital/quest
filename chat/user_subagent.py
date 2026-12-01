@@ -27,7 +27,12 @@ import asyncio
 import logging
 from typing import Optional
 
-from chat._flush_helper import FLUSH_EVENT_TYPES, FlushFn, make_flush_callback
+from chat.run_harness import (
+    RunHarness,
+    drive_completion_nudge_loop,
+    resolve_user_timezone,
+)
+from chat.run_manager import ActiveRun, run_manager
 from db.models import ToolWaitHandleStatus, UserSubagentRunStatus
 
 logger = logging.getLogger(__name__)
@@ -36,10 +41,6 @@ logger = logging.getLogger(__name__)
 # paths and this module's background tasks can kick headless resumes.
 # Mirrors chat/slack_driven_runtime.py.
 _app_ref = None
-
-# Strong references to in-flight run tasks so they aren't garbage-collected
-# mid-run. Keyed by run id.
-_active_runs: dict[str, asyncio.Task] = {}
 
 # How many times to remind the model to call return_to_caller when a loop
 # ends without either a suspend or a terminal status.
@@ -84,14 +85,18 @@ def resume_run_after_revise(run: dict) -> Optional[asyncio.Task]:
 
 
 def _spawn(run: dict, message: Optional[str]) -> Optional[asyncio.Task]:
-    existing = _active_runs.get(run["id"])
-    if existing is not None and not existing.done():
-        return None
-    task = asyncio.create_task(_drive_run(run, message))
-    _active_runs[run["id"]] = task
-    task.add_done_callback(
-        lambda t, rid=run["id"]: _active_runs.pop(rid, None)
+    conversation_id = run["subagent_conversation_id"]
+    entry = run_manager.reserve(
+        conversation_id,
+        origin="user_subagent",
+        user_id=run.get("target_user_id"),
+        streaming=False,
+        meta={"run_id": run["id"]},
     )
+    if entry is None:
+        return None
+    task = asyncio.create_task(_drive_run(run, message, run_entry=entry))
+    run_manager.attach_task(entry, task, streaming=False)
     return task
 
 
@@ -210,23 +215,20 @@ async def on_return_revised(run: dict) -> None:
         resume_run_after_revise(updated)
 
 
-async def _drive_run(run: dict, initial_message: Optional[str]) -> None:
+async def _drive_run(
+    run: dict,
+    initial_message: Optional[str],
+    *,
+    run_entry: Optional[ActiveRun] = None,
+) -> None:
     """Drive the subagent conversation loop until it suspends or ends.
 
     ``initial_message`` is the approved prompt for a fresh run, or None
     for a post-revise continuation (empty message -- the resume bucket
     closes the dangling ``return_to_caller`` tool_use with the revise
     feedback).
-
-    Mirrors ``chat/wait_handles/resume.py:_run_resume``: durable
-    persistence via the flush callback, transient event mirroring on the
-    conversation channel so any tab the target user has open streams the
-    run live, and paired ``resume_started`` / ``send_message_finished``
-    lifecycle envelopes.
     """
     from chat.gemini_api import run_conversation_turn
-    from chat.realtime.bus import bus
-    from chat.realtime.socket import _publish_transient_event
     from chat.storage import ChatStorage, utc_timestamp
     from db.conversation_store import get_conversation_meta
     from db.user_store import get_user_by_id
@@ -239,42 +241,14 @@ async def _drive_run(run: dict, initial_message: Optional[str]) -> None:
         await fail_run(run, "Target user no longer exists.")
         return
 
-    try:
-        bus.publish_to_conversation(conversation_id, {
-            "type": "resume_started",
-            "conversation_id": conversation_id,
-        })
-    except Exception:
-        logger.debug(
-            "[user-subagent] publish resume_started failed (run=%s)",
-            run["id"], exc_info=True,
-        )
+    awaiting_return = False
 
-    messages_out: list[dict] = []
-    _flush: Optional[FlushFn] = None
-    run_failed = False
+    async def _drive(messages_out: list[dict], on_event) -> None:
+        nonlocal awaiting_return
 
-    try:
         meta = await get_conversation_meta(target["id"], conversation_id)
         model = (meta or {}).get("model")
-        user_tz = (target.get("settings") or {}).get("timezone") or "UTC"
-
-        _flush, _ = make_flush_callback(
-            conversation_id, messages_out, log_prefix="[user-subagent]",
-        )
-        flush = _flush
-
-        async def _on_event(event: dict) -> None:
-            if event.get("type") in FLUSH_EVENT_TYPES:
-                await flush()
-            try:
-                _publish_transient_event(conversation_id, event)
-            except Exception:
-                logger.debug(
-                    "[user-subagent] publish_transient_event failed "
-                    "(run=%s, type=%s)",
-                    run["id"], event.get("type"), exc_info=True,
-                )
+        user_tz = resolve_user_timezone(target)
 
         # Headless runs are driven with a blank ``api_key``, the same way
         # chat/inference_api.py drives its runs: in-process tools
@@ -282,8 +256,7 @@ async def _drive_run(run: dict, initial_message: Optional[str]) -> None:
         # containers get a per-run sandbox token minted from ``user["id"]``.
         run_user = {**target, "api_key": ""}
 
-        message = initial_message if initial_message is not None else ""
-        for attempt in range(_MAX_RETURN_NUDGES + 1):
+        async def run_turn(message: str) -> None:
             await run_conversation_turn(
                 app=_app_ref,
                 user=run_user,
@@ -291,71 +264,72 @@ async def _drive_run(run: dict, initial_message: Optional[str]) -> None:
                 conversation_id=conversation_id,
                 timezone=user_tz,
                 model=model,
-                on_event=_on_event,
+                on_event=on_event,
                 messages_out=messages_out,
                 origin="user_subagent",
             )
 
-            # A suspend on the subagent_return card flips the run to
-            # awaiting_return inside the return_to_caller dispatch arm;
-            # any terminal state means a finalizer already ran. Only a
-            # loop that ended while still "running" needs a nudge.
+        async def _check_done(_attempt: int, _idx: int) -> bool:
+            nonlocal awaiting_return
             current = await get_run(run["id"])
             status = (current or {}).get("status")
-            if status != UserSubagentRunStatus.RUNNING:
-                return
+            if status == UserSubagentRunStatus.AWAITING_RETURN:
+                awaiting_return = True
+                return True
+            return status != UserSubagentRunStatus.RUNNING
 
-            if attempt < _MAX_RETURN_NUDGES:
-                logger.info(
-                    "[user-subagent] Run %s ended its loop without a "
-                    "return call; nudging (attempt %d)",
-                    run["id"], attempt + 1,
-                )
-                message = _NUDGE_MESSAGE
-                try:
-                    await ChatStorage.append_message(
-                        conversation_id, "user", _NUDGE_MESSAGE,
-                        timestamp=utc_timestamp(),
-                    )
-                except Exception:
-                    logger.debug(
-                        "[user-subagent] persisting nudge message failed "
-                        "(run=%s)", run["id"], exc_info=True,
-                    )
-
-        await fail_run(
-            run,
-            "The subagent ended without calling return_to_caller, so "
-            "there is no response to deliver.",
-        )
-    except asyncio.CancelledError:
-        logger.info(
-            "[user-subagent] Run task cancelled (run=%s)", run["id"],
-        )
-        raise
-    except Exception as e:
-        run_failed = True
-        logger.exception(
-            "[user-subagent] run_conversation_turn failed (run=%s)", run["id"],
-        )
-        await fail_run(run, f"Subagent run failed: {type(e).__name__}: {e}")
-    finally:
-        if _flush is not None:
-            try:
-                await _flush()
-            except Exception:
-                logger.exception(
-                    "[user-subagent] Final flush failed (run=%s)", run["id"],
-                )
-        try:
-            bus.publish_to_conversation(conversation_id, {
-                "type": "send_message_finished",
-                "conversation_id": conversation_id,
-                "interrupted": False,
-                "error": run_failed,
-            })
-        except Exception:
-            logger.debug(
-                "[user-subagent] publish send_message_finished failed "
-                "(run=%s)", run["id"], exc_info=True,
+        async def _prepare_nudge(attempt: int) -> str:
+            logger.info(
+                "[user-subagent] Run %s ended its loop without a "
+                "return call; nudging (attempt %d)",
+                run["id"], attempt,
             )
+            try:
+                await ChatStorage.append_message(
+                    conversation_id, "user", _NUDGE_MESSAGE,
+                    timestamp=utc_timestamp(),
+                )
+            except Exception:
+                logger.debug(
+                    "[user-subagent] persisting nudge message failed "
+                    "(run=%s)", run["id"], exc_info=True,
+                )
+            return _NUDGE_MESSAGE
+
+        completed = await drive_completion_nudge_loop(
+            run_turn,
+            initial_message=initial_message if initial_message is not None else "",
+            max_nudges=_MAX_RETURN_NUDGES,
+            check_done=_check_done,
+            prepare_nudge=_prepare_nudge,
+        )
+        if not completed:
+            await fail_run(
+                run,
+                "The subagent ended without calling return_to_caller, so "
+                "there is no response to deliver.",
+            )
+
+    async def _on_cancel(_messages_out: list[dict], _is_shutdown: bool) -> None:
+        await fail_run(run, "Subagent run was cancelled.")
+
+    async def _on_error(exc: Exception, _messages_out: list[dict]) -> None:
+        await fail_run(run, f"Subagent run failed: {type(exc).__name__}: {exc}")
+
+    harness = RunHarness(
+        conversation_id=conversation_id,
+        user_id=target["id"],
+        log_prefix="[user-subagent]",
+        run_entry=run_entry,
+        publish_started=True,
+        publish_finished=True,
+        mirror_transient=True,
+        mark_unread=False,
+        cancel_wait_handles=True,
+        evict_session=lambda: not awaiting_return,
+        re_raise_cancel=True,
+        re_raise_error=False,
+        on_cancel=_on_cancel,
+        on_error=_on_error,
+    )
+    await harness.run(_drive)

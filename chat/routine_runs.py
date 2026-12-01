@@ -142,27 +142,32 @@ async def drive_routine_run(
         handle or exhausted its nudges without the call. Exceptions from
         ``run_turn`` propagate unchanged.
     """
-    turn_start = len(messages_out)
-    await run_turn(prompt)
+    from chat.run_harness import drive_completion_nudge_loop
 
-    for attempt in range(1, MAX_ROUTINE_COMPLETION_NUDGES + 2):
+    turn_start = len(messages_out)
+    completed = False
+
+    async def _check_done(attempt: int, _idx: int) -> bool:
+        nonlocal completed
         produced = messages_out[turn_start:]
         if routine_completed_called(produced):
-            if attempt > 1:
+            if attempt > 0:
                 logger.info(
                     "%s Routine run completed after nudge %d (conversation=%s)",
-                    log_prefix, attempt - 1, conversation_id,
+                    log_prefix, attempt, conversation_id,
                 )
+            completed = True
             return True
         if run_ended_suspended(produced):
             logger.info(
                 "%s Routine run suspended on a wait handle; not nudging "
                 "(conversation=%s)", log_prefix, conversation_id,
             )
-            return False
-        if attempt > MAX_ROUTINE_COMPLETION_NUDGES:
-            break
+            return True
+        return False
 
+    async def _prepare_nudge(attempt: int) -> str:
+        nonlocal turn_start
         logger.info(
             "%s Routine run ended without routine_completed; nudging "
             "(attempt %d/%d, conversation=%s)",
@@ -171,13 +176,20 @@ async def drive_routine_run(
         notice = make_routine_nudge_message(attempt)
         messages_out.append(notice)
         await on_event({**notice, "conversation_id": conversation_id})
-
         turn_start = len(messages_out)
-        await run_turn(ROUTINE_COMPLETION_NUDGE)
+        return ROUTINE_COMPLETION_NUDGE
 
-    logger.warning(
-        "%s Routine run still ended without routine_completed after %d "
-        "nudge(s) (conversation=%s)",
-        log_prefix, MAX_ROUTINE_COMPLETION_NUDGES, conversation_id,
+    finished = await drive_completion_nudge_loop(
+        run_turn,
+        initial_message=prompt,
+        max_nudges=MAX_ROUTINE_COMPLETION_NUDGES,
+        check_done=_check_done,
+        prepare_nudge=_prepare_nudge,
     )
-    return False
+    if not finished:
+        logger.warning(
+            "%s Routine run still ended without routine_completed after %d "
+            "nudge(s) (conversation=%s)",
+            log_prefix, MAX_ROUTINE_COMPLETION_NUDGES, conversation_id,
+        )
+    return completed
