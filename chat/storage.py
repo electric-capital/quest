@@ -1608,6 +1608,129 @@ class ChatStorage:
         return calls
 
     @staticmethod
+    def read_transcript_user_messages(conversation_id: str) -> Optional[dict]:
+        """Read a conversation's transcript metadata and user-role message
+        timestamps, for the ``user_messages`` ledger backfill and the
+        no-analytics fallback.
+
+        Reads chat_history.json once and returns::
+
+            {
+                "origin": Optional[str],
+                "routine_id": Optional[str],
+                "autoproject_id": Optional[str],
+                "timestamps": list[Optional[str]],
+            }
+
+        ``timestamps`` preserves transcript order (so callers can drop the
+        first user message of a routine conversation, which is always the
+        canned routine prompt) and includes only plain user messages
+        (``role == "user"`` and ``type`` absent or ``"text"``). Returns None
+        when the file is missing, unreadable or not a JSON object.
+        """
+        chat_file = ChatStorage._get_chat_history_file(conversation_id)
+        try:
+            with open(chat_file, "r") as f:
+                chat_data = json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            return None
+        if not isinstance(chat_data, dict):
+            return None
+        timestamps: list[Optional[str]] = []
+        for msg in chat_data.get("messages") or []:
+            if not isinstance(msg, dict):
+                continue
+            if msg.get("role") != "user":
+                continue
+            if msg.get("type") not in (None, "text"):
+                continue
+            ts = msg.get("timestamp")
+            timestamps.append(ts if isinstance(ts, str) else None)
+        origin = chat_data.get("origin")
+        routine_id = chat_data.get("routine_id")
+        autoproject_id = chat_data.get("autoproject_id")
+        return {
+            "origin": origin if isinstance(origin, str) and origin else None,
+            "routine_id": routine_id if isinstance(routine_id, str) and routine_id else None,
+            "autoproject_id": (
+                autoproject_id if isinstance(autoproject_id, str) and autoproject_id else None
+            ),
+            "timestamps": timestamps,
+        }
+
+    @staticmethod
+    def filter_human_user_messages(
+        transcript: Optional[dict],
+        *,
+        origin: Optional[str] = None,
+        routine_id: Optional[str] = None,
+        autoproject_id: Optional[str] = None,
+    ) -> tuple[str, list[Optional[str]], Optional[str], Optional[str]]:
+        """Extract the human-sent messages from :meth:`read_transcript_user_messages`.
+
+        Returns ``(channel, timestamps, effective_routine_id,
+        effective_autoproject_id)``:
+
+        - Programmatic / model-driven origins (``inference_api``,
+          ``user_subagent``) yield no human messages.
+        - Routine conversations (``routine_id`` set on the DB row or in
+          chat_history.json -- the JSON copy survives routine deletion) drop
+          their first user message (always the scheduled or one-click routine
+          prompt) and keep any subsequent human follow-up messages.
+        - ``channel`` is ``"slack"``, ``"autoproject"`` or ``"web"``.
+        """
+        if not transcript or not transcript.get("timestamps"):
+            return "web", [], None, None
+        eff_origin = origin or transcript.get("origin")
+        if eff_origin in ("inference_api", "user_subagent"):
+            return "web", [], None, None
+        eff_routine_id = routine_id or transcript.get("routine_id")
+        eff_autoproject_id = autoproject_id or transcript.get("autoproject_id")
+        if eff_origin == "slack":
+            channel = "slack"
+        elif eff_origin == "autoproject" or eff_autoproject_id:
+            channel = "autoproject"
+        else:
+            channel = "web"
+        timestamps = list(transcript["timestamps"])
+        if eff_routine_id:
+            timestamps = timestamps[1:]
+        return channel, timestamps, eff_routine_id, eff_autoproject_id
+
+    @staticmethod
+    def count_transcript_user_messages(
+        conversation_id: str,
+        *,
+        origin: Optional[str] = None,
+        routine_id: Optional[str] = None,
+        autoproject_id: Optional[str] = None,
+        start_day: Optional[str] = None,
+        end_day: Optional[str] = None,
+    ) -> int:
+        """Count human-sent messages in a conversation's transcript, optionally
+        clipped to the inclusive ``[start_day, end_day]`` UTC ISO-date window.
+
+        Used as the fallback when the DuckDB analytics store is not open.
+        """
+        transcript = ChatStorage.read_transcript_user_messages(conversation_id)
+        _, timestamps, _, _ = ChatStorage.filter_human_user_messages(
+            transcript, origin=origin, routine_id=routine_id, autoproject_id=autoproject_id,
+        )
+        if start_day is None and end_day is None:
+            return len(timestamps)
+        count = 0
+        for ts in timestamps:
+            if not isinstance(ts, str) or len(ts) < 10:
+                continue
+            day = ts[:10]
+            if start_day is not None and day < start_day:
+                continue
+            if end_day is not None and day > end_day:
+                continue
+            count += 1
+        return count
+
+    @staticmethod
     def get_skill_read_ids(conversation_id: str) -> list[str]:
         """Read the list of skill IDs whose content the model has seen.
 

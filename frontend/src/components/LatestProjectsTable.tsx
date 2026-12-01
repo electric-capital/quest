@@ -8,7 +8,7 @@
  */
 
 import { fetchLatestActiveProjects } from '../api/client';
-import { formatRelativeTimestamp } from '../utils/formatters';
+import { formatNumber, formatRelativeTimestamp } from '../utils/formatters';
 import { ConversationUsageCell } from './ConversationUsageCell';
 import { PolledReportFrame, ReportUserCell, usePolledReport } from './PolledReport';
 
@@ -30,6 +30,7 @@ export function LatestProjectsTable() {
             <th className="col-user">User</th>
             <th className="col-tokens">Token usage</th>
             <th className="col-count">Conversations</th>
+            <th className="col-messages">Messages</th>
             <th className="col-active-days">Active days</th>
             <th className="col-last-active">Last active</th>
           </tr>
@@ -59,6 +60,16 @@ export function LatestProjectsTable() {
                     {row.routine_conversation_count} routine{' '}
                     {row.routine_conversation_count === 1 ? 'run' : 'runs'}
                   </span>
+                )}
+              </td>
+              <td
+                className="col-messages"
+                title="Messages sent by people across the project's conversations (excludes automated routine kickoffs)"
+              >
+                {row.user_message_count > 0 ? (
+                  formatNumber(row.user_message_count)
+                ) : (
+                  <span className="cell-empty">0</span>
                 )}
               </td>
               <td

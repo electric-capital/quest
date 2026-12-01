@@ -16,13 +16,19 @@ import logging
 from datetime import datetime
 from typing import Callable, Iterable, Optional
 
-from analytics.ledger import SKILL_LOADS_COLUMNS, TOOL_CALLS_COLUMNS, effective_tool_name
+from analytics.ledger import (
+    SKILL_LOADS_COLUMNS,
+    TOOL_CALLS_COLUMNS,
+    USER_MESSAGES_COLUMNS,
+    effective_tool_name,
+)
 from analytics.store import AnalyticsStore, get_store, utcnow
 
 logger = logging.getLogger(__name__)
 
 SKILL_READS_BACKFILL = "skill_reads"
 TOOL_CALLS_BACKFILL = "tool_calls_transcripts"
+USER_MESSAGES_BACKFILL = "user_messages_transcripts"
 
 
 def is_backfill_done(cur, name: str) -> bool:
@@ -163,6 +169,103 @@ async def run_backfills() -> None:
     cutoff = utcnow()
     await run_skill_reads_backfill()
     await run_tool_calls_backfill(cutoff)
+    await run_user_messages_backfill(cutoff)
+
+
+def backfill_user_messages(
+    store: AnalyticsStore,
+    conversations: Iterable[dict],
+    read_messages: Callable[[str], Optional[dict]],
+    cutoff: Optional[datetime] = None,
+) -> Optional[int]:
+    """Import every conversation's human-sent messages into ``user_messages``.
+
+    ``conversations`` are the surviving conversation rows (``id``,
+    ``user_id``, ``project_id``, ``routine_id``, ``autoproject_id``,
+    ``origin``, ``created_at``); ``read_messages`` returns the transcript
+    metadata and user-role timestamps for a conversation id
+    (``ChatStorage.read_transcript_user_messages``). Programmatic /
+    model-driven origins (``inference_api``, ``user_subagent``) are skipped,
+    and routine conversations drop their first user message (the canned
+    routine prompt) while keeping any later human follow-ups. Messages
+    stamped at or after ``cutoff`` are skipped so a conversation active
+    across the deploy is not counted twice. Returns the rows written, or
+    None when the marker says it already ran.
+    """
+    from chat.storage import ChatStorage
+
+    with store.cursor() as cur:
+        if is_backfill_done(cur, USER_MESSAGES_BACKFILL):
+            return None
+        rows: list[tuple] = []
+        for conv in conversations:
+            transcript = read_messages(conv["id"])
+            channel, timestamps, routine_id, autoproject_id = (
+                ChatStorage.filter_human_user_messages(
+                    transcript,
+                    origin=conv.get("origin"),
+                    routine_id=conv.get("routine_id"),
+                    autoproject_id=conv.get("autoproject_id"),
+                )
+            )
+            if not timestamps:
+                continue
+            created = conv.get("created_at") or utcnow()
+            if isinstance(created, datetime) and created.tzinfo is not None:
+                created = (created - created.utcoffset()).replace(tzinfo=None)
+            for ts in timestamps:
+                stamp = _parse_transcript_timestamp(ts) or created
+                if cutoff is not None and stamp >= cutoff:
+                    continue
+                rows.append((
+                    stamp, conv["id"], int(conv["user_id"]), channel,
+                    "backfill", conv.get("project_id"), routine_id,
+                    autoproject_id,
+                ))
+        placeholders = ", ".join("?" for _ in USER_MESSAGES_COLUMNS)
+        cur.execute("BEGIN TRANSACTION")
+        try:
+            if rows:
+                cur.executemany(
+                    f"INSERT INTO user_messages ({', '.join(USER_MESSAGES_COLUMNS)}) "
+                    f"VALUES ({placeholders})",
+                    rows,
+                )
+            cur.execute(
+                "INSERT INTO _backfills (name, completed_at, row_count) VALUES (?, ?, ?)",
+                [USER_MESSAGES_BACKFILL, utcnow(), len(rows)],
+            )
+            cur.execute("COMMIT")
+        except Exception:
+            cur.execute("ROLLBACK")
+            raise
+        return len(rows)
+
+
+async def run_user_messages_backfill(cutoff: Optional[datetime] = None) -> None:
+    """Lifespan task: import pre-ledger human user messages once."""
+    store = get_store()
+    if store is None:
+        return
+    from chat.storage import ChatStorage
+    from db.conversation_store import list_conversation_activity_rows
+
+    try:
+        with store.cursor() as cur:
+            if is_backfill_done(cur, USER_MESSAGES_BACKFILL):
+                return
+        conversations = await list_conversation_activity_rows()
+        written = await asyncio.to_thread(
+            backfill_user_messages, store, conversations,
+            ChatStorage.read_transcript_user_messages, cutoff,
+        )
+        if written is not None:
+            logger.info(
+                "Backfilled user_messages from chat_history.json: %d row(s) across "
+                "%d conversation(s) scanned", written, len(conversations),
+            )
+    except Exception:
+        logger.exception("user_messages backfill failed; will retry next boot")
 
 
 async def run_tool_calls_backfill(cutoff: Optional[datetime] = None) -> None:

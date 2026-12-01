@@ -25,6 +25,7 @@ import {
   describeCostSource,
   formatCost,
 } from './ConversationUsageCell';
+import { formatNumber } from '../utils/formatters';
 import { ReportDateRange, resolveRange } from './ReportDateRange';
 import type { RangeKey } from './ReportDateRange';
 import './UsersReportTable.css';
@@ -54,6 +55,20 @@ function CostCell({
       {formatCost(cost, source)}
     </span>
   );
+}
+
+function formatUserMessagesTooltip(row: AdminUserReportRow): string {
+  const base =
+    'Messages sent by the user in the selected range (excludes automated routine kickoffs, inference API, and subagents)';
+  const { web, slack, autoproject } = row.user_message_channels;
+  if (row.user_message_count === 0 || (slack === 0 && autoproject === 0)) {
+    return base;
+  }
+  const parts: string[] = [];
+  if (web > 0) parts.push(`${formatNumber(web)} web`);
+  if (slack > 0) parts.push(`${formatNumber(slack)} Slack`);
+  if (autoproject > 0) parts.push(`${formatNumber(autoproject)} AutoProject`);
+  return `${base}\n${parts.join(' · ')}`;
 }
 
 // Routines shown before the per-cell "+N more" expander kicks in. Power
@@ -190,6 +205,7 @@ export function UsersReportTable() {
               <th className="col-user">User</th>
               <th className="col-active-days">Active days</th>
               <th className="col-conversations">Convos</th>
+              <th className="col-messages">Messages</th>
               <th className="col-cost">Cost</th>
               <th className="col-cost">Routine cost</th>
               <th className="col-routines">By routine</th>
@@ -228,6 +244,16 @@ export function UsersReportTable() {
                   }
                 >
                   {row.conversation_count}
+                </td>
+                <td
+                  className="col-messages"
+                  title={formatUserMessagesTooltip(row)}
+                >
+                  {row.user_message_count > 0 ? (
+                    formatNumber(row.user_message_count)
+                  ) : (
+                    <span className="cell-empty">0</span>
+                  )}
                 </td>
                 <td
                   className="col-cost"

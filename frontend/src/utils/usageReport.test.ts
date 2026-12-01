@@ -18,6 +18,7 @@ function point(start: string, end: string = start): AdminUsageBucket {
     end,
     conversations: 0,
     routine_conversations: 0,
+    user_messages: 0,
     active_users: 0,
     new_users: 0,
     call_count: 0,

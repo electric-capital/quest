@@ -54,13 +54,20 @@ from chat.feature_usage_report import (
     build_tables_report,
 )
 from chat.usage_report import build_usage_report
-from analytics.backfill import SKILL_READS_BACKFILL, TOOL_CALLS_BACKFILL
+from analytics.backfill import (
+    SKILL_READS_BACKFILL,
+    TOOL_CALLS_BACKFILL,
+    USER_MESSAGES_BACKFILL,
+)
 from analytics.reports import (
     build_skills_report,
     build_tool_calls_report,
     query_backfill,
+    query_daily_user_messages,
     query_skill_usage,
     query_tool_calls,
+    query_user_message_counts_by_conversation,
+    query_user_message_counts_by_user,
 )
 from analytics.store import get_store as get_analytics_store
 
@@ -236,11 +243,17 @@ async def admin_latest_active_conversations(
     )
 
     def _build_rows() -> list[dict]:
+        msg_counts, backfill_done = _query_conversation_message_counts(conversation_ids)
         return [
             _admin_conversation_view(
                 row["id"], row,
                 usage_by_conversation.get(row["id"], _EMPTY_USAGE),
                 context_by_conversation.get(row["id"]),
+                user_message_count=_resolve_conversation_message_count(
+                    row["id"], msg_counts, backfill_done,
+                    origin=row.get("origin"),
+                    routine_id=row.get("routine_id"),
+                ),
             )
             for row in rows
         ]
@@ -266,12 +279,48 @@ _EMPTY_USAGE = {
 }
 
 
+def _query_conversation_message_counts(
+    conversation_ids: list[str],
+) -> tuple[Optional[dict[str, int]], bool]:
+    """Read per-conversation user message counts from DuckDB (blocking; run off-thread).
+
+    Returns ``(counts, backfill_done)``, or ``(None, False)`` when the
+    analytics store is not open.
+    """
+    store = get_analytics_store()
+    if store is None or not conversation_ids:
+        return (None if store is None else {}), False
+    with store.cursor() as cur:
+        counts = query_user_message_counts_by_conversation(cur, conversation_ids)
+        backfill_done = query_backfill(cur, USER_MESSAGES_BACKFILL) is not None
+    return counts, backfill_done
+
+
+def _resolve_conversation_message_count(
+    conversation_id: str,
+    counts: Optional[dict[str, int]],
+    backfill_done: bool,
+    *,
+    origin: Optional[str] = None,
+    routine_id: Optional[str] = None,
+    autoproject_id: Optional[str] = None,
+) -> int:
+    """Per-conversation human message count: DuckDB when available, else transcript."""
+    if counts is not None and (conversation_id in counts or backfill_done):
+        return counts.get(conversation_id, 0)
+    return ChatStorage.count_transcript_user_messages(
+        conversation_id, origin=origin, routine_id=routine_id,
+        autoproject_id=autoproject_id,
+    )
+
+
 def _admin_conversation_view(
     conversation_id: str,
     row: Optional[dict],
     usage: dict,
     latest_context_tokens: Optional[int],
     owner: Optional[dict] = None,
+    user_message_count: Optional[int] = None,
 ) -> dict:
     """Assemble one system-reports conversation row for the JSON response.
 
@@ -293,6 +342,13 @@ def _admin_conversation_view(
                 "user_name": owner.get("name") or "",
             }
     row = row or {}
+    if user_message_count is None:
+        user_message_count = ChatStorage.count_transcript_user_messages(
+            conversation_id,
+            origin=row.get("origin"),
+            routine_id=row.get("routine_id"),
+            autoproject_id=row.get("autoproject_id"),
+        )
     return {
         "id": conversation_id,
         "title": title,
@@ -307,6 +363,9 @@ def _admin_conversation_view(
         "usage_by_model": usage["models"],
         "usage_total": usage["total"],
         "latest_context_tokens": latest_context_tokens,
+        # Messages a person actually sent over the whole conversation lifetime
+        # (from the user_messages ledger when open, else chat_history.json).
+        "user_message_count": user_message_count,
         # Distinct UTC days with at least one user message, over the whole
         # conversation lifetime (not clipped to a query window).
         "active_days": ChatStorage.count_user_message_active_days(conversation_id),
@@ -346,25 +405,38 @@ async def admin_latest_active_projects(
         if project_ids else {}
     )
 
-    def _collect_active_days() -> dict[str, set]:
-        by_project: dict[str, set] = {}
+    def _collect_project_activity() -> tuple[dict[str, set], dict[str, int]]:
+        conv_ids = [conv["id"] for conv in conv_rows]
+        msg_counts, backfill_done = _query_conversation_message_counts(conv_ids)
+        by_project_days: dict[str, set] = {}
+        by_project_messages: dict[str, int] = {}
         for conv in conv_rows:
+            group_id = conv["group_id"]
+            count = _resolve_conversation_message_count(
+                conv["id"], msg_counts, backfill_done, routine_id=conv["routine_id"],
+            )
+            if count:
+                by_project_messages[group_id] = by_project_messages.get(group_id, 0) + count
             if conv["routine_id"]:
                 continue
             days = ChatStorage.user_message_active_days(conv["id"])
             if days:
-                by_project.setdefault(conv["group_id"], set()).update(days)
-        return by_project
+                by_project_days.setdefault(group_id, set()).update(days)
+        return by_project_days, by_project_messages
 
     # One chat_history.json parse per non-routine conversation of the
-    # displayed projects: off the event loop, like the other report handlers.
-    active_days_by_project = await asyncio.to_thread(_collect_active_days)
+    # displayed projects (plus the DuckDB message-count query): off the event
+    # loop, like the other report handlers.
+    active_days_by_project, messages_by_project = await asyncio.to_thread(
+        _collect_project_activity
+    )
 
     projects = []
     for row in rows:
         usage = usage_by_project.get(row["id"], _EMPTY_USAGE)
         projects.append({
             **row,
+            "user_message_count": messages_by_project.get(row["id"], 0),
             "active_days": len(active_days_by_project.get(row["id"], ())),
             "usage_by_model": usage["models"],
             "usage_total": usage["total"],
@@ -515,6 +587,7 @@ async def admin_most_expensive_conversations(
         owner_by_conversation[conv_id] = owner
 
     def _build_rows() -> list[dict]:
+        msg_counts, backfill_done = _query_conversation_message_counts(conversation_ids)
         return [
             _admin_conversation_view(
                 entry["conversation_id"],
@@ -522,6 +595,13 @@ async def admin_most_expensive_conversations(
                 {"models": entry["models"], "total": entry["total"]},
                 context_by_conversation.get(entry["conversation_id"]),
                 owner=owner_by_conversation.get(entry["conversation_id"]),
+                user_message_count=_resolve_conversation_message_count(
+                    entry["conversation_id"],
+                    msg_counts,
+                    backfill_done,
+                    origin=(rows_by_id.get(entry["conversation_id"]) or {}).get("origin"),
+                    routine_id=(rows_by_id.get(entry["conversation_id"]) or {}).get("routine_id"),
+                ),
             )
             for entry in ranked
         ]
@@ -627,42 +707,84 @@ async def admin_user_report(
     start_day = start_date.isoformat() if start_date else None
     end_day = end_date.isoformat() if end_date else None
 
-    def _collect_active_days() -> dict[int, set]:
-        by_user: dict[int, set] = {}
+    def _collect_user_activity() -> tuple[dict[int, set], dict[int, dict]]:
+        by_user_days: dict[int, set] = {}
+        store = get_analytics_store()
+        by_user_messages: dict[int, dict]
+        if store is not None:
+            with store.cursor() as cur:
+                by_user_messages = query_user_message_counts_by_user(cur, start_dt, end_dt)
+        else:
+            by_user_messages = {}
+
         for row in conv_rows:
-            if row["routine_id"]:
-                continue
             created, last = row["created_at"], row["last_message_at"]
             if end_day and created is not None and created.date().isoformat() > end_day:
                 continue
             if start_day and last is not None and last.date().isoformat() < start_day:
                 continue
+            if store is None:
+                transcript = ChatStorage.read_transcript_user_messages(row["id"])
+                channel, timestamps, _, _ = ChatStorage.filter_human_user_messages(
+                    transcript,
+                    origin=row.get("origin"),
+                    routine_id=row.get("routine_id"),
+                    autoproject_id=row.get("autoproject_id"),
+                )
+                in_range = 0
+                for ts in timestamps:
+                    if start_day is None and end_day is None:
+                        in_range += 1
+                    elif isinstance(ts, str) and len(ts) >= 10:
+                        day = ts[:10]
+                        if (start_day is None or day >= start_day) and (
+                            end_day is None or day <= end_day
+                        ):
+                            in_range += 1
+                if in_range:
+                    entry = by_user_messages.setdefault(
+                        row["user_id"], {"count": 0, "web": 0, "slack": 0, "autoproject": 0},
+                    )
+                    entry["count"] += in_range
+                    entry[channel] = entry.get(channel, 0) + in_range
+            if row["routine_id"]:
+                continue
             days = ChatStorage.user_message_active_days(row["id"], start_day, end_day)
             if days:
-                by_user.setdefault(row["user_id"], set()).update(days)
-        return by_user
+                by_user_days.setdefault(row["user_id"], set()).update(days)
+        return by_user_days, by_user_messages
 
     # This walks and parses chat_history.json for every non-routine
     # conversation in range -- seconds to tens of seconds on a busy
     # install. Done on the event loop it would freeze the persistent
     # WebSocket (heartbeats, live streams) for the duration, so it runs
-    # in a worker thread.
-    active_days_by_user = await asyncio.to_thread(_collect_active_days)
+    # in a worker thread (along with the DuckDB message-count query).
+    active_days_by_user, messages_by_user = await asyncio.to_thread(_collect_user_activity)
 
     users_by_id = {u["id"]: u for u in await list_all_users()}
-    # Call rows outlive user deletion; keep such spend visible on a
-    # placeholder row rather than dropping it.
-    report_user_ids = set(users_by_id) | set(usage_by_user) | set(active_days_by_user)
+    # Call and message rows outlive user deletion; keep such activity visible
+    # on a placeholder row rather than dropping it.
+    report_user_ids = (
+        set(users_by_id) | set(usage_by_user) | set(active_days_by_user) | set(messages_by_user)
+    )
 
+    _empty_messages = {"count": 0, "web": 0, "slack": 0, "autoproject": 0}
     rows = []
     for user_id in report_user_ids:
         info = users_by_id.get(user_id)
         usage = usage_by_user.get(user_id, _EMPTY_USER_USAGE)
+        msg_info = messages_by_user.get(user_id, _empty_messages)
         rows.append({
             "user_id": user_id,
             "user_email": info["email"] if info else "",
             "user_name": (info.get("name") or "") if info else "(unknown user)",
             "active_days": len(active_days_by_user.get(user_id, ())),
+            "user_message_count": msg_info["count"],
+            "user_message_channels": {
+                "web": msg_info["web"],
+                "slack": msg_info["slack"],
+                "autoproject": msg_info["autoproject"],
+            },
             "conversation_count": usage["conversation_count"],
             "routine_conversation_count": usage["routine_conversation_count"],
             "cost_excluding_routines_usd": usage["cost_excluding_routines_usd"],
@@ -681,6 +803,7 @@ async def admin_user_report(
         -r["_known_cost"],
         -r["usage_total"]["total_tokens"],
         -r["active_days"],
+        -r["user_message_count"],
         r["user_email"],
     ))
     for row in rows:
@@ -800,10 +923,24 @@ async def admin_usage_report(
 
     # Pure Python over one bucket per (day, conversation, model) -- small
     # per row, but unbounded in rows on a busy install, so keep the fold
-    # off the event loop like the other report handlers.
-    return await asyncio.to_thread(
-        build_usage_report, buckets, routine_conversation_ids, signup_dates
-    )
+    # (and the DuckDB user_messages query) off the event loop like the other
+    # report handlers.
+    def _build_usage() -> dict:
+        store = get_analytics_store()
+        if store is not None:
+            with store.cursor() as cur:
+                user_message_buckets = query_daily_user_messages(cur)
+                user_messages_backfill = query_backfill(cur, USER_MESSAGES_BACKFILL)
+        else:
+            user_message_buckets = None
+            user_messages_backfill = None
+        return build_usage_report(
+            buckets, routine_conversation_ids, signup_dates,
+            user_message_buckets=user_message_buckets,
+            user_messages_backfill=user_messages_backfill,
+        )
+
+    return await asyncio.to_thread(_build_usage)
 
 
 @router.get("/admin/system-monitor/docs-report")

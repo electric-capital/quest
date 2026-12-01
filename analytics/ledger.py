@@ -66,6 +66,24 @@ TOOL_CALLS_COLUMNS = (
     "parent_tool_id", "project_id", "routine_id",
 )
 
+# Where a person sent the message (the ``channel`` column of ``user_messages``).
+USER_MESSAGE_CHANNELS = (
+    "web",          # web composer (standalone, project, or human follow-up in a routine)
+    "slack",        # Slack DM or thread reply (chat/slack_socket_mode.py)
+    "autoproject",  # AutoProject run prompt in the AutoProject composer
+)
+
+# How the row got into ``user_messages`` (the ``source`` column).
+USER_MESSAGE_SOURCES = (
+    "live",         # recorded when the message was accepted
+    "backfill",     # imported from a pre-ledger chat_history.json transcript
+)
+
+USER_MESSAGES_COLUMNS = (
+    "created_at", "conversation_id", "user_id", "channel", "source",
+    "project_id", "routine_id", "autoproject_id",
+)
+
 
 def effective_tool_name(tool_name: str, args: Optional[dict]) -> tuple[str, bool]:
     """``(name, dynamic)`` for a tool call as the ledger records it.
@@ -166,6 +184,31 @@ class Ledger:
             parent_tool_id, project_id, routine_id,
         )
         self._enqueue("tool_calls", TOOL_CALLS_COLUMNS, [row])
+
+    def record_user_message(
+        self,
+        *,
+        conversation_id: str,
+        user_id: int,
+        channel: str,
+        source: str = "live",
+        project_id: Optional[str] = None,
+        routine_id: Optional[str] = None,
+        autoproject_id: Optional[str] = None,
+        created_at: Optional[datetime] = None,
+    ) -> None:
+        """Queue one ``user_messages`` row for a message a person sent."""
+        if channel not in USER_MESSAGE_CHANNELS:
+            raise ValueError(f"unknown user message channel: {channel!r}")
+        if source not in USER_MESSAGE_SOURCES:
+            raise ValueError(f"unknown user message source: {source!r}")
+        if not conversation_id or user_id is None:
+            raise ValueError("user message needs a conversation_id and a user_id")
+        row = (
+            created_at or utcnow(), conversation_id, int(user_id), channel,
+            source, project_id, routine_id, autoproject_id,
+        )
+        self._enqueue("user_messages", USER_MESSAGES_COLUMNS, [row])
 
     def _enqueue(self, table: str, columns: tuple[str, ...], rows: list[tuple]) -> None:
         with self._lock:
@@ -352,4 +395,37 @@ def record_tool_call(
         logger.warning(
             "failed to record tool call (conversation_id=%s, tool=%s, call_type=%s)",
             conversation_id, name, call_type, exc_info=True,
+        )
+
+
+def record_user_message(
+    *,
+    conversation_id: Optional[str],
+    user_id: Optional[int],
+    channel: str,
+    project_id: Optional[str] = None,
+    routine_id: Optional[str] = None,
+    autoproject_id: Optional[str] = None,
+) -> None:
+    """Best-effort ``user_messages`` write through the process-wide ledger.
+
+    Drops the row (debug log) when no ledger is installed or the ids are
+    missing; logs a warning on a bad call so analytics loss can never break
+    a message send.
+    """
+    ledger = _current
+    if ledger is None or not conversation_id or user_id is None:
+        if ledger is None and conversation_id:
+            logger.debug("analytics ledger not installed; user message not recorded")
+        return
+    try:
+        ledger.record_user_message(
+            conversation_id=conversation_id, user_id=user_id, channel=channel,
+            project_id=project_id, routine_id=routine_id,
+            autoproject_id=autoproject_id,
+        )
+    except Exception:
+        logger.warning(
+            "failed to record user message (conversation_id=%s, channel=%s)",
+            conversation_id, channel, exc_info=True,
         )

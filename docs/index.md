@@ -6,7 +6,7 @@
 | [overview.md](architecture/overview.md) | System map: code map of the top-level directories with their owning docs, request lifecycles, storage, cross-cutting decisions |
 | [admin-impersonation.md](architecture/admin-impersonation.md) | Admin impersonation of another user: session cookie field, endpoints, UI state while impersonating |
 | [admin-system-monitor.md](architecture/admin-system-monitor.md) | Admin System Reports dashboard: conversations, costs, users, models, docs, tables, memories, skills, tool calls, total usage |
-| [analytics.md](architecture/analytics.md) | DuckDB analytics store: append-only event ledgers (skill_loads, tool_calls), writer thread, numbered SQL migrations, backfills, single opener |
+| [analytics.md](architecture/analytics.md) | DuckDB analytics store: append-only event ledgers (skill_loads, tool_calls, user_messages), writer thread, migrations, backfills, single opener |
 | [auth.md](architecture/auth.md) | Sign-in (Google OAuth or email/password), sessions and cookies, OAuth state, Google service scopes, login admission |
 | [conversation-flags.md](architecture/conversation-flags.md) | Per-conversation opt-in flags set at conversation start: composer popover, magic first line, registry, gating |
 | [conversation-unread.md](architecture/conversation-unread.md) | Unread conversations: the two seqs on the row, what marks a run unread, the focused-client acknowledgement, the sidebar dot |

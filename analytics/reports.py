@@ -113,6 +113,86 @@ def query_backfill(cur, name: str) -> Optional[dict]:
     return {"completed_at": row[0].isoformat(), "row_count": row[1]}
 
 
+def query_daily_user_messages(cur) -> list[dict]:
+    """Per-UTC-day human message counts across all time, with channel splits.
+
+    Feeds Total Usage (``chat/usage_report.py``): one dict per day that has
+    at least one ``user_messages`` row.
+    """
+    rows = cur.execute(
+        """
+        SELECT CAST(created_at AS DATE) AS day,
+               COUNT(*) AS message_count,
+               COUNT(*) FILTER (WHERE channel = 'web') AS web_count,
+               COUNT(*) FILTER (WHERE channel = 'slack') AS slack_count,
+               COUNT(*) FILTER (WHERE channel = 'autoproject') AS autoproject_count
+        FROM user_messages
+        GROUP BY CAST(created_at AS DATE)
+        """
+    ).fetchall()
+    return [
+        {
+            "day": row[0].isoformat(),
+            "message_count": int(row[1]),
+            "web_count": int(row[2]),
+            "slack_count": int(row[3]),
+            "autoproject_count": int(row[4]),
+        }
+        for row in rows
+    ]
+
+
+def query_user_message_counts_by_user(
+    cur, start_dt: Optional[datetime] = None, end_dt: Optional[datetime] = None,
+) -> dict[int, dict]:
+    """Per-user human message counts in the half-open ``[start_dt, end_dt)``
+    UTC window, with channel splits.
+
+    Returns ``{user_id: {"count", "web", "slack", "autoproject"}}``.
+    """
+    where, params = _window_clause(start_dt, end_dt)
+    rows = cur.execute(
+        f"""
+        SELECT user_id,
+               COUNT(*) AS message_count,
+               COUNT(*) FILTER (WHERE channel = 'web') AS web_count,
+               COUNT(*) FILTER (WHERE channel = 'slack') AS slack_count,
+               COUNT(*) FILTER (WHERE channel = 'autoproject') AS autoproject_count
+        FROM user_messages{where}
+        GROUP BY user_id
+        """,
+        params,
+    ).fetchall()
+    return {
+        int(row[0]): {
+            "count": int(row[1]),
+            "web": int(row[2]),
+            "slack": int(row[3]),
+            "autoproject": int(row[4]),
+        }
+        for row in rows
+    }
+
+
+def query_user_message_counts_by_conversation(
+    cur, conversation_ids: Iterable[str],
+) -> dict[str, int]:
+    """Whole-lifetime human message count per conversation for the given ids."""
+    ids = list(dict.fromkeys(cid for cid in conversation_ids if cid))
+    if not ids:
+        return {}
+    rows = cur.execute(
+        """
+        SELECT conversation_id, COUNT(*)
+        FROM user_messages
+        WHERE conversation_id IN (SELECT UNNEST(?))
+        GROUP BY conversation_id
+        """,
+        [ids],
+    ).fetchall()
+    return {row[0]: int(row[1]) for row in rows}
+
+
 def build_skills_report(
     usage_rows: Iterable[dict],
     labels: dict[str, dict],

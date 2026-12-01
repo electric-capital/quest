@@ -104,37 +104,43 @@
 /* Column widths override the generic .col-* widths shared with the
    latest-conversations table (scoped selectors win on specificity). */
 .users-report .col-user {
-  width: 22%;
+  width: 19%;
   vertical-align: top;
 }
 
 .users-report .col-active-days {
-  width: 8%;
+  width: 7%;
   vertical-align: top;
   font-variant-numeric: tabular-nums;
 }
 
 .users-report .col-conversations {
-  width: 8%;
+  width: 7%;
+  vertical-align: top;
+  font-variant-numeric: tabular-nums;
+}
+
+.users-report .col-messages {
+  width: 7%;
   vertical-align: top;
   font-variant-numeric: tabular-nums;
 }
 
 .users-report .col-cost {
-  width: 10%;
+  width: 9%;
   vertical-align: top;
   font-variant-numeric: tabular-nums;
 }
 
 .users-report .col-routines {
-  width: 20%;
+  width: 16%;
   vertical-align: top;
   /* Rows wrap-free but the cell itself must not clip the "+N more" toggle. */
   white-space: normal;
 }
 
 .users-report .col-tokens {
-  width: 32%;
+  width: 26%;
 }
 
 /* Per-routine itemization of the routine spend: mirrors the token cell's
