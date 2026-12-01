@@ -52,17 +52,44 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck
-        run: npm run typecheck
+      - name: Typecheck, lint, and build bundle
+        run: |
+          tmpdir=$(mktemp -d)
+          trap 'rm -rf "$tmpdir"' EXIT
 
-      - name: Lint
-        run: npm run lint
+          npm run typecheck >"$tmpdir/typecheck.log" 2>&1 &
+          pid_typecheck=$!
+          npm run lint >"$tmpdir/lint.log" 2>&1 &
+          pid_lint=$!
+          npm run build:bundle >"$tmpdir/build.log" 2>&1 &
+          pid_build=$!
+
+          rc_typecheck=0; wait "$pid_typecheck" || rc_typecheck=$?
+          rc_lint=0;      wait "$pid_lint"      || rc_lint=$?
+          rc_build=0;     wait "$pid_build"     || rc_build=$?
+
+          print_log() {
+            local name="$1" rc="$2" file="$3"
+            if [ "$rc" -eq 0 ]; then
+              echo "::group::${name} (passed)"
+              cat "$file"
+              echo "::endgroup::"
+            else
+              echo "::error::${name} failed (exit ${rc})"
+              cat "$file"
+            fi
+          }
+
+          print_log "Typecheck"    "$rc_typecheck" "$tmpdir/typecheck.log"
+          print_log "Lint"         "$rc_lint"      "$tmpdir/lint.log"
+          print_log "Build bundle" "$rc_build"     "$tmpdir/build.log"
+
+          if [ "$rc_typecheck" -ne 0 ] || [ "$rc_lint" -ne 0 ] || [ "$rc_build" -ne 0 ]; then
+            exit 1
+          fi
 
       - name: Test
         run: npm test
-
-      - name: Build
-        run: npm run build
 
   e2e:
     name: Playwright end-to-end tests
@@ -93,11 +120,30 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Get Playwright version
+        id: playwright-version
+        run: echo "version=$(node -p "require('./node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.version }}
+
       - name: Install Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: npx playwright install --with-deps chromium
 
+      - name: Install Chromium OS dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+
+      - name: Build frontend bundle
+        run: npm run build:bundle
+
       - name: Run browser tests
-        run: npm run test:e2e
+        run: npx playwright test
 
       - name: Upload browser report and failure traces
         if: ${{ !cancelled() }}
