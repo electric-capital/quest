@@ -485,6 +485,8 @@ def test_helper_lookups(store):
         "provider_label": "OpenRouter",
         "max_input_tokens": ip.DEFAULT_INSTANCE_CONTEXT_LENGTH,
         "deprecated": False,
+        "retired": False,
+        "replacement_model": None,
         # No ``reasoning`` in the snapshot: no thinking sublevel
         "thinking_efforts": [],
         "default_thinking_effort": None,

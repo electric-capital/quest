@@ -64,21 +64,28 @@ def validate_skill_id_list(value, key: str) -> list[str]:
 def validate_model_value(model) -> str:
     """Validate a routine ``model`` param against the registry.
 
-    Deprecated ids are rejected (they stay runnable on existing routines but
-    cannot be newly assigned). Returns the stripped model id.
+    Deprecated and admin-retired ids are rejected (they stay runnable on
+    existing routines or substitute their configured replacement, but cannot
+    be newly assigned). Returns the stripped model id.
     """
     from chat.llm.config import list_model_specs, resolve_model
+    from config.model_selection import is_model_retired, read_retired_models
 
     if not isinstance(model, str) or not model.strip():
         raise ValueError("model must be a non-empty string.")
     model = model.strip()
+    retired = read_retired_models()
     spec = resolve_model(model)
-    valid = [s.id for s in list_model_specs() if not s.deprecated]
+    valid = [
+        s.id for s in list_model_specs()
+        if not s.deprecated and not is_model_retired(s.id, retired)
+    ]
     if spec is None:
         raise ValueError(f"Unknown model '{model}'. Valid models: {valid}")
-    if spec.deprecated:
+    if spec.deprecated or is_model_retired(spec.id, retired):
+        label = "retired" if is_model_retired(spec.id, retired) else "deprecated"
         raise ValueError(
-            f"Model '{model}' is deprecated and cannot be newly assigned to "
+            f"Model '{model}' is {label} and cannot be newly assigned to "
             f"a routine. Valid models: {valid}"
         )
     return spec.id

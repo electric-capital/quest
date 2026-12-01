@@ -1335,36 +1335,77 @@ async def admin_update_limits(
 # ---------------------------------------------------------------------------
 
 
-def _model_selection_view() -> dict:
-    """The Model Selection table: one row per enabled, non-deprecated model
-    (Vertex registry order, then each instance's models) with its selection
-    entry and whether it is currently offerable (credentials configured and
-    no failing health verdict -- the same filter as ``available_models``).
+def _retired_model_reason(spec) -> str:
+    """Why a model appears in the Retired models section of Model Selection."""
+    if spec is None or not spec.listed:
+        return "removed"
+    if spec.discontinued_on and spec.deprecated:
+        return "discontinued"
+    if spec.deprecated:
+        return "deprecated"
+    if not spec.enabled:
+        return "disabled"
+    return "retired"
 
-    Rows are the models an admin can meaningfully curate; entries stored
-    for models that are currently disabled or removed stay in the file
-    untouched by reads but are dropped by the next full-replacement PUT.
+
+async def _list_referenced_models_safe() -> set[str]:
+    """Read DB model references for auto-surfacing in-use discontinued models.
+
+    Returns an empty set if the database is not initialized (e.g. unit tests
+    calling the route without a DB fixture).
+    """
+    from db.conversation_store import list_referenced_model_ids
+
+    try:
+        return await list_referenced_model_ids()
+    except Exception:
+        logger.debug("Could not query referenced model ids for Model Selection", exc_info=True)
+        return set()
+
+
+async def _model_selection_view() -> dict:
+    """The Model Selection view: active curatable rows plus retired / in-use
+    discontinued models.
+
+    Active rows are enabled, non-deprecated, non-retired models in
+    ``list_model_specs()`` order. Retired rows combine every admin-retired
+    entry from ``model_selection.json`` with any deprecated, discontinued,
+    disabled, or removed model currently referenced in this deployment's DB
+    (conversations, routines, AutoProjects, user defaults, dreaming pin), so
+    an older install automatically sees models like a discontinued Gemini
+    ready for a replacement while a fresh install sees none.
     """
     from chat.llm.config import (
         get_available_models,
         get_configured_models,
         list_model_specs,
+        resolve_model,
         resolve_thinking_effort,
+        session_state_group,
     )
     from config.model_selection import (
         MAX_DESCRIPTOR_LENGTH,
         MAX_TOP_LEVEL_SLOTS,
+        is_model_retired,
         read_model_selection,
+        read_retired_models,
         selection_for,
     )
 
     selection = read_model_selection()
+    retired = read_retired_models()
+    referenced = await _list_referenced_models_safe()
     configured = set(get_configured_models())
     available = set(get_available_models())
-    rows = []
+
+    active_rows = []
+    active_ids: set[str] = set()
+    specs_by_id = {}
     for spec in list_model_specs():
-        if spec.deprecated or not spec.enabled:
+        specs_by_id[spec.id] = spec
+        if spec.deprecated or not spec.enabled or is_model_retired(spec.id, retired):
             continue
+        active_ids.add(spec.id)
         if spec.id in available:
             unavailable_reason = None
         elif spec.id in configured:
@@ -1372,12 +1413,13 @@ def _model_selection_view() -> dict:
         else:
             unavailable_reason = "not_configured"
         entry = selection_for(spec.id, selection)
-        rows.append({
+        active_rows.append({
             "id": spec.id,
             "wire_id": spec.wire_id,
             "display_name": spec.display_name,
             "provider_label": spec.provider_label,
             "instance_id": spec.instance_id,
+            "session_compat_group": session_state_group(spec),
             "available": unavailable_reason is None,
             "unavailable_reason": unavailable_reason,
             # The levels the slot-effort dropdown offers (empty = the model
@@ -1388,10 +1430,44 @@ def _model_selection_view() -> dict:
             # A stored level the model no longer lists reads as unset.
             "slot_effort": resolve_thinking_effort(spec, entry["slot_effort"]),
         })
+
+    # Order retired models: known specs in registry/instance order first, then
+    # any unknown/unlisted ids alphabetically so the table stays deterministic.
+    retired_ids_set: set[str] = set(retired.keys()) | (referenced - active_ids)
+    ordered_retired_ids: list[str] = [
+        spec_id for spec_id in specs_by_id if spec_id in retired_ids_set
+    ]
+    remaining = sorted(retired_ids_set - set(ordered_retired_ids))
+    ordered_retired_ids.extend(remaining)
+
+    retired_rows = []
+    for mid in ordered_retired_ids:
+        spec = specs_by_id.get(mid) or resolve_model(mid)
+        replacement = retired.get(mid)
+        # Drop a stored replacement if its target is no longer an active row
+        # (e.g. was later discontinued or disabled in Inference Providers).
+        if replacement is not None and replacement not in active_ids:
+            replacement = None
+        retired_rows.append({
+            "id": mid,
+            "wire_id": spec.wire_id if spec else mid,
+            "display_name": spec.display_name if spec else mid,
+            "provider_label": spec.provider_label if spec else "Unknown provider",
+            "instance_id": spec.instance_id if spec else None,
+            "session_compat_group": session_state_group(spec) if spec else None,
+            "replacement": replacement,
+            "reason": _retired_model_reason(spec),
+            "can_unretire": bool(
+                spec is not None and spec.enabled and not spec.deprecated and spec.listed
+            ),
+            "in_use": mid in referenced,
+        })
+
     return {
         "max_slots": MAX_TOP_LEVEL_SLOTS,
         "max_descriptor_length": MAX_DESCRIPTOR_LENGTH,
-        "models": rows,
+        "models": active_rows,
+        "retired": retired_rows,
     }
 
 
@@ -1400,9 +1476,9 @@ async def admin_get_model_selection(
     user: dict = Depends(get_current_user_cookie_or_apikey_checked),
 ):
     """The per-model selection settings (private/public top-level slots,
-    descriptor, private/public usage flags) for every enabled model."""
+    descriptor, private/public usage flags) and retired models."""
     _require_admin(user)
-    return _model_selection_view()
+    return await _model_selection_view()
 
 
 class ModelSelectionEntry(BaseModel):
@@ -1416,10 +1492,17 @@ class ModelSelectionEntry(BaseModel):
     allow_public: bool = True
 
 
+class RetiredModelEntry(BaseModel):
+    id: str
+    replacement: Optional[str] = None
+
+
 class ModelSelectionUpdate(BaseModel):
-    # Full replacement: every listed model gets exactly these settings and
-    # models not listed are reset to unset (no slot, allowed everywhere).
+    # Full replacement: every listed active model gets exactly these settings,
+    # unlisted active models are reset to unset, and ``retired`` replaces the
+    # persisted retired-model map.
     models: list[ModelSelectionEntry]
+    retired: list[RetiredModelEntry] = []
 
 
 @router.put("/admin/model-selection")
@@ -1430,16 +1513,22 @@ async def admin_update_model_selection(
     """Replace the whole model selection (persisted in data/model_selection.json).
 
     Rejects unknown model ids, slots outside ``1..max_slots``, descriptors
-    over the length cap, a slot effort the model does not list, and
-    duplicate slots within a menu (400). A slot for a visibility the model
-    is not allowed in is cleared, not rejected. Takes effect on the next
-    GET /app/api/config fetch and the next conversation turn.
+    over the length cap, a slot effort the model does not list, duplicate
+    slots within a menu, and invalid or session-incompatible retirement
+    replacements (400). A slot for a visibility the model is not allowed in
+    is cleared, not rejected. Takes effect on the next GET /app/api/config
+    fetch and the next conversation turn.
     """
     _require_admin(user)
-    from chat.llm.config import resolve_model, resolve_thinking_effort
+    from chat.llm.config import (
+        are_models_session_compatible,
+        resolve_model,
+        resolve_thinking_effort,
+    )
     from config.model_selection import (
         MAX_DESCRIPTOR_LENGTH,
         MAX_TOP_LEVEL_SLOTS,
+        read_retired_models,
         save_model_selection,
     )
 
@@ -1476,17 +1565,80 @@ async def admin_update_model_selection(
             "allow_private": entry.allow_private,
             "allow_public": entry.allow_public,
         }
+
+    retired_seen: set[str] = set()
+    for r in body.retired:
+        if not r.id or not r.id.strip():
+            raise _bad("Retired model id cannot be empty")
+        if r.id in retired_seen:
+            raise _bad(f"Retired model listed twice: {r.id}")
+        if r.id in entries:
+            raise _bad(f"Model cannot be both active and retired: {r.id}")
+        retired_seen.add(r.id)
+
+    referenced = await _list_referenced_models_safe()
+    existing_retired = read_retired_models()
+    retired_map: dict[str, str | None] = {}
+    for r in body.retired:
+        spec = resolve_model(r.id)
+        repl_raw = (r.replacement or "").strip() or None
+        if spec is None:
+            if repl_raw is not None:
+                raise _bad(
+                    f"Cannot verify API session compatibility for unknown model: {r.id}"
+                )
+            if r.id not in referenced and r.id not in existing_retired:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"error": "unknown_model", "message": f"Unknown model: {r.id}"},
+                )
+            continue
+
+        if repl_raw is not None:
+            if repl_raw == r.id:
+                raise _bad(f"Model {r.id} cannot replace itself")
+            if repl_raw in retired_seen:
+                raise _bad(
+                    f"Replacement {repl_raw} for retired model {r.id} is itself retired"
+                )
+            repl_spec = resolve_model(repl_raw)
+            if repl_spec is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "error": "unknown_model",
+                        "message": f"Unknown replacement model: {repl_raw}",
+                    },
+                )
+            if repl_spec.deprecated or not repl_spec.enabled:
+                raise _bad(
+                    f"Replacement model must be an active enabled model: {repl_raw}"
+                )
+            if not are_models_session_compatible(r.id, repl_spec.id):
+                raise _bad(
+                    f"Replacement model {repl_spec.display_name} is not API "
+                    f"session-state compatible with {spec.display_name}"
+                )
+            retired_map[r.id] = repl_spec.id
+        else:
+            # Active models explicitly retired by the admin are stored even
+            # without a replacement; already-deprecated/disabled models only
+            # need a persisted entry once a replacement is chosen.
+            if spec.enabled and not spec.deprecated and spec.listed:
+                retired_map[r.id] = None
+
     try:
-        stored = save_model_selection(entries)
+        stored = save_model_selection(entries, retired=retired_map)
     except ValueError as exc:
         raise _bad(str(exc))
     logger.info(
-        "[admin] %s updated model selection: %d slotted, %d restricted",
+        "[admin] %s updated model selection: %d slotted, %d restricted, %d retired",
         user["email"],
         sum(1 for e in stored.values() if e["slot"] is not None or e["public_slot"] is not None),
         sum(1 for e in stored.values() if not (e["allow_private"] and e["allow_public"])),
+        len(retired_map),
     )
-    return _model_selection_view()
+    return await _model_selection_view()
 
 
 # ---------------------------------------------------------------------------

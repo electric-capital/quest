@@ -1,6 +1,12 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { MoreVertical } from 'lucide-react';
 import { fetchModelSelection, updateModelSelection } from '../../api/client';
-import type { ModelSelectionListResponse, ModelSelectionRow } from '../../api/types';
+import type {
+  ModelSelectionListResponse,
+  ModelSelectionRow,
+  RetiredModelReason,
+  RetiredModelRow,
+} from '../../api/types';
 import { formatThinkingEffort } from '../../constants/models';
 import type { ModelVisibility } from '../../constants/models';
 import { useAppConfig } from '../../contexts/AppConfigContext';
@@ -13,7 +19,7 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-/** The editable part of a row, keyed by model id in the draft. */
+/** The editable part of an active row, keyed by model id in the draft. */
 interface Draft {
   slot: number | null;
   publicSlot: number | null;
@@ -23,6 +29,15 @@ interface Draft {
   allowPrivate: boolean;
   allowPublic: boolean;
 }
+
+const UNSET_DRAFT: Draft = {
+  slot: null,
+  publicSlot: null,
+  descriptor: '',
+  slotEffort: null,
+  allowPrivate: true,
+  allowPublic: true,
+};
 
 function draftOf(row: ModelSelectionRow): Draft {
   return {
@@ -44,9 +59,69 @@ function sameDraft(a: Draft, b: Draft): boolean {
     && a.allowPublic === b.allowPublic;
 }
 
+/** Unified view of any model that can move between active and retired tables. */
+interface UnifiedRow {
+  id: string;
+  wire_id: string;
+  display_name: string;
+  provider_label: string;
+  instance_id: string | null;
+  session_compat_group: string | null;
+  available: boolean;
+  unavailable_reason: 'not_configured' | 'failing' | null;
+  thinking_efforts: string[];
+  default_thinking_effort: string | null;
+  reason: RetiredModelReason;
+  can_unretire: boolean;
+  in_use: boolean;
+}
+
+function unifiedFromActive(row: ModelSelectionRow): UnifiedRow {
+  return {
+    id: row.id,
+    wire_id: row.wire_id,
+    display_name: row.display_name,
+    provider_label: row.provider_label,
+    instance_id: row.instance_id,
+    session_compat_group: row.session_compat_group,
+    available: row.available,
+    unavailable_reason: row.unavailable_reason,
+    thinking_efforts: row.thinking_efforts,
+    default_thinking_effort: row.default_thinking_effort,
+    reason: 'retired',
+    can_unretire: true,
+    in_use: false,
+  };
+}
+
+function unifiedFromRetired(row: RetiredModelRow): UnifiedRow {
+  return {
+    id: row.id,
+    wire_id: row.wire_id,
+    display_name: row.display_name,
+    provider_label: row.provider_label,
+    instance_id: row.instance_id,
+    session_compat_group: row.session_compat_group,
+    available: false,
+    unavailable_reason: null,
+    thinking_efforts: [],
+    default_thinking_effort: null,
+    reason: row.reason,
+    can_unretire: row.can_unretire,
+    in_use: row.in_use,
+  };
+}
+
+const REASON_LABELS: Partial<Record<RetiredModelReason, string>> = {
+  discontinued: 'Discontinued',
+  deprecated: 'Deprecated',
+  disabled: 'Disabled',
+  removed: 'Removed',
+};
+
 /** Sublabel of a slotted pick in the previews: the model name under a
  *  descriptor, with the fixed thinking level after it when one is set. */
-function previewSub(row: ModelSelectionRow, draft: Draft): string | undefined {
+function previewSub(row: UnifiedRow, draft: Draft): string | undefined {
   const level = draft.slotEffort ? formatThinkingEffort(draft.slotEffort) : null;
   if (draft.descriptor) return level ? `${row.display_name} · ${level}` : row.display_name;
   return level ? `${level} thinking` : undefined;
@@ -65,6 +140,16 @@ const UNAVAILABLE_LABELS: Record<NonNullable<ModelSelectionRow['unavailable_reas
   failing: 'Failing health check',
 };
 
+function sameRetiredMap(
+  a: Record<string, string | null>,
+  b: Record<string, string | null>,
+): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((k) => Object.prototype.hasOwnProperty.call(b, k) && a[k] === b[k]);
+}
+
 /**
  * Static rendering of the composer's model menu for one visibility as the
  * draft would show it: the models slotted in that menu in slot order
@@ -81,7 +166,7 @@ function ModelMenuPreview({
 }: {
   title: string;
   visibility: ModelVisibility;
-  rows: ModelSelectionRow[];
+  rows: UnifiedRow[];
   drafts: Record<string, Draft>;
 }) {
   const picks = rows
@@ -125,28 +210,103 @@ function ModelMenuPreview({
   );
 }
 
+/** Three-dot row actions menu (Retire). */
+function RowActionsMenu({
+  modelName,
+  disabled,
+  onRetire,
+}: {
+  modelName: string;
+  disabled: boolean;
+  onRetire: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointer);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('mousedown', onPointer);
+      document.removeEventListener('keydown', onKey, true);
+    };
+  }, [open]);
+
+  return (
+    <div className="model-selection-kebab" ref={ref}>
+      <button
+        type="button"
+        className="model-selection-kebab-btn"
+        aria-label={`Actions for ${modelName}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <MoreVertical size={15} />
+      </button>
+      {open && (
+        <div className="model-selection-kebab-menu" role="menu">
+          <button
+            type="button"
+            className="model-selection-kebab-item"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              onRetire();
+            }}
+          >
+            Retire
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
- * Admin-only table of every enabled model (one row each) with the per-model
- * selection settings persisted server-side in data/model_selection.json:
- * which top-level slot of the composer's model menu it occupies (if any)
- * and the descriptor shown there. While public projects are switched on
- * (Settings > Features), public-project conversations get their own top
- * level, so the table grows a second slot column plus the Private/Public
- * "allowed" checkboxes, and a second preview. Edits accumulate in a draft
- * and are saved as one full replacement; the previews render the draft.
+ * Admin-only table of every active model (one row each) with the per-model
+ * selection settings persisted server-side in data/model_selection.json,
+ * plus a Retired models section below where retired or in-use discontinued
+ * models can be mapped to an API session-state compatible replacement.
+ * Edits accumulate in a draft and are saved as one full replacement; the
+ * previews render the draft.
  */
 export function ModelSelectionSection() {
   const { refreshAppConfig } = useAppConfig();
   const [data, setData] = useState<ModelSelectionListResponse | null>(null);
   const [loadError, setLoadError] = useState('');
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [retiredMap, setRetiredMap] = useState<Record<string, string | null>>({});
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
   const [saveError, setSaveError] = useState('');
   const statusTimeoutRef = useRef<number | null>(null);
 
   const applyResponse = useCallback((response: ModelSelectionListResponse) => {
     setData(response);
-    setDrafts(Object.fromEntries(response.models.map((row) => [row.id, draftOf(row)])));
+    const nextDrafts: Record<string, Draft> = {};
+    for (const row of response.models) {
+      nextDrafts[row.id] = draftOf(row);
+    }
+    for (const row of response.retired ?? []) {
+      if (row.can_unretire && !nextDrafts[row.id]) {
+        nextDrafts[row.id] = { ...UNSET_DRAFT };
+      }
+    }
+    setDrafts(nextDrafts);
+    setRetiredMap(
+      Object.fromEntries((response.retired ?? []).map((row) => [row.id, row.replacement])),
+    );
   }, []);
 
   useEffect(() => {
@@ -164,10 +324,48 @@ export function ModelSelectionSection() {
     };
   }, [applyResponse]);
 
-  const dirty = useMemo(
-    () => data !== null && data.models.some((row) => !sameDraft(drafts[row.id], draftOf(row))),
-    [data, drafts],
+  // All rows from the latest server response (active first, then retired),
+  // preserving provider ordering so moving a row between tables stays stable.
+  const allRows = useMemo<UnifiedRow[]>(() => {
+    if (!data) return [];
+    const seen = new Set<string>();
+    const out: UnifiedRow[] = [];
+    for (const row of data.models) {
+      seen.add(row.id);
+      out.push(unifiedFromActive(row));
+    }
+    for (const row of data.retired ?? []) {
+      if (!seen.has(row.id)) {
+        seen.add(row.id);
+        out.push(unifiedFromRetired(row));
+      }
+    }
+    return out;
+  }, [data]);
+
+  const activeRows = useMemo(
+    () => allRows.filter((row) => !Object.prototype.hasOwnProperty.call(retiredMap, row.id)),
+    [allRows, retiredMap],
   );
+
+  const retiredRows = useMemo(
+    () => allRows.filter((row) => Object.prototype.hasOwnProperty.call(retiredMap, row.id)),
+    [allRows, retiredMap],
+  );
+
+  const initialRetiredMap = useMemo(
+    () => Object.fromEntries((data?.retired ?? []).map((row) => [row.id, row.replacement])),
+    [data],
+  );
+
+  const dirty = useMemo(() => {
+    if (data === null) return false;
+    if (!sameRetiredMap(retiredMap, initialRetiredMap)) return true;
+    return data.models.some((row) => {
+      const current = drafts[row.id];
+      return current !== undefined && !sameDraft(current, draftOf(row));
+    });
+  }, [data, drafts, retiredMap, initialRetiredMap]);
 
   // Slots are unique per menu: giving a model a slot another model holds
   // swaps the two (the other model takes this one's previous slot, possibly
@@ -175,34 +373,69 @@ export function ModelSelectionSection() {
   const setSlot = useCallback((modelId: string, visibility: ModelVisibility, slot: number | null) => {
     const field = visibility === 'public' ? 'publicSlot' : 'slot';
     setDrafts((prev) => {
-      const previous = prev[modelId][field];
-      const next = { ...prev, [modelId]: { ...prev[modelId], [field]: slot } };
+      const current = prev[modelId] ?? UNSET_DRAFT;
+      const previous = current[field];
+      const next = { ...prev, [modelId]: { ...current, [field]: slot } };
       if (slot !== null) {
-        const holder = Object.keys(prev).find((id) => id !== modelId && prev[id][field] === slot);
+        const holder = Object.keys(prev).find(
+          (id) => id !== modelId && !Object.prototype.hasOwnProperty.call(retiredMap, id) && prev[id][field] === slot,
+        );
         if (holder) next[holder] = { ...prev[holder], [field]: previous };
       }
       return next;
     });
-  }, []);
+  }, [retiredMap]);
 
   const setDescriptor = useCallback((modelId: string, descriptor: string) => {
-    setDrafts((prev) => ({ ...prev, [modelId]: { ...prev[modelId], descriptor } }));
+    setDrafts((prev) => ({ ...prev, [modelId]: { ...(prev[modelId] ?? UNSET_DRAFT), descriptor } }));
   }, []);
 
   const setSlotEffort = useCallback((modelId: string, slotEffort: string | null) => {
-    setDrafts((prev) => ({ ...prev, [modelId]: { ...prev[modelId], slotEffort } }));
+    setDrafts((prev) => ({ ...prev, [modelId]: { ...(prev[modelId] ?? UNSET_DRAFT), slotEffort } }));
   }, []);
 
   // Unticking a visibility also vacates that menu's slot (the server would
   // clear it anyway); re-ticking does not restore it.
   const setAllowed = useCallback((modelId: string, visibility: ModelVisibility, allowed: boolean) => {
     setDrafts((prev) => {
-      const current = prev[modelId];
+      const current = prev[modelId] ?? UNSET_DRAFT;
       const patch: Partial<Draft> = visibility === 'public'
         ? { allowPublic: allowed, publicSlot: allowed ? current.publicSlot : null }
         : { allowPrivate: allowed, slot: allowed ? current.slot : null };
       return { ...prev, [modelId]: { ...current, ...patch } };
     });
+  }, []);
+
+  const handleRetire = useCallback((modelId: string) => {
+    // Clear top-level slots when retiring so the menu previews update immediately.
+    setDrafts((prev) => {
+      const current = prev[modelId];
+      if (!current) return prev;
+      return { ...prev, [modelId]: { ...current, slot: null, publicSlot: null } };
+    });
+    // Move into the retired map and clear any existing retired entry that had
+    // pointed at this model as its replacement.
+    setRetiredMap((prev) => {
+      const next: Record<string, string | null> = {};
+      for (const [id, repl] of Object.entries(prev)) {
+        next[id] = repl === modelId ? null : repl;
+      }
+      next[modelId] = null;
+      return next;
+    });
+  }, []);
+
+  const handleUnretire = useCallback((modelId: string) => {
+    setRetiredMap((prev) => {
+      const next = { ...prev };
+      delete next[modelId];
+      return next;
+    });
+    setDrafts((prev) => (prev[modelId] ? prev : { ...prev, [modelId]: { ...UNSET_DRAFT } }));
+  }, []);
+
+  const setReplacement = useCallback((modelId: string, replacement: string | null) => {
+    setRetiredMap((prev) => ({ ...prev, [modelId]: replacement }));
   }, []);
 
   const handleDiscard = useCallback(() => {
@@ -217,8 +450,8 @@ export function ModelSelectionSection() {
     setSaveError('');
     try {
       const response = await updateModelSelection({
-        models: data.models.map((row) => {
-          const draft = drafts[row.id];
+        models: activeRows.map((row) => {
+          const draft = drafts[row.id] ?? UNSET_DRAFT;
           return {
             id: row.id,
             slot: draft.slot,
@@ -229,6 +462,10 @@ export function ModelSelectionSection() {
             allow_public: draft.allowPublic,
           };
         }),
+        retired: retiredRows.map((row) => ({
+          id: row.id,
+          replacement: retiredMap[row.id] ?? null,
+        })),
       });
       applyResponse(response);
       setSaveStatus('saved');
@@ -244,23 +481,22 @@ export function ModelSelectionSection() {
       if (statusTimeoutRef.current) clearTimeout(statusTimeoutRef.current);
       statusTimeoutRef.current = window.setTimeout(() => setSaveStatus('idle'), 4000);
     }
-  }, [data, drafts, applyResponse, refreshAppConfig]);
+  }, [data, activeRows, retiredRows, drafts, retiredMap, applyResponse, refreshAppConfig]);
 
-  // Rows grouped by provider label, preserving server order (Vertex
+  // Active rows grouped by provider label, preserving server order (Vertex
   // families first, then each instance's models).
   const groups = useMemo(() => {
-    if (!data) return [];
-    const out: { label: string; rows: ModelSelectionRow[] }[] = [];
-    for (const row of data.models) {
+    const out: { label: string; rows: UnifiedRow[] }[] = [];
+    for (const row of activeRows) {
       const last = out[out.length - 1];
       if (last && last.label === row.provider_label) last.rows.push(row);
       else out.push({ label: row.provider_label, rows: [row] });
     }
     return out;
-  }, [data]);
+  }, [activeRows]);
 
   const slotOptions = data ? Array.from({ length: data.max_slots }, (_, i) => i + 1) : [];
-  const columnCount = 7;
+  const columnCount = 8;
 
   return (
     <div className="settings-section">
@@ -273,7 +509,9 @@ export function ModelSelectionSection() {
         Public-project conversations get their own top level, and each model can be allowed
         or blocked for private and for public conversations. Models newly added to a
         provider configuration start out blocked for private conversations — tick "Allowed"
-        here to open them up. Applies to all users. Admin only.
+        here to open them up. Retire older models from the row menu to hide them and route
+        revived conversations and routines onto a compatible replacement. Applies to all users.
+        Admin only.
       </p>
       {loadError ? (
         <div className="svc-cred-load-error">{loadError}</div>
@@ -290,6 +528,7 @@ export function ModelSelectionSection() {
                   <th className="model-selection-col-effort" rowSpan={2} title="Thinking level the slotted pick runs at (models without levels have no choice)">Thinking</th>
                   <th colSpan={2} className="model-selection-header-group" title="Standalone and project conversations, routines, Slack and API runs">Private conversations</th>
                   <th colSpan={2} className="model-selection-header-group" title="Public-project conversations (internet-enabled sandbox)">Public conversations</th>
+                  <th className="model-selection-col-actions" rowSpan={2} aria-label="Actions" />
                 </tr>
                 <tr>
                   <th className="model-selection-col-slot" title="Position in the top level of the private menu">Slot</th>
@@ -313,6 +552,7 @@ export function ModelSelectionSection() {
                     onDescriptor={setDescriptor}
                     onSlotEffort={setSlotEffort}
                     onAllowed={setAllowed}
+                    onRetire={handleRetire}
                   />
                 ))}
               </tbody>
@@ -323,6 +563,103 @@ export function ModelSelectionSection() {
               in Inference Providers. Unticking Allowed also stops existing conversations of
               that kind from continuing on the model until they switch.
             </p>
+            {retiredRows.length > 0 && (
+              <div className="model-selection-retired" aria-label="Retired models">
+                <h4 className="model-selection-retired-heading">Retired models</h4>
+                <p className="model-selection-retired-desc">
+                  Retired models are hidden from pickers. Choose an API session-state
+                  compatible replacement to automatically continue revived conversations,
+                  routines, and defaults.
+                </p>
+                <table className="model-selection-retired-table">
+                  <thead>
+                    <tr>
+                      <th className="model-selection-retired-col-model">Model</th>
+                      <th className="model-selection-retired-col-replacement">Replacement model</th>
+                      <th className="model-selection-retired-col-actions" aria-label="Actions" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {retiredRows.map((row) => {
+                      const compatible = row.session_compat_group === null
+                        ? []
+                        : activeRows.filter(
+                            (m) => m.session_compat_group === row.session_compat_group,
+                          );
+                      const distinctProviders = new Set(compatible.map((m) => m.provider_label)).size;
+                      const currentReplacement = retiredMap[row.id] ?? '';
+                      const reasonLabel = REASON_LABELS[row.reason];
+                      return (
+                        <tr key={row.id} className="model-selection-retired-row">
+                          <td className="model-selection-retired-col-model">
+                            <div className="model-selection-model-name">
+                              <span className="model-selection-model-name-text">{row.display_name}</span>
+                              {reasonLabel && (
+                                <span className="model-selection-retired-badge">{reasonLabel}</span>
+                              )}
+                              {row.in_use && (
+                                <span
+                                  className="model-selection-retired-badge in-use"
+                                  title="Referenced by existing conversations, routines, AutoProjects, or defaults"
+                                >
+                                  In use
+                                </span>
+                              )}
+                            </div>
+                            <div className="model-selection-model-id" title={row.id}>
+                              {row.wire_id}
+                              {row.provider_label ? ` · ${row.provider_label}` : ''}
+                            </div>
+                          </td>
+                          <td className="model-selection-retired-col-replacement">
+                            <select
+                              className="model-selection-slot-select"
+                              value={currentReplacement}
+                              disabled={saveStatus === 'saving' || compatible.length === 0}
+                              aria-label={`Replacement model for ${row.display_name}`}
+                              title={
+                                compatible.length === 0
+                                  ? 'No active models are API session-state compatible with this model'
+                                  : undefined
+                              }
+                              onChange={(e) => setReplacement(row.id, e.target.value || null)}
+                            >
+                              {compatible.length === 0 ? (
+                                <option value="">No compatible active models</option>
+                              ) : (
+                                <>
+                                  <option value="">None (no automatic replacement)</option>
+                                  {compatible.map((candidate) => (
+                                    <option key={candidate.id} value={candidate.id}>
+                                      {candidate.display_name}
+                                      {distinctProviders > 1 ? ` (${candidate.provider_label})` : ''}
+                                      {!candidate.available ? ' (unavailable)' : ''}
+                                    </option>
+                                  ))}
+                                </>
+                              )}
+                            </select>
+                          </td>
+                          <td className="model-selection-retired-col-actions">
+                            {row.can_unretire && (
+                              <button
+                                type="button"
+                                className="model-selection-restore-btn"
+                                disabled={saveStatus === 'saving'}
+                                title="Move back to active models"
+                                onClick={() => handleUnretire(row.id)}
+                              >
+                                Restore
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
             <div className="model-selection-actions">
               <SaveActions
                 saveStatus={saveStatus}
@@ -341,13 +678,13 @@ export function ModelSelectionSection() {
             <ModelMenuPreview
               title={`Private menu${dirty ? ' (unsaved)' : ''}`}
               visibility="private"
-              rows={data.models}
+              rows={activeRows}
               drafts={drafts}
             />
             <ModelMenuPreview
               title={`Public menu${dirty ? ' (unsaved)' : ''}`}
               visibility="public"
-              rows={data.models}
+              rows={activeRows}
               drafts={drafts}
             />
           </aside>
@@ -365,7 +702,7 @@ function SlotSelect({
   slotOptions,
   onChange,
 }: {
-  row: ModelSelectionRow;
+  row: UnifiedRow;
   visibility: ModelVisibility;
   value: number | null;
   disabled: boolean;
@@ -400,9 +737,10 @@ function GroupRows({
   onDescriptor,
   onSlotEffort,
   onAllowed,
+  onRetire,
 }: {
   label: string;
-  rows: ModelSelectionRow[];
+  rows: UnifiedRow[];
   drafts: Record<string, Draft>;
   columnCount: number;
   slotOptions: number[];
@@ -412,6 +750,7 @@ function GroupRows({
   onDescriptor: (modelId: string, descriptor: string) => void;
   onSlotEffort: (modelId: string, slotEffort: string | null) => void;
   onAllowed: (modelId: string, visibility: ModelVisibility, allowed: boolean) => void;
+  onRetire: (modelId: string) => void;
 }) {
   return (
     <>
@@ -419,7 +758,7 @@ function GroupRows({
         <th colSpan={columnCount} scope="rowgroup">{label}</th>
       </tr>
       {rows.map((row) => {
-        const draft = drafts[row.id];
+        const draft = drafts[row.id] ?? UNSET_DRAFT;
         const slotted = draft.slot !== null || draft.publicSlot !== null;
         const modelCell = (
           <td className="model-selection-col-model">
@@ -495,6 +834,15 @@ function GroupRows({
             />
           </td>
         );
+        const actionsCell = (
+          <td className="model-selection-col-actions">
+            <RowActionsMenu
+              modelName={row.display_name}
+              disabled={busy}
+              onRetire={() => onRetire(row.id)}
+            />
+          </td>
+        );
         return (
           <tr key={row.id} className={`model-selection-row${row.available ? '' : ' unavailable'}`}>
             {modelCell}
@@ -504,6 +852,7 @@ function GroupRows({
             {allowedCell('private')}
             {slotCell('public')}
             {allowedCell('public')}
+            {actionsCell}
           </tr>
         );
       })}

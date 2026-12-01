@@ -3263,7 +3263,8 @@ export interface OpenRouterCatalogResponse {
 }
 
 // One known model as reported by GET /app/api/config `models` (every model
-// incl. deprecated / admin-disabled ones, for labelling old conversations)
+// incl. deprecated / admin-disabled / retired ones, for labelling & remapping
+// old conversations)
 export interface AppModelInfo {
   id: string;
   display_name: string;
@@ -3271,6 +3272,8 @@ export interface AppModelInfo {
   provider_label: string;
   max_input_tokens: number;
   deprecated: boolean;
+  retired?: boolean;
+  replacement_model?: string | null;
   // Thinking levels the model menu offers as a sublevel under the model
   // (empty = none; "none" = thinking off), and the level the model runs at
   // when the conversation picks none (null = provider default, unnamed).
@@ -3297,6 +3300,8 @@ export interface ModelSelectionRow {
   display_name: string;
   provider_label: string;
   instance_id: string | null;
+  // API session-state compatibility group; replacements must match this group.
+  session_compat_group: string | null;
   // Offerable right now: credentials configured and no failing health verdict
   available: boolean;
   unavailable_reason: 'not_configured' | 'failing' | null;
@@ -3312,10 +3317,26 @@ export interface ModelSelectionRow {
   allow_public: boolean;
 }
 
+export type RetiredModelReason = 'retired' | 'discontinued' | 'deprecated' | 'disabled' | 'removed';
+
+export interface RetiredModelRow {
+  id: string;
+  wire_id: string;
+  display_name: string;
+  provider_label: string;
+  instance_id: string | null;
+  session_compat_group: string | null;
+  replacement: string | null;
+  reason: RetiredModelReason;
+  can_unretire: boolean;
+  in_use: boolean;
+}
+
 export interface ModelSelectionListResponse {
   max_slots: number;
   max_descriptor_length: number;
   models: ModelSelectionRow[];
+  retired: RetiredModelRow[];
 }
 
 // Full replacement: unlisted models are reset to unset
@@ -3328,6 +3349,10 @@ export interface ModelSelectionUpdate {
     slot_effort: string | null;
     allow_private: boolean;
     allow_public: boolean;
+  }[];
+  retired: {
+    id: string;
+    replacement: string | null;
   }[];
 }
 

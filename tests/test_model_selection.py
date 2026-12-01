@@ -399,3 +399,332 @@ def test_admin_put_validation_400(admin_routes, models, error):
     assert exc_info.value.detail["error"] == error
     # Nothing written on a rejected update
     assert ms.read_model_selection() == {"claude-sonnet-5": _entry(slot=4)}
+
+
+# ---------------------------------------------------------------------------
+# Model retirement, session compatibility & replacement
+# ---------------------------------------------------------------------------
+
+def test_retired_store_roundtrip_and_preservation(store):
+    assert ms.read_retired_models() == {}
+    assert not ms.is_model_retired("claude-opus-4-6")
+    assert ms.resolve_model_replacement("claude-opus-4-6") == "claude-opus-4-6"
+    assert ms.replacement_for("claude-opus-4-6") is None
+
+    ms.save_model_selection(
+        {
+            "claude-opus-4-6": {"slot": 1, "descriptor": "Old"},
+            "claude-opus-4-8": {"slot": 2, "descriptor": "New"},
+        },
+        retired={
+            "claude-opus-4-6": "claude-opus-4-8",
+            "gemini-3.5-flash-lite": None,
+        },
+    )
+    # Retired models are stripped from active models so they never hold a slot.
+    assert "claude-opus-4-6" not in ms.read_model_selection()
+    assert ms.read_model_selection()["claude-opus-4-8"]["slot"] == 2
+    assert ms.read_retired_models() == {
+        "claude-opus-4-6": "claude-opus-4-8",
+        "gemini-3.5-flash-lite": None,
+    }
+    assert ms.is_model_retired("claude-opus-4-6")
+    assert ms.is_model_retired("gemini-3.5-flash-lite")
+    assert ms.resolve_model_replacement("claude-opus-4-6") == "claude-opus-4-8"
+    assert ms.replacement_for("claude-opus-4-6") == "claude-opus-4-8"
+    assert ms.resolve_model_replacement("gemini-3.5-flash-lite") == "gemini-3.5-flash-lite"
+    assert ms.replacement_for("gemini-3.5-flash-lite") is None
+
+    # restrict_new_models() saves models without touching retired entries.
+    assert ms.restrict_new_models([f"openrouter:{DEEPSEEK}"]) == [f"openrouter:{DEEPSEEK}"]
+    assert ms.read_retired_models() == {
+        "claude-opus-4-6": "claude-opus-4-8",
+        "gemini-3.5-flash-lite": None,
+    }
+
+
+def test_retired_store_rejects_self_and_chained_on_save_and_handles_cycles_on_read(store):
+    with pytest.raises(ValueError, match="replace itself"):
+        ms.save_model_selection({}, retired={"claude-opus-4-6": "claude-opus-4-6"})
+    with pytest.raises(ValueError, match="itself retired"):
+        ms.save_model_selection({}, retired={
+            "claude-opus-4-6": "claude-opus-4-7",
+            "claude-opus-4-7": "claude-opus-4-8",
+        })
+    # Hand-edited file with chains and cycles resolves safely without looping.
+    store.write_text(json.dumps({
+        "version": 1,
+        "models": {},
+        "retired": {
+            "a": {"replacement": "b"},
+            "b": {"replacement": "c"},
+            "x": {"replacement": "y"},
+            "y": {"replacement": "x"},
+        },
+    }))
+    assert ms.resolve_model_replacement("a") == "c"
+    assert ms.replacement_for("a") == "c"
+    assert ms.resolve_model_replacement("x") in ("x", "y")
+
+
+def test_session_state_compatibility_groups(store):
+    from chat.llm.config import are_models_session_compatible, session_state_group
+
+    # Vertex Gemini <-> Vertex Gemini (including discontinued gemini-3.6-flash)
+    assert session_state_group("gemini-3.6-flash") == "gemini:vertex"
+    assert session_state_group("gemini-3.8-flash") == "gemini:vertex"
+    assert are_models_session_compatible("gemini-3.6-flash", "gemini-3.8-flash")
+
+    # Vertex Claude <-> Vertex Claude, NOT cross-family with Gemini
+    assert session_state_group("claude-opus-4-6") == "anthropic:vertex"
+    assert are_models_session_compatible("claude-opus-4-6", "claude-opus-4-8")
+    assert not are_models_session_compatible("gemini-3.6-flash", "claude-opus-4-8")
+
+    # Direct API instances are isolated from Vertex (thought/thinking signatures)
+    ip.upsert_instance({
+        "id": "gemini",
+        "kind": "gemini",
+        "label": "Gemini API",
+        "models": [{"id": "gemini-3.8-flash", "enabled": True, "name": "Gemini 3.8 Flash"}],
+    })
+    ip.upsert_instance({
+        "id": "anthropic",
+        "kind": "anthropic",
+        "label": "Anthropic",
+        "models": [{"id": "claude-opus-4-8", "enabled": True, "name": "Claude Opus 4.8"}],
+    })
+    assert session_state_group("gemini:gemini-3.8-flash") == "gemini:instance:gemini"
+    assert not are_models_session_compatible("gemini-3.6-flash", "gemini:gemini-3.8-flash")
+    assert session_state_group("anthropic:claude-opus-4-8") == "anthropic:instance:anthropic"
+    assert not are_models_session_compatible("claude-opus-4-6", "anthropic:claude-opus-4-8")
+
+    # OpenAI-compatible instances all share the "openrouter" session format
+    ip.upsert_instance({
+        "id": "openrouter",
+        "kind": "openrouter",
+        "label": "OpenRouter",
+        "models": [{"id": DEEPSEEK, "enabled": True, "name": "DeepSeek"}],
+    })
+    ip.upsert_instance({
+        "id": "openai",
+        "kind": "openai",
+        "label": "OpenAI",
+        "models": [{"id": "gpt-5", "enabled": True, "name": "GPT-5"}],
+    })
+    assert session_state_group(f"openrouter:{DEEPSEEK}") == "openrouter"
+    assert session_state_group("openai:gpt-5") == "openrouter"
+    assert are_models_session_compatible(f"openrouter:{DEEPSEEK}", "openai:gpt-5")
+    assert not are_models_session_compatible(f"openrouter:{DEEPSEEK}", "gemini-3.8-flash")
+
+
+def test_retired_models_excluded_from_configured_and_exposed_in_catalog(store):
+    from chat.llm.config import get_configured_models, public_model_catalog
+
+    scfg.SERVER_CONFIG_FILE.write_text(json.dumps({
+        "gemini_vertex": {"vertex_project_id": "p"},
+        "anthropic": {"vertex_project_id": "p"},
+    }))
+    assert "claude-opus-4-6" in get_configured_models()
+
+    ms.save_model_selection(
+        {},
+        retired={
+            "claude-opus-4-6": "claude-opus-4-8",
+            "gemini-3.6-flash": "gemini-3.8-flash",
+        },
+    )
+    assert "claude-opus-4-6" not in get_configured_models()
+
+    catalog = {m["id"]: m for m in public_model_catalog()}
+    assert catalog["claude-opus-4-6"]["retired"] is True
+    assert catalog["claude-opus-4-6"]["replacement_model"] == "claude-opus-4-8"
+    assert catalog["claude-opus-4-6"]["slot"] is None
+    assert catalog["gemini-3.6-flash"]["retired"] is True
+    assert catalog["gemini-3.6-flash"]["replacement_model"] == "gemini-3.8-flash"
+    assert catalog["claude-opus-4-8"]["retired"] is False
+    assert catalog["claude-opus-4-8"]["replacement_model"] is None
+
+
+def test_admin_retire_unretire_and_auto_surface_in_use_discontinued(
+    admin_routes, isolated_db,
+):
+    """Fresh install sees no retired models; an older install with a DB
+    reference to discontinued gemini-3.6-flash auto-surfaces it for replacement."""
+    from db.models import Conversation, User
+
+    # Fresh DB: nothing in retired
+    view = _run(admin_routes.admin_get_model_selection(user=ADMIN_USER))
+    assert view["retired"] == []
+    assert any(m["id"] == "claude-opus-4-6" for m in view["models"])
+
+    # Seed an old conversation referencing discontinued gemini-3.6-flash
+    from datetime import datetime, timezone
+
+    async def _seed():
+        now = datetime.now(timezone.utc)
+        async with isolated_db.AsyncSessionLocal() as db:
+            u = User(email="old@example.com", name="Old", api_key="k")
+            db.add(u)
+            await db.flush()
+            db.add(Conversation(
+                id="conv-old", user_id=u.id, model="gemini-3.6-flash",
+                created_at=now, last_message_at=now,
+            ))
+            await db.commit()
+
+    _run(_seed())
+
+    view = _run(admin_routes.admin_get_model_selection(user=ADMIN_USER))
+    retired_by_id = {r["id"]: r for r in view["retired"]}
+    assert "gemini-3.6-flash" in retired_by_id
+    g36 = retired_by_id["gemini-3.6-flash"]
+    assert g36["reason"] == "discontinued"
+    assert g36["in_use"] is True
+    assert g36["can_unretire"] is False
+    assert g36["session_compat_group"] == "gemini:vertex"
+    assert g36["replacement"] is None
+
+    # Save a compatible replacement for gemini-3.6-flash AND retire claude-opus-4-6
+    active_entries = [
+        admin_routes.ModelSelectionEntry(id=m["id"])
+        for m in view["models"]
+        if m["id"] != "claude-opus-4-6"
+    ]
+    updated = _run(admin_routes.admin_update_model_selection(
+        admin_routes.ModelSelectionUpdate(
+            models=active_entries,
+            retired=[
+                admin_routes.RetiredModelEntry(id="gemini-3.6-flash", replacement="gemini-3.8-flash"),
+                admin_routes.RetiredModelEntry(id="claude-opus-4-6", replacement=None),
+            ],
+        ),
+        user=ADMIN_USER,
+    ))
+    assert all(m["id"] != "claude-opus-4-6" for m in updated["models"])
+    retired_by_id = {r["id"]: r for r in updated["retired"]}
+    assert retired_by_id["gemini-3.6-flash"]["replacement"] == "gemini-3.8-flash"
+    assert retired_by_id["claude-opus-4-6"]["replacement"] is None
+    assert retired_by_id["claude-opus-4-6"]["can_unretire"] is True
+    assert retired_by_id["claude-opus-4-6"]["reason"] == "retired"
+
+    # Unretire claude-opus-4-6 by omitting it from retired
+    restored = _run(admin_routes.admin_update_model_selection(
+        admin_routes.ModelSelectionUpdate(
+            models=[*active_entries, admin_routes.ModelSelectionEntry(id="claude-opus-4-6")],
+            retired=[
+                admin_routes.RetiredModelEntry(id="gemini-3.6-flash", replacement="gemini-3.8-flash"),
+            ],
+        ),
+        user=ADMIN_USER,
+    ))
+    assert any(m["id"] == "claude-opus-4-6" for m in restored["models"])
+    assert "claude-opus-4-6" not in {r["id"] for r in restored["retired"]}
+
+
+def test_admin_put_rejects_incompatible_and_invalid_retirements(admin_routes, isolated_db):
+    # Cross-family replacement (Vertex Gemini -> Vertex Claude) rejected
+    with pytest.raises(HTTPException) as exc:
+        _run(admin_routes.admin_update_model_selection(
+            admin_routes.ModelSelectionUpdate(
+                models=[],
+                retired=[
+                    admin_routes.RetiredModelEntry(id="gemini-3.6-flash", replacement="claude-opus-4-8"),
+                ],
+            ),
+            user=ADMIN_USER,
+        ))
+    assert exc.value.status_code == 400
+    assert "session-state compatible" in exc.value.detail["message"]
+
+    # Vertex Gemini -> Gemini Developer API rejected
+    ip.upsert_instance({
+        "id": "gemini",
+        "kind": "gemini",
+        "label": "Gemini API",
+        "models": [{"id": "gemini-3.8-flash", "enabled": True, "name": "Gemini 3.8 Flash"}],
+    })
+    with pytest.raises(HTTPException) as exc:
+        _run(admin_routes.admin_update_model_selection(
+            admin_routes.ModelSelectionUpdate(
+                models=[],
+                retired=[
+                    admin_routes.RetiredModelEntry(id="gemini-3.6-flash", replacement="gemini:gemini-3.8-flash"),
+                ],
+            ),
+            user=ADMIN_USER,
+        ))
+    assert exc.value.status_code == 400
+    assert "session-state compatible" in exc.value.detail["message"]
+
+    # Model listed in both active and retired rejected
+    with pytest.raises(HTTPException) as exc:
+        _run(admin_routes.admin_update_model_selection(
+            admin_routes.ModelSelectionUpdate(
+                models=[admin_routes.ModelSelectionEntry(id="claude-opus-4-6")],
+                retired=[admin_routes.RetiredModelEntry(id="claude-opus-4-6")],
+            ),
+            user=ADMIN_USER,
+        ))
+    assert exc.value.status_code == 400
+
+
+def test_runtime_substitution_helpers(store, isolated_db):
+    from chat.action_request_types._routine_validation import validate_model_value
+    from chat.dreaming import resolve_dream_model
+    from chat.gemini_api.turn_core import canonicalize_model
+    from db.conversation_store import get_conversation_meta, update_conversation_model
+    from db.models import Conversation, User
+
+    scfg.SERVER_CONFIG_FILE.write_text(json.dumps({
+        "gemini_vertex": {"vertex_project_id": "p"},
+        "anthropic": {"vertex_project_id": "p"},
+    }))
+    ms.save_model_selection(
+        {},
+        retired={
+            "gemini-3.6-flash": "gemini-3.8-flash",
+            "claude-opus-4-6": "claude-opus-4-8",
+        },
+    )
+
+    # canonicalize_model substitutes retired models
+    assert canonicalize_model("gemini-3.6-flash") == "gemini-3.8-flash"
+    assert canonicalize_model("claude-opus-4-6") == "claude-opus-4-8"
+    assert canonicalize_model("claude-opus-4-8") == "claude-opus-4-8"
+
+    # Routine validation rejects newly assigning a retired model
+    with pytest.raises(ValueError, match="retired"):
+        validate_model_value("claude-opus-4-6")
+
+    # Dreaming substitutes retired pinned model
+    model, _effort, automatic = resolve_dream_model({"model": "claude-opus-4-6", "thinking_effort": None})
+    assert model == "claude-opus-4-8"
+    assert automatic is False
+
+    # update_conversation_model(..., replace_retired=True) persists replacement
+    from datetime import datetime, timezone
+
+    async def _check_conv():
+        now = datetime.now(timezone.utc)
+        async with isolated_db.AsyncSessionLocal() as db:
+            u = User(email="u@example.com", name="U", api_key="k2")
+            db.add(u)
+            await db.flush()
+            db.add(Conversation(
+                id="c-ret", user_id=u.id, model="gemini-3.6-flash",
+                created_at=now, last_message_at=now,
+            ))
+            db.add(Conversation(
+                id="c-act", user_id=u.id, model="claude-sonnet-5",
+                created_at=now, last_message_at=now,
+            ))
+            uid = u.id
+            await db.commit()
+        await update_conversation_model("c-ret", "gemini-3.8-flash", replace_retired=True)
+        await update_conversation_model("c-act", "claude-opus-4-8", replace_retired=True)
+        meta_ret = await get_conversation_meta(uid, "c-ret")
+        meta_act = await get_conversation_meta(uid, "c-act")
+        assert meta_ret["model"] == "gemini-3.8-flash"
+        assert meta_act["model"] == "claude-sonnet-5"  # non-retired not overwritten
+
+    _run(_check_conv())

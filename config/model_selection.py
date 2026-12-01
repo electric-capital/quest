@@ -39,6 +39,13 @@ enabled, non-deprecated model) and persisted as JSON in ``DATA_DIR /
   durable error until the user switches models. A model that is not
   allowed for a visibility cannot hold that visibility's slot
   (normalization clears it).
+- ``retired`` -- optional top-level map ``{model_id: {"replacement": id | None}}``
+  recording models an admin has retired (or set a replacement for, including
+  discontinued/deprecated/disabled models still referenced by existing
+  conversations, routines, autoprojects, or defaults). Retired models are
+  hidden from every new-selection picker (and skipped by health checks);
+  when a session-compatible replacement is set, revived conversations,
+  routines, defaults, and runners automatically substitute it.
 
 Models absent from the file get :data:`UNSET_ENTRY` (no slot, empty
 descriptor, allowed everywhere). A MISSING file means the app's historical
@@ -217,20 +224,105 @@ def validate_model_selection(entries: dict[str, dict]) -> dict[str, dict]:
     return normalized
 
 
-def save_model_selection(entries: dict[str, dict]) -> dict[str, dict]:
-    """Persist a full-replacement selection atomically; returns what was stored.
+_UNSET = object()
+
+
+def _normalize_replacement(value) -> str | None:
+    if isinstance(value, dict):
+        value = value.get("replacement")
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def read_retired_models() -> dict[str, str | None]:
+    """Read persisted model retirements as ``{retired_model_id: replacement_id | None}``.
+
+    A missing or unreadable file yields ``{}`` (fresh installs have no
+    retirements). Self-replacements are normalized to ``None``.
+    """
+    if not MODEL_SELECTION_FILE.exists():
+        return {}
+    try:
+        with open(MODEL_SELECTION_FILE, "r") as f:
+            loaded = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    raw_retired = loaded.get("retired") if isinstance(loaded, dict) else None
+    if not isinstance(raw_retired, dict):
+        return {}
+    out: dict[str, str | None] = {}
+    for model_id, raw in raw_retired.items():
+        if not isinstance(model_id, str) or not model_id.strip():
+            continue
+        mid = model_id.strip()
+        replacement = _normalize_replacement(raw)
+        if replacement == mid:
+            replacement = None
+        out[mid] = replacement
+    return out
+
+
+def validate_retired_models(retired: dict[str, str | None]) -> dict[str, str | None]:
+    """Normalize a ``{retired_model_id: replacement_id | None}`` mapping.
+
+    Raises ``ValueError`` if a model replaces itself or points at another
+    retired model (which also rules out cycles).
+    """
+    normalized: dict[str, str | None] = {}
+    for model_id, raw in retired.items():
+        if not isinstance(model_id, str) or not model_id.strip():
+            continue
+        mid = model_id.strip()
+        replacement = _normalize_replacement(raw)
+        if replacement == mid:
+            raise ValueError(f"Model {mid} cannot replace itself")
+        normalized[mid] = replacement
+    for mid, replacement in normalized.items():
+        if replacement is not None and replacement in normalized:
+            raise ValueError(
+                f"Replacement {replacement} for retired model {mid} is itself retired"
+            )
+    return normalized
+
+
+def save_model_selection(
+    entries: dict[str, dict],
+    *,
+    retired: dict[str, str | None] | object = _UNSET,
+) -> dict[str, dict]:
+    """Persist a full-replacement selection atomically; returns stored ``models``.
+
+    When ``retired`` is omitted, existing retired entries on disk are preserved
+    (so helpers like :func:`restrict_new_models` never drop retirements).
+    Models present in ``retired`` are stripped from ``models`` so a retired
+    model never holds a top-level slot.
 
     Same temp-file + ``os.replace`` scheme as the other data-dir stores.
-    Raises ``ValueError`` on duplicate slots (nothing is written).
+    Raises ``ValueError`` on duplicate slots or invalid retirements (nothing
+    is written).
     """
-    normalized = validate_model_selection(entries)
+    if retired is _UNSET:
+        normalized_retired = read_retired_models()
+    else:
+        normalized_retired = validate_retired_models(retired if isinstance(retired, dict) else {})
+    active_entries = {
+        mid: raw for mid, raw in entries.items() if mid not in normalized_retired
+    }
+    normalized = validate_model_selection(active_entries)
+    payload: dict = {"version": 1, "models": normalized}
+    if normalized_retired:
+        payload["retired"] = {
+            mid: {"replacement": repl} for mid, repl in normalized_retired.items()
+        }
     MODEL_SELECTION_FILE.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(
         dir=MODEL_SELECTION_FILE.parent, prefix=".model_selection.", suffix=".tmp"
     )
     try:
         with os.fdopen(fd, "w") as f:
-            json.dump({"version": 1, "models": normalized}, f, indent=2)
+            json.dump(payload, f, indent=2)
         os.replace(tmp_path, MODEL_SELECTION_FILE)
     except BaseException:
         try:
@@ -239,6 +331,69 @@ def save_model_selection(entries: dict[str, dict]) -> dict[str, dict]:
             pass
         raise
     return normalized
+
+
+def is_model_retired(
+    model_id: str, retired: dict[str, str | None] | None = None,
+) -> bool:
+    """Whether ``model_id`` has an entry in the admin's retired-models map."""
+    from config.inference_providers import canonical_model_id
+
+    if not isinstance(model_id, str) or not model_id:
+        return False
+    if retired is None:
+        retired = read_retired_models()
+    if model_id in retired:
+        return True
+    return canonical_model_id(model_id) in retired
+
+
+def resolve_model_replacement(
+    model_id: str, retired: dict[str, str | None] | None = None,
+) -> str:
+    """Resolve ``model_id`` through any configured retirement replacement chain.
+
+    Returns ``model_id`` unchanged if it is not retired or has no replacement
+    configured. Follows chains defensively with a visited set so a hand-edited
+    cycle can never loop forever.
+    """
+    from config.inference_providers import canonical_model_id
+
+    if not isinstance(model_id, str) or not model_id:
+        return model_id
+    if retired is None:
+        retired = read_retired_models()
+    if not retired:
+        return model_id
+    current = model_id
+    visited: set[str] = set()
+    while current not in visited:
+        visited.add(current)
+        canonical = canonical_model_id(current)
+        if current in retired:
+            nxt = retired[current]
+        elif canonical in retired:
+            nxt = retired[canonical]
+        else:
+            break
+        if not nxt or nxt in visited:
+            break
+        current = nxt
+    return current
+
+
+def replacement_for(
+    model_id: str, retired: dict[str, str | None] | None = None,
+) -> str | None:
+    """The effective replacement model id for ``model_id``, or ``None`` if none."""
+    from config.inference_providers import canonical_model_id
+
+    if not isinstance(model_id, str) or not model_id:
+        return None
+    resolved = resolve_model_replacement(model_id, retired)
+    if resolved == model_id or resolved == canonical_model_id(model_id):
+        return None
+    return resolved
 
 
 def restrict_new_models(model_ids: list[str]) -> list[str]:

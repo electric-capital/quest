@@ -17,6 +17,10 @@ export interface ModelInfo {
    * passed, so BUILTIN_MODELS below only carries the hand-set flags.
    */
   deprecated?: boolean;
+  /** Admin-retired in Settings > Model Selection: excluded from pickers. */
+  retired: boolean;
+  /** Admin-configured replacement model id for a retired/discontinued model. */
+  replacementModel: string | null;
   /**
    * Thinking levels the model menu offers as a sublevel under the model
    * (`thinking_efforts` on the catalog entry, lowest first; 'none' =
@@ -80,6 +84,7 @@ export function formatThinkingEffort(effort: string): string {
  */
 const UNSET_SELECTION = {
   slot: null, publicSlot: null, descriptor: '', slotEffort: null, allowPrivate: true, allowPublic: true,
+  retired: false, replacementModel: null as string | null,
   // The thinking levels arrive with the live catalog; nothing is offered
   // before it (the model menu shows no sublevel on the pre-config paint).
   thinkingEfforts: [] as string[], defaultThinkingEffort: null,
@@ -146,6 +151,10 @@ export function setModelCatalog(models: AppModelInfo[] | undefined | null): void
       providerLabel: m.provider_label || m.provider,
       maxInputTokens: m.max_input_tokens || 0,
       deprecated: m.deprecated === true,
+      retired: m.retired === true,
+      replacementModel: typeof m.replacement_model === 'string' && m.replacement_model
+        ? m.replacement_model
+        : null,
       thinkingEfforts: Array.isArray(m.thinking_efforts)
         ? m.thinking_efforts.filter((e): e is string => typeof e === 'string' && e !== '')
         : [],
@@ -208,7 +217,7 @@ export function isModelAllowedFor(model: ModelInfo, visibility: ModelVisibility)
  * offering them.
  */
 export function getSelectableModels(visibility: ModelVisibility = 'private'): ModelInfo[] {
-  return catalog.filter((m) => !m.deprecated && isModelAllowedFor(m, visibility));
+  return catalog.filter((m) => !m.deprecated && !m.retired && isModelAllowedFor(m, visibility));
 }
 
 /** The slot field that shapes the menu for a conversation visibility. */
@@ -226,7 +235,7 @@ export function slotFor(model: ModelInfo, visibility: ModelVisibility): number |
  */
 export function getTopLevelModels(visibility: ModelVisibility = 'private'): ModelInfo[] {
   return catalog
-    .filter((m) => !m.deprecated && slotFor(m, visibility) !== null)
+    .filter((m) => !m.deprecated && !m.retired && slotFor(m, visibility) !== null)
     .sort((a, b) => (slotFor(a, visibility) as number) - (slotFor(b, visibility) as number));
 }
 
@@ -248,9 +257,10 @@ export const DEFAULT_MODEL_ID = 'claude-opus-4-8';
 
 /**
  * Whether a model id can be offered for NEW selection in a conversation of
- * the given visibility: known, not deprecated, allowed by the admin for that
- * visibility, and credentialed (available_models from GET /app/api/config;
- * a null list -- config not loaded yet -- skips the credential check).
+ * the given visibility: known, not deprecated or retired, allowed by the admin
+ * for that visibility, and credentialed (available_models from GET
+ * /app/api/config; a null list -- config not loaded yet -- skips the
+ * credential check).
  */
 export function isModelSelectableFor(
   modelId: string,
@@ -258,7 +268,7 @@ export function isModelSelectableFor(
   availableIds: string[] | null,
 ): boolean {
   const entry = getModelInfo(modelId);
-  if (entry === undefined || entry.deprecated) return false;
+  if (entry === undefined || entry.deprecated || entry.retired) return false;
   if (!isModelAllowedFor(entry, visibility)) return false;
   return availableIds === null || availableIds.includes(modelId);
 }
@@ -301,6 +311,11 @@ export function isDeprecatedModel(modelId: string): boolean {
   return getModelInfo(modelId)?.deprecated === true;
 }
 
+/** True when the model ID is admin-retired in Settings > Model Selection. */
+export function isRetiredModel(modelId: string): boolean {
+  return getModelInfo(modelId)?.retired === true;
+}
+
 /**
  * Deprecated model IDs that should be silently remapped to their replacement.
  * Used when loading old conversations or routines that reference retired models.
@@ -308,3 +323,25 @@ export function isDeprecatedModel(modelId: string): boolean {
 export const DEPRECATED_MODEL_MAP: Record<string, string> = {
   'gemini-3-pro-preview': 'gemini-3.1-pro-preview',
 };
+
+/**
+ * Effective replacement model id for a deprecated alias or admin-retired model,
+ * or null when no replacement is configured. Follows chains defensively.
+ */
+export function getModelReplacement(modelId: string): string | null {
+  if (!modelId) return null;
+  let current = modelId;
+  const visited = new Set<string>();
+  while (!visited.has(current)) {
+    visited.add(current);
+    const next = DEPRECATED_MODEL_MAP[current] ?? getModelInfo(current)?.replacementModel ?? null;
+    if (!next || visited.has(next)) break;
+    current = next;
+  }
+  return current === modelId ? null : current;
+}
+
+/** Resolve any deprecated alias or admin-retired model to its replacement. */
+export function resolveEffectiveModel(modelId: string): string {
+  return getModelReplacement(modelId) ?? modelId;
+}

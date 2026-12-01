@@ -18,7 +18,7 @@ import {
   ApiClientError,
 } from '../api/client';
 import type { Routine, RoutineSchedule, RoutineScheduleRun, RoutineScheduleType, Skill } from '../api/types';
-import { getSelectableModels, DEPRECATED_MODEL_MAP, getModelDisplayName } from '../constants/models';
+import { getSelectableModels, resolveEffectiveModel, getModelDisplayName, isRetiredModel } from '../constants/models';
 import { ModalShell } from './ModalShell';
 import { RoutineCostsSection } from './RoutineCostsSection';
 import { useAnimatedHeight } from '../hooks/useAnimatedHeight';
@@ -201,7 +201,7 @@ export function RoutineSettingsModal({
         setName(row.name);
         setPrompt(row.prompt);
         const rawModel = row.model || 'gemini-3.5-flash-lite';
-        setModel(DEPRECATED_MODEL_MAP[rawModel] || rawModel);
+        setModel(resolveEffectiveModel(rawModel));
         // Capture the routine's optimistic-concurrency baseline.
         routineTokenRef.current = row.updated_at ?? null;
       };
@@ -520,7 +520,7 @@ export function RoutineSettingsModal({
       setName(current.name);
       setPrompt(current.prompt);
       const rawModel = current.model || 'gemini-3.5-flash-lite';
-      setModel(DEPRECATED_MODEL_MAP[rawModel] || rawModel);
+      setModel(resolveEffectiveModel(rawModel));
       routineTokenRef.current = current.updated_at ?? null;
     } else {
       const current = conflict.current;
@@ -708,7 +708,9 @@ export function RoutineSettingsModal({
                       deprecated (no longer offered for new picks) so saving
                       unrelated edits doesn't silently switch the model. */}
                   {model && !selectableModels.some((m) => m.id === model) && (
-                    <option value={model}>{getModelDisplayName(model)} (deprecated)</option>
+                    <option value={model}>
+                      {getModelDisplayName(model)} ({isRetiredModel(model) ? 'retired' : 'deprecated'})
+                    </option>
                   )}
                   {selectableModels.map((m) => (
                     <option key={m.id} value={m.id}>{m.name}</option>

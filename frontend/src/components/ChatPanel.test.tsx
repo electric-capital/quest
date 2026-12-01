@@ -7,17 +7,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
+import { setModelCatalog } from '../constants/models';
 import { ChatPanel } from './ChatPanel';
+import type { ModelReplacementNotice } from './ModelSelector';
 
 const mocks = vi.hoisted(() => ({
   conversation: {} as Record<string, unknown>,
   enabledFeatures: [] as string[],
   onAutoProjectIdLoaded: vi.fn(),
+  hydrateModelForConversation: vi.fn(),
   // Stable identities: effects depend on them.
   models: {
     getModelForConversation: () => 'm1',
     getThinkingEffortForConversation: () => null,
-    hydrateModelForConversation: () => {},
+    hydrateModelForConversation: (...args: unknown[]) => mocks.hydrateModelForConversation(...args),
     lockConversationProvider: () => {},
     isProviderLocked: () => false,
     refreshDefaultModel: async () => ({ model: 'm1', thinkingEffort: null }),
@@ -31,6 +34,9 @@ vi.mock('../hooks/useConversation', () => ({
 vi.mock('../hooks/useConversationUnread', () => ({ useMarkConversationViewed: () => {} }));
 vi.mock('../hooks/useWorkspaceDownload', () => ({
   useWorkspaceDownload: () => ({ downloadWorkspaceFile: vi.fn() }),
+}));
+vi.mock('../contexts/AppConfigContext', () => ({
+  useAppConfig: () => ({ availableModelIds: ['m1', 'gemini-3.8-flash'] }),
 }));
 vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({ enabledFeatures: mocks.enabledFeatures }),
@@ -55,8 +61,21 @@ vi.mock('../contexts/NavigationContext', () => ({
   }),
 }));
 vi.mock('./Composer', () => ({
-  Composer: ({ isReadOnly }: { isReadOnly?: boolean }) => (
-    <div data-testid="composer">{isReadOnly ? 'read-only' : 'editable'}</div>
+  Composer: ({
+    isReadOnly,
+    modelReplacementNotice,
+  }: {
+    isReadOnly?: boolean;
+    modelReplacementNotice?: ModelReplacementNotice | null;
+  }) => (
+    <div data-testid="composer">
+      {isReadOnly ? 'read-only' : 'editable'}
+      {modelReplacementNotice && (
+        <span data-testid="replacement-notice">
+          {modelReplacementNotice.fromModel}-&gt;{modelReplacementNotice.toModel}
+        </span>
+      )}
+    </div>
   ),
 }));
 vi.mock('./ConversationHeader', () => ({
@@ -127,7 +146,9 @@ const NOTICE = 'This is the work behind one update of an AutoProject.';
 beforeEach(() => {
   mocks.enabledFeatures = [];
   mocks.onAutoProjectIdLoaded.mockReset();
+  mocks.hydrateModelForConversation.mockReset();
   Element.prototype.scrollTo = vi.fn() as unknown as typeof Element.prototype.scrollTo;
+  Element.prototype.scrollIntoView = vi.fn();
 });
 
 afterEach(cleanup);
@@ -175,5 +196,54 @@ describe('ChatPanel for an AutoProject run', () => {
     mocks.conversation = conversation({ origin: 'web' });
     renderPanel();
     expect(screen.getByTestId('composer').textContent).toBe('editable');
+  });
+
+  it('auto-selects the replacement and surfaces the notice when reviving a retired-model conversation', () => {
+    setModelCatalog([
+      {
+        id: 'gemini-3.6-flash',
+        display_name: 'Gemini 3.6 Flash',
+        provider: 'gemini',
+        provider_label: 'Gemini on Vertex',
+        max_input_tokens: 1_000_000,
+        deprecated: true,
+        retired: true,
+        replacement_model: 'gemini-3.8-flash',
+        thinking_efforts: [],
+        default_thinking_effort: null,
+        slot: null,
+        public_slot: null,
+        descriptor: '',
+        slot_effort: null,
+        allow_private: true,
+        allow_public: true,
+      },
+      {
+        id: 'gemini-3.8-flash',
+        display_name: 'Gemini 3.8 Flash',
+        provider: 'gemini',
+        provider_label: 'Gemini on Vertex',
+        max_input_tokens: 1_000_000,
+        deprecated: false,
+        retired: false,
+        replacement_model: null,
+        thinking_efforts: ['low', 'medium', 'high'],
+        default_thinking_effort: 'medium',
+        slot: 3,
+        public_slot: 3,
+        descriptor: 'Fastest ($)',
+        slot_effort: null,
+        allow_private: true,
+        allow_public: true,
+      },
+    ]);
+    mocks.conversation = conversation({
+      origin: 'web',
+      conversationModel: 'gemini-3.6-flash',
+      messages: [{ role: 'user', content: 'hi', type: 'text' }],
+    });
+    renderPanel();
+    expect(mocks.hydrateModelForConversation).toHaveBeenCalledWith('c1', 'gemini-3.8-flash', null);
+    expect(screen.getByTestId('replacement-notice').textContent).toBe('gemini-3.6-flash->gemini-3.8-flash');
   });
 });

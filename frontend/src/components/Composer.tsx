@@ -57,7 +57,7 @@ import type { ModelVisibility } from '../constants/models';
 import { getVisibleFlags, getFlagLabel } from '../constants/flags';
 import { getFileIconInfo } from '../utils/fileIcons';
 import { ContextIndicator } from './ContextIndicator';
-import { ModelSelector } from './ModelSelector';
+import { ModelSelector, type ModelReplacementNotice } from './ModelSelector';
 import { ModelSetupCard } from './ModelSetupCard';
 import { SkillSelectorModal } from './SkillSelectorModal';
 import { SystemPromptModal } from './SystemPromptModal';
@@ -260,6 +260,12 @@ export interface ComposerProps {
    * Send, a restore after a failed upload), not for the `initialText` seed.
    */
   onTextChange?: (text: string) => void;
+  /**
+   * Temporary bubble shown above the model switcher when an existing
+   * conversation's retired model was automatically replaced.
+   */
+  modelReplacementNotice?: ModelReplacementNotice | null;
+  onDismissModelReplacementNotice?: () => void;
 }
 
 /**
@@ -298,6 +304,8 @@ export function Composer({
   placeholder,
   initialText = '',
   onTextChange,
+  modelReplacementNotice = null,
+  onDismissModelReplacementNotice,
 }: ComposerProps) {
   const [inputValue, setInputValue] = useState(initialText);
   const [pendingAttachments, setPendingAttachments] = useState<PastedImage[]>([]);
@@ -597,12 +605,13 @@ export function Composer({
   // Handle model change. Uses the draft-safe override on the home screen
   // (no PATCH to a nonexistent conversation), otherwise the context setter.
   const handleModelSelect = useCallback((modelId: string, thinkingEffort: string | null) => {
+    onDismissModelReplacementNotice?.();
     if (onModelChange) {
       onModelChange(modelId, thinkingEffort);
     } else {
       setModelForConversation(conversationId, modelId, thinkingEffort);
     }
-  }, [conversationId, setModelForConversation, onModelChange]);
+  }, [conversationId, setModelForConversation, onModelChange, onDismissModelReplacementNotice]);
 
   // The setup card connected a provider. A new chat's model was resolved while
   // no model was available (Opus 4.8 on Vertex, which this install cannot
@@ -1398,6 +1407,8 @@ export function Composer({
         disabled={inputDisabled}
         visibility={modelVisibility}
         onOpenChange={setIsModelMenuOpen}
+        replacementNotice={modelReplacementNotice}
+        onDismissReplacementNotice={onDismissModelReplacementNotice}
       />
       {noModelsAvailable && (
         <span

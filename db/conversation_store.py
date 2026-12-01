@@ -583,27 +583,40 @@ async def rename_conversation(
 
 
 async def update_conversation_model(
-    conversation_id: str, model: str, thinking_effort: Optional[str] = None,
+    conversation_id: str,
+    model: str,
+    thinking_effort: Optional[str] = None,
+    *,
+    replace_retired: bool = False,
 ) -> None:
     """Set the model (and its thinking level) on a conversation, only if
-    no model is set yet.
+    no model is set yet (or, when ``replace_retired`` is True, if the stored
+    model is retired and resolves to ``model``).
 
     This is called after model resolution to persist the effective model
     on the conversation record.  No-op if the conversation already has a
-    model set, or if the conversation is not found.
+    non-retired model set, or if the conversation is not found.
 
     Args:
         conversation_id: UUID of the conversation.
         model: LLM model ID string (e.g. "claude-sonnet-4-6").
         thinking_effort: The level the turn runs at, None for the
             model's default.
+        replace_retired: When True, also overwrite an existing ``conv.model``
+            that resolves via retirement replacement to ``model`` (so a
+            revived conversation whose first turn runs on its replacement
+            permanently records the replacement model).
     """
     async with AsyncSessionLocal() as db:
         conv = await db.get(Conversation, conversation_id)
         if conv is None:
             return
         if conv.model is not None:
-            return  # Already set; do not overwrite
+            if not replace_retired or conv.model == model:
+                return  # Already set; do not overwrite
+            from config.model_selection import resolve_model_replacement
+            if resolve_model_replacement(conv.model) != model:
+                return
         conv.model = model
         conv.thinking_effort = thinking_effort
         await db.commit()
@@ -977,3 +990,43 @@ async def get_conversation_autoproject_id(conversation_id: Optional[str]) -> Opt
         return (await db.execute(
             select(Conversation.autoproject_id).where(Conversation.id == conversation_id)
         )).scalar_one_or_none()
+
+
+async def list_referenced_model_ids() -> set[str]:
+    """Distinct model ids currently referenced by live deployment state.
+
+    Covers conversations, routines, AutoProjects, per-user defaults
+    (``default_model``, ``public_default_model``, ``slack_default_model``) and
+    the dreaming pin. Historical LLM-call analytics tables are deliberately
+    excluded: past calls are not re-run. Bare legacy OpenRouter ids are
+    canonicalized so they match their qualified ``openrouter:`` form.
+    """
+    from config.dreaming import read_dreaming_settings
+    from config.inference_providers import canonical_model_id
+    from db.models import AutoProject, Routine, User
+
+    refs: set[str] = set()
+
+    def _add(raw: Optional[str]) -> None:
+        if isinstance(raw, str) and raw.strip():
+            refs.add(canonical_model_id(raw.strip()))
+
+    async with AsyncSessionLocal() as db:
+        for col in (Conversation.model, Routine.model, AutoProject.model):
+            rows = await db.execute(
+                select(col).where(col.is_not(None)).distinct()
+            )
+            for (value,) in rows.all():
+                _add(value)
+        user_rows = await db.execute(
+            select(User.settings).where(User.settings.is_not(None))
+        )
+        for (settings,) in user_rows.all():
+            if not isinstance(settings, dict):
+                continue
+            for key in ("default_model", "public_default_model", "slack_default_model"):
+                _add(settings.get(key))
+
+    dream_model = read_dreaming_settings().get("model")
+    _add(dream_model)
+    return refs

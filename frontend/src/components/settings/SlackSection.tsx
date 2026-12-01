@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
 import { fetchSettings, updateSettings } from '../../api/client';
-import { getSelectableModels, getModelDisplayName } from '../../constants/models';
+import {
+  getSelectableModels, getModelDisplayName, isRetiredModel, resolveEffectiveModel,
+} from '../../constants/models';
 import { useSaveStatus } from '../../hooks/useSaveStatus';
 import { SaveActions } from './SaveActions';
 import './SlackSection.css';
@@ -24,7 +26,8 @@ export function SlackSection() {
       setLoading(true);
       try {
         const response = await fetchSettings();
-        setModel(response.settings.slack_default_model ?? '');
+        const storedModel = response.settings.slack_default_model ?? '';
+        setModel(storedModel ? resolveEffectiveModel(storedModel) : '');
         // Absent/null means enabled; false is the only stored off state.
         setNotifyEnabled(
           response.settings.slack_pending_notifications_enabled !== false
@@ -87,10 +90,12 @@ export function SlackSection() {
               onChange={(e) => setModel(e.target.value)}
             >
               <option value="">Server default</option>
-              {/* Keep a stored deprecated model visible so saving other
+              {/* Keep a stored deprecated/retired model visible so saving other
                   settings doesn't silently switch it. */}
               {model && !getSelectableModels().some((m) => m.id === model) && (
-                <option value={model}>{getModelDisplayName(model)} (deprecated)</option>
+                <option value={model}>
+                  {getModelDisplayName(model)} ({isRetiredModel(model) ? 'retired' : 'deprecated'})
+                </option>
               )}
               {getSelectableModels().map((m) => (
                 <option key={m.id} value={m.id}>{m.name}</option>

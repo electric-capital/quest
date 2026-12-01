@@ -338,6 +338,8 @@ async def inference_endpoint(
             },
         )
 
+    from chat.gemini_api.turn_core import canonicalize_model
+
     model = body.model
     if model:
         from chat.llm.config import resolve_model
@@ -349,10 +351,12 @@ async def inference_endpoint(
                     "message": f"Unknown model id: {model}",
                 },
             )
+        model = canonicalize_model(model)
     else:
         # Fall back to the user's web default; run_conversation_turn resolves
         # None to the server-config default model.
-        model = (user.get("settings") or {}).get("default_model") or None
+        default_model = (user.get("settings") or {}).get("default_model") or None
+        model = canonicalize_model(default_model) if default_model else None
 
     logger.info(
         "[inference-api] Run requested (user=%s, key=%s, model=%s, "
