@@ -8,7 +8,11 @@ import duckdb
 import pytest
 
 from analytics import store as store_mod
-from analytics.ledger import SKILL_LOADS_COLUMNS, TOOL_CALLS_COLUMNS
+from analytics.ledger import (
+    SKILL_LOADS_COLUMNS,
+    TOOL_CALLS_COLUMNS,
+    USER_MESSAGES_COLUMNS,
+)
 from analytics.store import (
     MIGRATIONS_DIR,
     AnalyticsStore,
@@ -56,6 +60,19 @@ def test_tool_calls_schema_matches_what_the_ledger_writes():
     assert types["created_at"] == "TIMESTAMP"
     assert types["dynamic"] == "BOOLEAN"
     assert types["user_id"] == "INTEGER"
+    store.close()
+
+
+def test_user_messages_schema_matches_what_the_ledger_writes():
+    store = AnalyticsStore(":memory:").open()
+    with store.cursor() as cur:
+        columns = table_columns(cur, "user_messages")
+    assert tuple(name for name, _ in columns) == USER_MESSAGES_COLUMNS
+    types = dict(columns)
+    assert types["created_at"] == "TIMESTAMP"
+    assert types["user_id"] == "INTEGER"
+    assert types["channel"] == "VARCHAR"
+    assert types["source"] == "VARCHAR"
     store.close()
 
 

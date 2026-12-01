@@ -2383,6 +2383,9 @@ export interface AdminActiveConversation {
   // provider) -- what the next turn would re-read; null when no calls
   // are recorded.
   latest_context_tokens: number | null;
+  // Messages a person actually sent over the whole conversation lifetime
+  // (excludes automated routine kickoffs, inference API and subagents).
+  user_message_count: number;
   // Distinct UTC days with at least one user message, over the whole
   // conversation lifetime.
   active_days: number;
@@ -2411,6 +2414,9 @@ export interface AdminActiveProject {
   conversation_count: number;
   // Of those, the conversations a routine created.
   routine_conversation_count: number;
+  // Messages a person actually sent across the project's surviving
+  // conversations (excludes automated routine kickoffs).
+  user_message_count: number;
   // Distinct UTC days with at least one user message in a non-routine
   // conversation of the project.
   active_days: number;
@@ -2473,6 +2479,12 @@ export interface AdminUserRoutineCost {
   cost_source: AdminCostSource | null;
 }
 
+export interface AdminUserMessageChannels {
+  web: number;
+  slack: number;
+  autoproject: number;
+}
+
 export interface AdminUserReportRow {
   user_id: number;
   // Empty email + "(unknown user)" name when call rows reference a user id
@@ -2482,6 +2494,10 @@ export interface AdminUserReportRow {
   // Distinct UTC days with at least one user message across the user's
   // non-routine conversations, clipped to the range.
   active_days: number;
+  // Messages the user actually sent in the range (web, Slack, AutoProject,
+  // and human follow-ups in routines; excludes automated prompts).
+  user_message_count: number;
+  user_message_channels: AdminUserMessageChannels;
   // Distinct conversations with at least one recorded call in the range.
   conversation_count: number; // non-routine only
   routine_conversation_count: number;
@@ -2562,6 +2578,9 @@ export interface AdminUsageBucket {
   // runs included; routine_conversations is that subset).
   conversations: number;
   routine_conversations: number;
+  // Messages a person actually sent in the period (from the user_messages
+  // ledger; null when the analytics store is not open).
+  user_messages: number | null;
   // Distinct users with a call in a NON-routine conversation.
   active_users: number;
   // Accounts created in the period.
@@ -2595,6 +2614,9 @@ export interface AdminUsageReport {
   // Gap-free, oldest first, each ending with the in-progress period that
   // contains `today`: 90 days / 52 Monday-start weeks / 24 calendar months.
   series: Record<AdminUsageGranularity, AdminUsageBucket[]>;
+  // Status of the user_messages transcript import; null until it has run
+  // (or when the analytics store is not open).
+  user_messages_backfill: AdminSkillsReportBackfill | null;
 }
 
 // Admin System Reports "Docs" / "Tables" sections

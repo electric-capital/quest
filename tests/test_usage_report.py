@@ -30,9 +30,9 @@ from chat.usage_report import (
 NOW = datetime(2026, 10, 7, 15, 30, tzinfo=timezone.utc)
 
 BUCKET_KEYS = {
-    "start", "end", "conversations", "routine_conversations", "active_users",
-    "new_users", "call_count", "total_tokens", "cost_usd", "cost_source",
-    "known_cost_usd",
+    "start", "end", "conversations", "routine_conversations", "user_messages",
+    "active_users", "new_users", "call_count", "total_tokens", "cost_usd",
+    "cost_source", "known_cost_usd",
 }
 
 
@@ -230,6 +230,45 @@ def test_new_users_counted_by_signup_day_per_bucket():
     # Lifetime starts at the earliest signup when no calls precede it.
     assert report["lifetime"]["start"] == "2025-01-01"
     assert report["series"]["daily"][-1]["new_users"] == 1
+
+
+def test_user_messages_fold_into_windows_lifetime_and_series():
+    msg_rows = [
+        {"day": "2026-10-07", "message_count": 5},   # today (Wed)
+        {"day": "2026-10-06", "message_count": 3},   # yesterday (Tue)
+        {"day": "2026-09-29", "message_count": 4},   # previous 7d + previous week
+        {"day": "2025-06-01", "message_count": 10},  # older than 365d -> lifetime only
+    ]
+    report = build_usage_report(
+        [], set(), {}, now=NOW, user_message_buckets=msg_rows,
+        user_messages_backfill={"completed_at": "2026-10-07T00:00:00", "row_count": 22},
+    )
+
+    today = _window(report, 1)
+    assert today["current"]["user_messages"] == 5
+    assert today["previous"]["user_messages"] == 3
+
+    week = _window(report, 7)
+    assert week["current"]["user_messages"] == 8
+    assert week["previous"]["user_messages"] == 4
+
+    assert report["lifetime"]["user_messages"] == 22
+    assert report["lifetime"]["start"] == "2025-06-01"
+    assert report["series"]["daily"][-1]["user_messages"] == 5
+    assert report["series"]["daily"][-2]["user_messages"] == 3
+    assert report["series"]["weekly"][-1]["user_messages"] == 8
+    assert report["series"]["weekly"][-2]["user_messages"] == 4
+    assert report["series"]["monthly"][-1]["user_messages"] == 8
+    assert report["series"]["monthly"][-2]["user_messages"] == 4
+    assert report["user_messages_backfill"]["row_count"] == 22
+
+
+def test_user_messages_is_none_when_analytics_unavailable():
+    report = build_usage_report([], set(), {}, now=NOW, user_message_buckets=None)
+    assert report["lifetime"]["user_messages"] is None
+    assert _window(report, 1)["current"]["user_messages"] is None
+    assert report["series"]["daily"][-1]["user_messages"] is None
+    assert report["user_messages_backfill"] is None
 
 
 # ---------------------------------------------------------------------------

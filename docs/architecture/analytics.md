@@ -6,7 +6,7 @@ The DuckDB file `analytics.duckdb` beside `quest.db` holds the append-only **eve
 
 `quest.db` ([Database](database.md)) is the transactional store: rows that are read back to decide behaviour, updated in place, and cascade-deleted with their owners. Ledgers are different: nothing is ever updated, rows outlive the conversation, user or skill they name, and the only readers aggregate millions of rows by date. Keeping them in their own file means their writes never contend for the SQLite writer lock, `quest.db` and its backups stay small, and date-range aggregations stay fast as the ledgers grow. DuckDB was chosen over a second SQLite file because it is a columnar engine built for exactly those reads, and because its JSON reader turns a transcript backfill into a query (see [Design Decisions](#design-decisions)).
 
-The ledgers are `skill_loads` (issue #172) and `tool_calls` (issue #171). The per-call token analytics (`llm_calls_*`, today in `quest.db`) are meant to follow the same pattern.
+The ledgers are `skill_loads` (issue #172), `tool_calls` (issue #171) and `user_messages`. The per-call token analytics (`llm_calls_*`, today in `quest.db`) are meant to follow the same pattern.
 
 ## Key Files
 
@@ -14,14 +14,15 @@ The ledgers are `skill_loads` (issue #172) and `tool_calls` (issue #171). The pe
 |------|-------------|
 | `analytics/store.py` | `AnalyticsStore` (one open database, per-thread cursors), the migration runner `apply_migrations()` / `list_migrations()`, the process-wide `open_store()` / `get_store()` / `close_store()` |
 | `analytics/migrations/NNNN_name.sql` | Numbered, forward-only schema migrations; each file's header comment says what it adds and why |
-| `analytics/ledger.py` | `Ledger` (the queue and writer thread), the discriminator tuples and column tuples of each ledger (`SKILL_LOAD_SOURCES` / `SKILL_LOADS_COLUMNS`, `TOOL_CALL_TYPES` / `TOOL_CALL_SOURCES` / `TOOL_CALLS_COLUMNS`), `effective_tool_name()`, the best-effort module-level `record_skill_load()` / `record_tool_call()` every recording site calls |
-| `analytics/reports.py` | `query_skill_usage()` / `query_tool_calls()` (the grouped ledger queries), `query_backfill()`, `build_skills_report()` / `build_tool_calls_report()` (the pure folds; row contracts in their docstrings) |
-| `analytics/backfill.py` | `backfill_skill_reads()` and `backfill_tool_calls()`, their lifespan tasks behind `run_backfills()`, the `_backfills` marker helpers |
+| `analytics/ledger.py` | `Ledger` (the queue and writer thread), the discriminator tuples and column tuples of each ledger (`SKILL_LOAD_SOURCES` / `SKILL_LOADS_COLUMNS`, `TOOL_CALL_TYPES` / `TOOL_CALL_SOURCES` / `TOOL_CALLS_COLUMNS`, `USER_MESSAGE_CHANNELS` / `USER_MESSAGE_SOURCES` / `USER_MESSAGES_COLUMNS`), `effective_tool_name()`, the best-effort module-level `record_skill_load()` / `record_tool_call()` / `record_user_message()` every recording site calls |
+| `analytics/reports.py` | `query_skill_usage()` / `query_tool_calls()` / `query_daily_user_messages()` / `query_user_message_counts_by_user()` / `query_user_message_counts_by_conversation()` (the grouped ledger queries), `query_backfill()`, `build_skills_report()` / `build_tool_calls_report()` (the pure folds; row contracts in their docstrings) |
+| `analytics/backfill.py` | `backfill_skill_reads()`, `backfill_tool_calls()` and `backfill_user_messages()`, their lifespan tasks behind `run_backfills()`, the `_backfills` marker helpers |
 | `config/paths.py` | `ANALYTICS_DB_PATH` |
 | `quest.py` | `lifespan`: open the store, start the ledger, launch the backfill task; stop and close on shutdown |
 | `chat/gemini_api/conversation.py`, `chat/gemini_api/tool_handlers/skills.py`, `chat/action_request_types/create_skill.py` | The `skill_loads` recording sites (see [skill_loads](#skill_loads)) |
 | `chat/gemini_api/conversation.py`, `chat/gemini_api/sub_agent.py`, `chat/gemini_api/script_tool_call.py` | The `tool_calls` recording sites (see [tool_calls](#tool_calls)); `chat/storage.py` `ChatStorage.list_transcript_tool_calls()` feeds its backfill |
-| `tests/test_analytics_store.py`, `tests/test_skill_loads_ledger.py`, `tests/test_tool_calls_ledger.py`, `tests/test_admin_skills_report.py`, `tests/test_admin_tool_calls_report.py` | Migration runner and schema contracts, write paths and backfills, queries and reports |
+| `chat/realtime/socket.py`, `chat/slack_socket_mode.py` | The `user_messages` recording sites (see [user_messages](#user_messages)); `chat/storage.py` `ChatStorage.read_transcript_user_messages()` / `filter_human_user_messages()` feed its backfill |
+| `tests/test_analytics_store.py`, `tests/test_skill_loads_ledger.py`, `tests/test_tool_calls_ledger.py`, `tests/test_user_messages_ledger.py`, `tests/test_admin_skills_report.py`, `tests/test_admin_tool_calls_report.py` | Migration runner and schema contracts, write paths and backfills, queries and reports |
 
 ## Lifecycle and Concurrency
 
@@ -63,6 +64,13 @@ One row per tool call, recorded **when the call is dispatched**, not when its re
 
 Status and duration are deliberately absent: filling them in when the result lands would mean updating rows, and a suspended call may have no result for hours. Join `tool_id` to the transcript when one call's outcome matters.
 
+### user_messages
+
+One row per message a person actually sent (migration `0004_user_messages.sql` has the columns), never storing message text. `channel` says how it arrived (`USER_MESSAGE_CHANNELS` in `analytics/ledger.py`), `source` whether it was recorded live or imported (`USER_MESSAGE_SOURCES`). Automated prompts (scheduled and one-click routine kickoffs, inference API calls, cross-user subagent prompts, system nudges) are never recorded. The recording sites:
+
+- `_handle_send_message()` in `chat/realtime/socket.py`, right after `ChatStorage.append_message()` succeeds: `web` for standalone chats, project chats and human follow-up messages in routine conversations (the first message of a routine conversation is skipped because the one-click runner auto-sends the canned prompt); `autoproject` for AutoProject run prompts, carrying `autoproject_id`.
+- `_handle_top_level_dm()` and `_handle_threaded_reply()` in `chat/slack_socket_mode.py`, right after `ChatStorage.append_message()` succeeds: `slack`.
+
 ## Schema Changes
 
 Migrations are the SQL files in `analytics/migrations/`, named `NNNN_name.sql` with contiguous versions from 1. `apply_migrations()` runs at every open: it creates the `_migrations` table if needed, applies each unrecorded file in version order inside its own transaction (DuckDB DDL is transactional, so a failing file leaves nothing half-applied and stops the run) and records it. There are no down migrations; recovery from a bad one is restoring the file. Alembic is not involved (see [Design Decisions](#design-decisions)).
@@ -83,6 +91,7 @@ A backfill imports history that predates a ledger. It runs as a lifespan backgro
 
 - `run_skill_reads_backfill()` imports every surviving conversation's `skill_reads.json` (`ChatStorage.get_skill_read_ids`). The sidecar is a set with no timestamps or provenance, so each id becomes one row with `source = 'backfill'` stamped at the conversation's `created_at`, with its `project_id` and `routine_id` from the `conversations` row; conversations deleted before the import are not recoverable.
 - `run_tool_calls_backfill()` imports every surviving conversation's transcript tool calls (`ChatStorage.list_transcript_tool_calls`): each top-level `tool_use` message, stamped at its own timestamp, and each `sub_agent_tool_use` event the loop persisted on an `agent_task*` `tool_result` under `sub_agent_tool_calls`, stamped at that result's timestamp (the events carry none of their own). Calls stamped at or after the moment the live ledger started are skipped, so a conversation active across the deploy is not counted twice. Script calls were never persisted and are not recoverable.
+- `run_user_messages_backfill()` imports every surviving conversation's human-sent messages (`ChatStorage.read_transcript_user_messages` + `filter_human_user_messages`): skips `inference_api` and `user_subagent` conversations, drops the first user message of every routine conversation (detecting deleted routines from `chat_history.json`'s `routine_id`), stamps each remaining message at its own timestamp (falling back to the conversation's `created_at`), and skips messages stamped at or after the live cutoff.
 
 ## Reports
 

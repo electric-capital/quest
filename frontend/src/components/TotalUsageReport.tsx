@@ -4,12 +4,13 @@
  * Fetches /admin/system-monitor/usage-report (no parameters: the report
  * always covers fixed rolling windows plus lifetime) and renders two
  * things: a comparison matrix -- one row per window (today, last 7 / 30 /
- * 90 / 365 days, all time), one column per metric (conversations, active
- * users, new users, calls, tokens, cost), each cell carrying the figure
- * and its change vs the preceding period of the same length -- and four
- * trend charts (conversations, active users, cost, tokens) over a daily /
- * weekly / monthly series picked by a granularity dropdown. Fetch-on-demand
- * like the other report sections: on mount and via the refresh button.
+ * 90 / 365 days, all time), one column per metric (conversations, messages,
+ * active users, new users, calls, tokens, cost), each cell carrying the
+ * figure and its change vs the preceding period of the same length -- and
+ * six trend charts (messages, conversations, active users, calls, cost,
+ * tokens) over a daily / weekly / monthly series picked by a granularity
+ * dropdown. Fetch-on-demand like the other report sections: on mount and
+ * via the refresh button.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -67,6 +68,16 @@ const METRIC_COLUMNS: MetricColumn[] = [
         : null,
   },
   {
+    key: 'user_messages',
+    label: 'Messages',
+    kind: 'count',
+    good: 'up',
+    title:
+      'Messages sent by people in the period (web chat, AutoProject prompts, Slack DMs, and human follow-ups in routines; excludes automated routine kickoffs, inference API, and subagents)',
+    valueOf: (b) => b.user_messages,
+    format: (v) => formatCompactNumber(v),
+  },
+  {
     key: 'active_users',
     label: 'Active users',
     kind: 'count',
@@ -115,6 +126,9 @@ const METRIC_COLUMNS: MetricColumn[] = [
 
 const PARTIAL_COST_TITLE =
   'Lower bound: the period also contains calls on a model without a pricing entry, which cannot be priced';
+
+const ANALYTICS_UNAVAILABLE_TITLE =
+  'Unavailable: the analytics store is not open';
 
 /**
  * One matrix cell's figure. A null cost (an unpriced model in the period)
@@ -173,7 +187,13 @@ function MetricCell({
     <td className={`usage-metric-cell${column.kind === 'cost' ? ' usage-metric-cost' : ''}`}>
       <div
         className={`usage-metric-value${value === null ? ' usage-metric-partial' : ''}`}
-        title={value === null ? PARTIAL_COST_TITLE : exactTitle}
+        title={
+          value === null
+            ? column.kind === 'cost'
+              ? PARTIAL_COST_TITLE
+              : ANALYTICS_UNAVAILABLE_TITLE
+            : exactTitle
+        }
       >
         {formatCellValue(column, current)}
       </div>
@@ -320,6 +340,16 @@ export function TotalUsageReport() {
           </div>
           <div className="total-usage-charts">
             <UsageBarChart
+              title="Messages"
+              points={series}
+              granularity={granularity}
+              today={report.today}
+              valueOf={(b) => b.user_messages ?? 0}
+              integer
+              formatValue={(v) => formatNumber(v)}
+              formatAxis={formatCompactNumber}
+            />
+            <UsageBarChart
               title="Conversations"
               points={series}
               granularity={granularity}
@@ -335,6 +365,16 @@ export function TotalUsageReport() {
               granularity={granularity}
               today={report.today}
               valueOf={(b) => b.active_users}
+              integer
+              formatValue={(v) => formatNumber(v)}
+              formatAxis={formatCompactNumber}
+            />
+            <UsageBarChart
+              title="Calls"
+              points={series}
+              granularity={granularity}
+              today={report.today}
+              valueOf={(b) => b.call_count}
               integer
               formatValue={(v) => formatNumber(v)}
               formatAxis={formatCompactNumber}
@@ -362,9 +402,13 @@ export function TotalUsageReport() {
           </div>
 
           <p className="total-usage-footnote">
-            Every figure keys on the UTC day of each model call. Conversations and active
+            Every figure keys on UTC calendar days. Conversations and active
             users are distinct within each period, so a week is not the sum of its days.
+            Messages count prompts sent by people (web, AutoProject, Slack, and follow-ups
+            in routines) and exclude automated routine kickoffs, inference API, and subagent runs.
             Active users exclude routine-only activity.
+            {report.lifetime.user_messages !== null && report.user_messages_backfill === null &&
+              ' Historical message backfill is still in progress.'}
             {hasEstimate && ' Figures marked ~ include list-price estimates.'}
             {' '}Costs marked ≥ are lower bounds: the period also contains calls on a
             model without a pricing entry. The cost chart plots that priceable portion and

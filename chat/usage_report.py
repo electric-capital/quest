@@ -15,6 +15,12 @@ the timezone the ``llm_calls_*`` rows are stamped in):
   call in the period, routine runs included (``routine_conversations`` is
   the routine-created subset, split on the surviving conversation rows'
   ``routine_id``; calls of deleted conversations count as non-routine).
+- ``user_messages`` -- messages a person actually sent in the period (web
+  composer, AutoProject run prompts, Slack DMs/thread replies, and human
+  follow-ups in routine conversations; excludes automated routine kickoffs,
+  inference API calls, cross-user subagent runs and system nudges), from the
+  DuckDB ``user_messages`` ledger. ``None`` when the analytics store is not
+  open.
 - ``active_users`` -- distinct users with at least one call in a
   NON-routine conversation in the period. A scheduled routine running on
   someone's behalf is not that person using Quest, so routine-only
@@ -39,7 +45,7 @@ with the in-progress period that contains today.
 """
 
 from datetime import date, datetime, timedelta, timezone
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from db.llm_call_store import add_cost
 
@@ -58,6 +64,7 @@ def _new_bucket() -> dict:
     return {
         "conversations": set(),
         "routine_conversations": set(),
+        "user_messages": 0,
         "active_users": set(),
         "new_users": 0,
         "call_count": 0,
@@ -82,13 +89,17 @@ def _fold_row(bucket: dict, row: dict, is_routine: bool) -> None:
     add_cost(bucket, "cost_usd", "cost_source", cost, row["cost_source"])
 
 
-def _finish_bucket(bucket: dict, start: date, end: date, new_users: int) -> dict:
+def _finish_bucket(
+    bucket: dict, start: date, end: date, new_users: int, *,
+    has_user_messages: bool = True,
+) -> dict:
     """Serialize an accumulator: sets become counts, floats get rounded."""
     return {
         "start": start.isoformat(),
         "end": end.isoformat(),
         "conversations": len(bucket["conversations"]),
         "routine_conversations": len(bucket["routine_conversations"]),
+        "user_messages": bucket["user_messages"] if has_user_messages else None,
         "active_users": len(bucket["active_users"]),
         "new_users": new_users,
         "call_count": bucket["call_count"],
@@ -169,6 +180,8 @@ def build_usage_report(
     routine_conversation_ids: set[str],
     user_signup_dates: dict[int, datetime],
     now: Optional[datetime] = None,
+    user_message_buckets: Optional[Iterable[dict]] = (),
+    user_messages_backfill: Optional[dict] = None,
 ) -> dict:
     """Fold per-day usage buckets into the Total Usage response (pure function).
 
@@ -178,6 +191,11 @@ def build_usage_report(
             a routine (``conversations.routine_id`` set).
         user_signup_dates: ``list_user_signup_dates()`` output.
         now: Reference instant for "today" (tests inject it); UTC.
+        user_message_buckets: ``query_daily_user_messages()`` output (all
+            time), or ``None`` when the analytics store is not open (in
+            which case every bucket's ``user_messages`` is ``None``).
+        user_messages_backfill: ``query_backfill(cur, USER_MESSAGES_BACKFILL)``
+            result, surfaced so the UI can note when backfill is still pending.
 
     Returns:
         {
@@ -195,12 +213,13 @@ def build_usage_report(
                 "weekly": [bucket, ...],   # WEEKLY_SERIES_WEEKS points
                 "monthly": [bucket, ...],  # MONTHLY_SERIES_MONTHS points
             },
+            "user_messages_backfill": {"completed_at", "row_count"} | None,
         }
         where every bucket is ``{"start", "end", "conversations",
-        "routine_conversations", "active_users", "new_users",
-        "call_count", "total_tokens", "cost_usd", "cost_source",
-        "known_cost_usd"}`` (inclusive ISO dates; empty periods are
-        zero-filled so the series are gap-free).
+        "routine_conversations", "user_messages", "active_users",
+        "new_users", "call_count", "total_tokens", "cost_usd",
+        "cost_source", "known_cost_usd"}`` (inclusive ISO dates; empty
+        periods are zero-filled so the series are gap-free).
     """
     now = now if now is not None else datetime.now(timezone.utc)
     if now.tzinfo is None:
@@ -243,6 +262,28 @@ def build_usage_report(
             if i is not None:
                 _fold_row(series_acc[name][i], row, is_routine)
 
+    has_user_messages = user_message_buckets is not None
+    if user_message_buckets is not None:
+        for row in user_message_buckets:
+            day = date.fromisoformat(row["day"])
+            count = int(row["message_count"])
+            if count <= 0:
+                continue
+            lifetime_acc["user_messages"] += count
+            if earliest_day is None or day < earliest_day:
+                earliest_day = day
+
+            for (_days, current, previous), (cur_acc, prev_acc) in zip(window_ranges, window_acc):
+                if current[0] <= day <= current[1]:
+                    cur_acc["user_messages"] += count
+                elif previous[0] <= day <= previous[1]:
+                    prev_acc["user_messages"] += count
+
+            for name, (_periods, index_of) in series_specs.items():
+                i = index_of(day)
+                if i is not None:
+                    series_acc[name][i]["user_messages"] += count
+
     signup_days = sorted(_as_utc_date(ts) for ts in user_signup_dates.values() if ts)
 
     def new_users_in(start: date, end: date) -> int:
@@ -251,8 +292,14 @@ def build_usage_report(
     windows = [
         {
             "days": days,
-            "current": _finish_bucket(cur_acc, *current, new_users_in(*current)),
-            "previous": _finish_bucket(prev_acc, *previous, new_users_in(*previous)),
+            "current": _finish_bucket(
+                cur_acc, *current, new_users_in(*current),
+                has_user_messages=has_user_messages,
+            ),
+            "previous": _finish_bucket(
+                prev_acc, *previous, new_users_in(*previous),
+                has_user_messages=has_user_messages,
+            ),
         }
         for (days, current, previous), (cur_acc, prev_acc)
         in zip(window_ranges, window_acc)
@@ -262,11 +309,17 @@ def build_usage_report(
         [d for d in (earliest_day, signup_days[0] if signup_days else None) if d],
         default=today,
     )
-    lifetime = _finish_bucket(lifetime_acc, lifetime_start, today, len(signup_days))
+    lifetime = _finish_bucket(
+        lifetime_acc, lifetime_start, today, len(signup_days),
+        has_user_messages=has_user_messages,
+    )
 
     series = {
         name: [
-            _finish_bucket(acc, start, end, new_users_in(start, end))
+            _finish_bucket(
+                acc, start, end, new_users_in(start, end),
+                has_user_messages=has_user_messages,
+            )
             for acc, (start, end) in zip(series_acc[name], periods)
         ]
         for name, (periods, _index) in series_specs.items()
@@ -278,4 +331,5 @@ def build_usage_report(
         "windows": windows,
         "lifetime": lifetime,
         "series": series,
+        "user_messages_backfill": user_messages_backfill,
     }

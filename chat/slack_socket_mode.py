@@ -256,6 +256,12 @@ async def _handle_top_level_dm(
             content=text,
             timestamp=utc_timestamp(),
         )
+        from analytics.ledger import record_user_message
+        record_user_message(
+            conversation_id=conversation_id,
+            user_id=user["id"],
+            channel="slack",
+        )
     except Exception:
         logger.exception(
             "[slack-socket] Failed to append initial user message (conversation=%s)",
@@ -317,6 +323,12 @@ async def _handle_threaded_reply(
                 content=text,
                 timestamp=utc_timestamp(),
             )
+            from analytics.ledger import record_user_message
+            record_user_message(
+                conversation_id=conversation_id,
+                user_id=user["id"],
+                channel="slack",
+            )
         except Exception:
             logger.exception(
                 "[slack-socket] Failed to persist threaded user message "
@@ -373,6 +385,12 @@ async def _handle_threaded_reply(
             role="user",
             content=text,
             timestamp=utc_timestamp(),
+        )
+        from analytics.ledger import record_user_message
+        record_user_message(
+            conversation_id=conversation_id,
+            user_id=user["id"],
+            channel="slack",
         )
     except Exception:
         logger.exception(

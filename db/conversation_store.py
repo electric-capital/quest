@@ -939,6 +939,8 @@ async def list_conversation_activity_rows() -> list[dict]:
                 Conversation.user_id,
                 Conversation.project_id,
                 Conversation.routine_id,
+                Conversation.autoproject_id,
+                Conversation.origin,
                 Conversation.created_at,
                 Conversation.last_message_at,
             )
@@ -949,10 +951,15 @@ async def list_conversation_activity_rows() -> list[dict]:
                 "user_id": user_id,
                 "project_id": project_id,
                 "routine_id": routine_id,
+                "autoproject_id": autoproject_id,
+                "origin": origin,
                 "created_at": created_at,
                 "last_message_at": last_message_at,
             }
-            for conv_id, user_id, project_id, routine_id, created_at, last_message_at
+            for (
+                conv_id, user_id, project_id, routine_id, autoproject_id,
+                origin, created_at, last_message_at,
+            )
             in result.all()
         ]
 

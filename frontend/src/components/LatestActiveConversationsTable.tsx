@@ -62,6 +62,7 @@ export function LatestActiveConversationsTable() {
             <th className="col-user">User</th>
             <th className="col-tokens">Token usage</th>
             <th className="col-context">Context</th>
+            <th className="col-messages">Messages</th>
             <th className="col-active-days">Active days</th>
             <th className="col-model">Model</th>
             <th className="col-last-active">Last active</th>
@@ -88,6 +89,16 @@ export function LatestActiveConversationsTable() {
                   formatNumber(row.latest_context_tokens)
                 ) : (
                   <span className="cell-empty">&mdash;</span>
+                )}
+              </td>
+              <td
+                className="col-messages"
+                title="Messages sent by the user over the conversation's lifetime (excludes automated routine kickoffs, inference API, and subagents)"
+              >
+                {row.user_message_count > 0 ? (
+                  formatNumber(row.user_message_count)
+                ) : (
+                  <span className="cell-empty">0</span>
                 )}
               </td>
               <td

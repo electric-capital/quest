@@ -115,11 +115,11 @@
 }
 
 .top-conversations .col-title {
-  width: 17%;
+  width: 15%;
 }
 
 .top-conversations .col-user {
-  width: 14%;
+  width: 13%;
 }
 
 /* The ranking column: prominent estimated cost. */
@@ -130,11 +130,15 @@
 }
 
 .top-conversations .col-tokens {
-  width: 25%;
+  width: 23%;
 }
 
 .top-conversations .col-context {
-  width: 8%;
+  width: 7%;
+}
+
+.top-conversations .col-messages {
+  width: 7%;
 }
 
 .top-conversations .col-active-days {
@@ -146,7 +150,7 @@
 }
 
 .top-conversations .col-last-active {
-  width: 9%;
+  width: 8%;
 }
 
 .top-conversations .cost-value {

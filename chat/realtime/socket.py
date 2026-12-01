@@ -985,6 +985,21 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
             )
             return
 
+        # Record genuine human-sent messages in the analytics ledger. The
+        # opening message of a routine conversation is the canned routine
+        # prompt auto-sent by the one-click button, so only later follow-ups
+        # on a routine conversation count as human messages.
+        if not (bool(routine_id) and is_first_message):
+            from analytics.ledger import record_user_message
+            record_user_message(
+                conversation_id=conv_id,
+                user_id=conn.user_id,
+                channel="autoproject" if autoproject_id else "web",
+                project_id=project_id,
+                routine_id=routine_id,
+                autoproject_id=autoproject_id,
+            )
+
         # Delivery receipt for the SENDING tab: the row is on disk, here is its
         # seq. ``message_appended`` fans out to every subscriber, but the sender
         # needs a direct, unambiguous signal that its frame was received --
