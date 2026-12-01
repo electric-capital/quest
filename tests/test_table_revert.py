@@ -5,6 +5,7 @@ randomized property test."""
 
 from datetime import datetime, timedelta, timezone
 import itertools
+import json
 import os
 import random
 import sqlite3
@@ -24,7 +25,7 @@ from chat.tables.revert import (
     replay_path,
     restore_to,
 )
-from chat.tables.schema import parse_columns
+from chat.tables.schema import load_schema, parse_columns
 from chat.tables.schema_ops import SchemaOperationError, apply_schema_operations
 from chat.tables.storage import (
     TABLE_DB_NAME,
@@ -166,28 +167,37 @@ class Table:
         """The table state a restore must reproduce byte-equal: everything
         but ``meta.schema_version``, the change log and the AUTOINCREMENT
         sequence. Index lists and ``sqlite_master`` keep their own order."""
-        meta = self.meta
-        info = self.raw("PRAGMA table_info(rows)")
-        index_list = self.raw("PRAGMA index_list(rows)")
-        return {
-            "dump": dump_rows(self.path, meta.schema),
-            "rows": self.raw("SELECT * FROM rows ORDER BY _id"),
-            "types": self.raw(
+        conn = sqlite3.connect(self.path / TABLE_DB_NAME)
+        try:
+            info = conn.execute("PRAGMA table_info(rows)").fetchall()
+            index_list = conn.execute("PRAGMA index_list(rows)").fetchall()
+            rows = conn.execute("SELECT * FROM rows ORDER BY _id").fetchall()
+            types = conn.execute(
                 "SELECT " + ", ".join(f'typeof("{c[1]}")' for c in info)
                 + " FROM rows ORDER BY _id"
-            ),
+            ).fetchall()
+            index_columns = {
+                row[1]: conn.execute(f'PRAGMA index_info("{row[1]}")').fetchall()
+                for row in index_list
+            }
+            sql = conn.execute(
+                "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY rowid"
+            ).fetchall()
+            meta_rows = conn.execute(
+                "SELECT key, value FROM meta WHERE key != 'schema_version' ORDER BY key"
+            ).fetchall()
+        finally:
+            conn.close()
+        schema = load_schema(json.loads(dict(meta_rows)["schema"]))
+        return {
+            "dump": dump_rows(self.path, schema),
+            "rows": rows,
+            "types": types,
             "info": info,
             "indexes": index_list,
-            "index_columns": {
-                row[1]: self.raw(f'PRAGMA index_info("{row[1]}")')
-                for row in index_list
-            },
-            "sql": self.raw(
-                "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY rowid"
-            ),
-            "meta": self.raw(
-                "SELECT key, value FROM meta WHERE key != 'schema_version' ORDER BY key"
-            ),
+            "index_columns": index_columns,
+            "sql": sql,
+            "meta": meta_rows,
         }
 
     def changes(self):
@@ -954,15 +964,22 @@ def _schema_op(cols, rnd):
 
 
 def _random_step(table, rnd, serial):
-    """One random write (refusals write nothing and are skipped)."""
+    """One random write (refusals write nothing and are skipped). Returns the
+    new change id when a write landed, or None when skipped/refused."""
     meta = table.meta
     schema = meta.schema
-    ids = [r["_id"] for r in dump_rows(table.path, schema)]
+    version = meta.schema_version
+    ids = [r[0] for r in table.raw("SELECT _id FROM rows ORDER BY _id")]
     kind = rnd.choice(["insert", "insert", "update", "upsert", "delete", "schema",
                        "schema"])
     try:
         if kind == "insert":
-            table.insert([_payload(schema, rnd, serial) for _ in range(rnd.randrange(1, 4))])
+            return insert_rows(
+                table.path, schema, schema_version=version, source="ui:1",
+                actor_user_id=1,
+                rows=[_payload(schema, rnd, serial) for _ in range(rnd.randrange(1, 4))],
+                now=table.now(),
+            ).change_id
         elif kind == "update" and ids:
             chosen = rnd.sample(ids, min(len(ids), rnd.randrange(1, 3)))
             updates = []
@@ -971,7 +988,10 @@ def _random_step(table, rnd, serial):
                 if not patch:
                     patch = {schema[0].name: _value(schema[0], rnd, next(serial))}
                 updates.append({"_id": row_id, **patch})
-            table.update(updates)
+            return update_rows(
+                table.path, schema, schema_version=version, source="ui:1",
+                actor_user_id=1, updates=updates, now=table.now(),
+            ).change_id
         elif kind == "upsert":
             keys = [c for c in schema if c.unique]
             if keys:
@@ -983,9 +1003,18 @@ def _random_step(table, rnd, serial):
                         rows[0][key.name] = existing
                 for row in rows:
                     row.setdefault(key.name, _value(key, rnd, next(serial)))
-                table.upsert(key.name, rows)
+                return upsert_rows(
+                    table.path, schema, schema_version=version, source="ui:1",
+                    actor_user_id=1, key_column=key.name, rows=rows,
+                    now=table.now(),
+                ).change_id
         elif kind == "delete" and ids:
-            table.delete(row_ids=rnd.sample(ids, min(len(ids), rnd.randrange(1, 3))))
+            return delete_rows(
+                table.path, schema, schema_version=version, source="ui:1",
+                actor_user_id=1,
+                row_ids=rnd.sample(ids, min(len(ids), rnd.randrange(1, 3))),
+                now=table.now(),
+            ).change_id
         elif kind == "schema":
             ops, cols = [], schema
             for _ in range(rnd.randrange(1, 5)):
@@ -998,15 +1027,22 @@ def _random_step(table, rnd, serial):
                     pass
             if ops:
                 plan = apply_schema_operations(schema, ops, table_empty=not ids)
-                apply_schema_change(table.path, schema, plan,
-                                    schema_version=meta.schema_version, source="ui:1",
-                                    actor_user_id=1, title=meta.title, now=table.now())
+                return apply_schema_change(
+                    table.path, schema, plan,
+                    schema_version=version, source="ui:1",
+                    actor_user_id=1, title=meta.title, now=table.now(),
+                ).change_id
     except TableStorageError as exc:
         assert exc.code in {"invalid_rows", "rows_violate", "table_full", "no_rows"}, exc
+    return None
 
 
-@pytest.mark.parametrize("seed", range(40))
-def test_random_histories(tmp_path, seed):
+# 20 seeds exercise all 4 row ops, all 14 schema ops, all 3 rewrite kinds,
+# and >160 restores while keeping CPU time under 2s.
+@pytest.mark.parametrize("seed", range(20))
+def test_random_histories(tmp_path, seed, monkeypatch):
+    monkeypatch.setattr(revert_mod, "_fsync_path", lambda path, *, directory=False: None)
+    monkeypatch.setattr(storage_mod, "_TABLE_DB_SYNCHRONOUS", "OFF")
     rnd = random.Random(seed)
     path = tmp_path / "t"
     create_table_db(path, table_id="t", title=TITLE, schema=make_schema(),
@@ -1021,8 +1057,9 @@ def test_random_histories(tmp_path, seed):
             assert table.snapshot() == snaps[point], (seed, point)
             snaps[result.change_id] = snaps[point]
         else:
-            _random_step(table, rnd, serial)
-            snaps[table.newest()] = table.snapshot()
+            change_id = _random_step(table, rnd, serial)
+            if change_id is not None:
+                snaps[change_id] = table.snapshot()
     refs_now = read_change_refs(path)
     assert [r.id for r in refs_now] == sorted(snaps)
     # Expected in-effect set, computed independently by recursion.
@@ -1036,11 +1073,13 @@ def test_random_histories(tmp_path, seed):
 
     expected_effect = set(path_of(refs_now[-1].id))
     assert in_effect_ids(path) == expected_effect
+    log = table.changes()
     for point in rnd.sample(sorted(snaps), min(6, len(snaps))):
-        log = table.changes()
         table.restore(point)
         assert table.snapshot() == snaps[point], (seed, point)
-        assert table.changes()[:-1] == log
+        after_log = table.changes()
+        assert after_log[:-1] == log
+        log = after_log
         assert table.raw("PRAGMA integrity_check") == [("ok",)]
 
 

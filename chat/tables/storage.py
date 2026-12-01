@@ -151,6 +151,10 @@ logger = logging.getLogger(__name__)
 
 TABLE_DB_NAME = "table.db"
 
+# SQLite synchronous mode for table.db connections (production default: NORMAL;
+# randomized tests may monkeypatch to "OFF" to avoid per-checkpoint fsyncs).
+_TABLE_DB_SYNCHRONOUS = "NORMAL"
+
 # SQLite side files next to table.db; each must be a regular file if present.
 _SIDE_SUFFIXES = ("-wal", "-shm", "-journal")
 
@@ -479,7 +483,7 @@ def _open_db_file(db: Path, *, wal: bool = True) -> sqlite3.Connection:
                 if wal:
                     conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA foreign_keys=ON")
-                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute(f"PRAGMA synchronous={_TABLE_DB_SYNCHRONOUS}")
             _check_side_files(db)
         except BaseException:
             conn.close()
