@@ -24,7 +24,13 @@ Covers:
 """
 
 import asyncio
+import copy
+import importlib
 import json
+from pathlib import Path
+import shutil
+import sqlite3
+from types import SimpleNamespace
 import uuid
 
 import pytest
@@ -150,31 +156,205 @@ def _set_require_approval(env, table, value=True):
     _run(env.store.update_table_metadata(table["id"], require_approval=value))
 
 
+_WORLD_STORE_MODULES = (
+    "db.action_request_store",
+    "db.autoproject_store",
+    "db.conversation_store",
+    "db.doc_store",
+    "db.memory_store",
+    "db.project_store",
+    "db.routine_store",
+    "db.table_store",
+    "db.user_store",
+)
+
+_WORLD_TEMPLATE: SimpleNamespace | None = None
+
+
+def _fk_on(dbapi_connection, _record):
+    dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
+
+def _checkpoint_sqlite(path: Path) -> None:
+    """Flush any WAL frames into the main DB file so a plain file copy is complete."""
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        conn.close()
+
+
+def _build_world_template(root: Path) -> SimpleNamespace:
+    """Build the seeded ``world`` state once per worker process so each test
+    gets an isolated copy of ``quest.db``, ``tables/`` and ``feature_gates.json``
+    instead of recreating and seeding 7 SQLite databases per test."""
+    import chat.storage as storage_mod
+    import config.feature_gates as fg
+    import db.models as models
+    import db.project_store as project_store
+    import db.table_store as table_store
+    from chat.realtime import bus
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    store_modules = [importlib.import_module(name) for name in _WORLD_STORE_MODULES]
+
+    db_path = root / "quest.db"
+    fg_path = root / "feature_gates.json"
+    dirs = {name: root / name for name in ("chats", "projects", "docs", "tables")}
+    for path in dirs.values():
+        path.mkdir()
+
+    sync_engine = create_engine(
+        f"sqlite:///{db_path}", connect_args={"check_same_thread": False},
+    )
+    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    event.listen(sync_engine, "connect", _fk_on)
+    event.listen(async_engine.sync_engine, "connect", _fk_on)
+    session_local = async_sessionmaker(async_engine, expire_on_commit=False)
+
+    try:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(fg, "FEATURE_GATES_FILE", fg_path)
+            fg.set_feature_enabled(fg.FEATURE_TABLES, True)
+
+            models.Base.metadata.create_all(sync_engine)
+            for mod in store_modules:
+                mp.setattr(mod, "AsyncSessionLocal", session_local)
+
+            mp.setattr(storage_mod, "CHATS_DIR", dirs["chats"])
+            mp.setattr(storage_mod, "PROJECTS_DIR", dirs["projects"])
+            mp.setattr(storage_mod, "DOCS_DIR", dirs["docs"])
+            mp.setattr(storage_mod, "TABLES_DIR", dirs["tables"])
+
+            published: list[tuple[int, dict]] = []
+            connected: list[int] = []
+            mp.setattr(
+                bus, "publish_to_user",
+                lambda user_id, ev: published.append((user_id, ev)),
+            )
+            mp.setattr(bus, "connected_user_ids", lambda: list(connected))
+
+            async def _seed_users():
+                async with session_local() as db:
+                    users = [
+                        models.User(email=f"{name}@example.com", api_key=f"k-{uuid.uuid4().hex}")
+                        for name in ("alice", "bob", "carol")
+                    ]
+                    db.add_all(users)
+                    await db.commit()
+                    for u in users:
+                        await db.refresh(u)
+                    return {u.email.split("@")[0]: {"id": u.id, "email": u.email} for u in users}
+
+            users = _run(_seed_users())
+            alice = users["alice"]["id"]
+            private_project = _run(project_store.create_project(alice, "Research"))["id"]
+            public_project = _run(project_store.create_project(alice, "Open", public=True))["id"]
+
+            tpl_env = SimpleNamespace(
+                tmp=root, dirs=dirs, users=users, published=published,
+                connected=connected, store=table_store, fg=fg,
+                private_project=private_project, public_project=public_project,
+            )
+
+            t = {
+                "mine": make_table(tpl_env, "Mine"),
+                "read_shared": make_table(tpl_env, "Read shared", shares=[("bob", "read")]),
+                "write_shared": make_table(tpl_env, "Write shared", shares=[("bob", "write")]),
+                "proj": make_table(tpl_env, "Proj", project_id=private_project),
+                "open": make_table(tpl_env, "Open", project_id=public_project),
+                "open_write": make_table(tpl_env, "Open write", project_id=public_project,
+                                         shares=[("bob", "write")]),
+                "open_read": make_table(tpl_env, "Open read", project_id=public_project,
+                                        shares=[("bob", "read")]),
+            }
+            seeded = {key: _seed(tpl_env, table) for key, table in t.items()}
+            _run(project_store.set_doc_source_projects(
+                alice, private_project, [public_project],
+            ))
+    finally:
+        _run(async_engine.dispose())
+        sync_engine.dispose()
+
+    _checkpoint_sqlite(db_path)
+    for table in seeded.values():
+        _checkpoint_sqlite(dirs["tables"] / table["id"] / storage.TABLE_DB_NAME)
+
+    return SimpleNamespace(
+        db_path=db_path,
+        fg_path=fg_path,
+        tables_dir=dirs["tables"],
+        users=users,
+        private_project=private_project,
+        public_project=public_project,
+        t=seeded,
+    )
+
+
 @pytest.fixture()
-def world(env):
+def world(tmp_path, tmp_path_factory, monkeypatch):
     """alice owns: ``mine`` (user, unshared), ``read_shared`` / ``write_shared``
     (user, shared with bob), ``proj`` (private project, unshared), ``open``
     (public project, unshared), ``open_write`` / ``open_read`` (public
-    project, shared with bob). Each holds the two SEED rows."""
-    from db import project_store
+    project, shared with bob). Each holds the two SEED rows.
 
-    t = {
-        "mine": make_table(env, "Mine"),
-        "read_shared": make_table(env, "Read shared", shares=[("bob", "read")]),
-        "write_shared": make_table(env, "Write shared", shares=[("bob", "write")]),
-        "proj": make_table(env, "Proj", project_id=env.private_project),
-        "open": make_table(env, "Open", project_id=env.public_project),
-        "open_write": make_table(env, "Open write", project_id=env.public_project,
-                                 shares=[("bob", "write")]),
-        "open_read": make_table(env, "Open read", project_id=env.public_project,
-                                shares=[("bob", "read")]),
-    }
-    env.t = {key: _seed(env, table) for key, table in t.items()}
-    _run(project_store.set_doc_source_projects(
-        env.users["alice"]["id"], env.private_project, [env.public_project],
-    ))
-    env.published.clear()
-    return env
+    Clones a per-worker template snapshot of ``quest.db``, ``tables/`` and
+    ``feature_gates.json`` into ``tmp_path`` so each test runs in full
+    isolation without recreating and seeding 7 SQLite databases per test.
+    """
+    global _WORLD_TEMPLATE
+    if _WORLD_TEMPLATE is None or not _WORLD_TEMPLATE.db_path.exists():
+        _WORLD_TEMPLATE = _build_world_template(tmp_path_factory.mktemp("world_template"))
+    tpl = _WORLD_TEMPLATE
+
+    import chat.storage as storage_mod
+    import config.feature_gates as fg
+    import db.table_store as table_store
+    from chat.realtime import bus
+    from sqlalchemy import event
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    store_modules = [importlib.import_module(name) for name in _WORLD_STORE_MODULES]
+
+    fg_path = tmp_path / "feature_gates.json"
+    shutil.copyfile(tpl.fg_path, fg_path)
+    monkeypatch.setattr(fg, "FEATURE_GATES_FILE", fg_path)
+
+    db_path = tmp_path / "quest.db"
+    shutil.copyfile(tpl.db_path, db_path)
+
+    async_engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    event.listen(async_engine.sync_engine, "connect", _fk_on)
+    session_local = async_sessionmaker(async_engine, expire_on_commit=False)
+
+    for mod in store_modules:
+        monkeypatch.setattr(mod, "AsyncSessionLocal", session_local)
+
+    dirs = {name: tmp_path / name for name in ("chats", "projects", "docs", "tables")}
+    for name in ("chats", "projects", "docs"):
+        dirs[name].mkdir()
+    shutil.copytree(tpl.tables_dir, dirs["tables"], copy_function=shutil.copyfile)
+
+    monkeypatch.setattr(storage_mod, "CHATS_DIR", dirs["chats"])
+    monkeypatch.setattr(storage_mod, "PROJECTS_DIR", dirs["projects"])
+    monkeypatch.setattr(storage_mod, "DOCS_DIR", dirs["docs"])
+    monkeypatch.setattr(storage_mod, "TABLES_DIR", dirs["tables"])
+
+    published: list[tuple[int, dict]] = []
+    connected: list[int] = []
+    monkeypatch.setattr(
+        bus, "publish_to_user", lambda user_id, ev: published.append((user_id, ev)),
+    )
+    monkeypatch.setattr(bus, "connected_user_ids", lambda: list(connected))
+
+    yield SimpleNamespace(
+        tmp=tmp_path, dirs=dirs, users=copy.deepcopy(tpl.users),
+        published=published, connected=connected, store=table_store, fg=fg,
+        private_project=tpl.private_project, public_project=tpl.public_project,
+        t=copy.deepcopy(tpl.t),
+    )
+    _run(async_engine.dispose())
 
 
 def _kw(world, kind):
