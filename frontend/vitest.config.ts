@@ -8,6 +8,8 @@ export default defineConfig({
   plugins: [react()],
   test: {
     environment: 'jsdom',
+    // Reuse jsdom once per worker while keeping per-file VM context isolation.
+    pool: 'vmThreads',
     include: ['src/**/*.test.{ts,tsx}'],
   },
 })
