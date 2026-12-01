@@ -190,7 +190,7 @@ def load_system_skills(
                 "description": skill.description,
                 "visibility": "system",
                 "error": (
-                    "Project DB is only available inside a project conversation. "
+                    f"{skill.name} is only available inside a project conversation. "
                     "Move this conversation into a project (or create one) to use it."
                 ),
             })

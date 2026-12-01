@@ -53,7 +53,7 @@ The registry in `chat/action_request_types/registry.py` (core handlers, plus wha
   - `_ALLOWED_PARAMS` splits into the keys that identify the target (`event_id`, `expected_updated` -- the event's `updated` timestamp the model read -- and `calendar_id`) and `_EDITABLE_FIELDS`, of which at least one must be supplied (both in `edit_calendar_event.py`). Start/end accept RFC3339 or all-day dates (either alone, both when switching kinds), `attendees` is a COMPLETE replacement list (kept attendees retain their live `responseStatus`/`optional` records) and an empty `description` clears it.
   - Read-before-write is enforced like `edit_google_spreadsheet`: `validate_against_upstream()` GETs the live event and rejects same-turn (no card) on 404, cancelled status, an `expected_updated` mismatch, a no-op (every supplied field already matches), or a merged start/end out of order, then injects the server-only `current_event` snapshot.
   - `execute()` re-reads and re-compares `expected_updated` at Approve time (TOCTOU close) before a Calendar v3 `events.patch` carrying only the supplied fields (start/end sent as complete objects nulling the unused `date`/`dateTime` key, `sendUpdates=all` whenever the resulting event has attendees).
-  - The card renders before → after values per changed field, a `skill_content_diff` line diff for description changes, an attendee add/remove line, a recurrence Scope line (master id = entire series, instance id = this occurrence), and a notification note; collapsed label `Updated`. `calendar_name` is resolved via the handler's `enrich_params_for_preview` hook (not the legacy ladder).
+  - The card renders before → after values per changed field, a `skill_content_diff` line diff for description changes, an attendee add/remove line, a recurrence Scope line (master id = entire series, instance id = this occurrence), and a notification note; collapsed label `Updated`. `calendar_name` is resolved via the handler's `enrich_params_for_preview` hook.
 - **`upload_to_drive`**: Uploads one or more files from the conversation workspace to the user's Google Drive after a single approval.
   - Required parameter is `files` -- a list of `{path, filename?}` objects capped at `_MAX_FILES_PER_REQUEST` (`upload_to_drive.py`; workspace-relative paths; absolute paths, `..` traversal, and duplicate paths within one request are rejected at `validate_params()` time; per-entry `filename` overrides the Drive name, sanitized via `_sanitize_workspace_filename` in `chat/gemini_api/tool_handlers/_common.py`, defaulting to the file's basename).
   - All files in one request land in the same destination folder; the model-facing docs instruct batching same-destination uploads into one request so the user approves once, not per file. The legacy single-file top-level `path` / `filename` shape is still accepted (mutually exclusive with `files`) so pending pre-deploy rows execute unchanged.
@@ -127,7 +127,7 @@ Approval-gated writes therefore should not be delegated to a sub-agent in the fi
 
 When the agent calls `create_action_request`, the backend (in the dispatch handler `_handle_create_action_request()` at `chat/gemini_api/turn_tools.py`):
 
-1. In Slack-driven runs (`is_slack_origin` is true), short-circuits with a structured error before any DB writes -- the approval card lives in the web app and a blocking suspend on a card the Slack-only user cannot see would deadlock the conversation. The matching prompt-level gate adds `create_action_request` to the `top_level_exclude` set in `chat/gemini_api/system_prompt.py` so the tool is not even enumerated in Slack mode.
+1. In Slack-driven runs (where `SLACK_PROFILE.allow_action_requests` is false), short-circuits with a structured error before any DB writes -- the approval card lives in the web app and a blocking suspend on a card the Slack-only user cannot see would deadlock the conversation. `SLACK_TOP_LEVEL_TOOLS` and the Slack prompt also omit `create_action_request`.
 2. Validates the `request_type` against the handler registry in `chat/action_request_types/registry.py`.
 3. Creates a row in the `action_requests` table via `db/action_request_store.py` with status `open`.
 4. Creates a linked `tool_wait_handles` row of `kind="action_request"` via `tool_wait_handle_store.create_handle()`. `correlation_kind="action_request"` and `correlation_id=str(request_id)` are populated at create time (the request id is known up front). The wait handle's `tool_id` is the `create_action_request` LLM tool_use id, and the `payload` carries `{request_id, request_type, params}`.
@@ -173,9 +173,7 @@ Without this, a request with a stray key would silently drop the field and persi
 
 Nested junction-row entries reuse the same helper with a `path` argument so the error message keeps the path-style format produced by the per-row validators (the attachment-row allow-lists -- the `_*_ENTRY_ALLOWED` sets -- and their validators live in `chat/action_request_types/_io_attachments.py`; plugin handlers validate their own nested rows the same way).
 
-The server-injected post-validation keys for the core Calendar and Drive types (`calendar_name`, the folder-name keys; `current_event` comes from `edit_calendar_event`'s upstream hook) are added to `validated_params` by `_enrich_params_for_preview()` in `chat/gemini_api/turn_tools.py` -- the legacy per-type ladder, which names each key it injects -- after `validate_params()` returns, so they are intentionally not in any handler's allow-list.
-
-Handlers can do the same via the `ActionRequestHandler.enrich_params_for_preview(params, user)` hook (default no-op), called right after the legacy ladder -- plugin handlers must use the hook since the ladder is core-only (the Slack plugin's `send_slack_message` injects `channel_name` and `thread_context` this way, and the Telegram plugin's `send_telegram_message` injects `dialog_name`).
+Server-injected post-validation preview keys (`calendar_name`, Drive folder-name keys, Slack `channel_name` / `thread_context`, Telegram `dialog_name`; `current_event` comes from `edit_calendar_event`'s upstream hook) are added to `validated_params` by each handler's `ActionRequestHandler.enrich_params_for_preview(params, user)` hook (default no-op) after validation returns, so they stay out of every handler's `_ALLOWED_PARAMS`. Core and plugin handlers use the same hook.
 
 ## Upstream Validation Hook
 
@@ -196,7 +194,7 @@ An upstream dry-run typically covers what the mutation-time validation covers: F
 
 ## Skill Pre-card Checks
 
-`create_skill` / `edit_skill` need async, DB-and-user-context checks that the synchronous `validate_params()` cannot perform (name-collision lookups, project-access gates, target resolution). These run in the dispatch arm right after `validate_against_upstream()`, before any `action_requests` row -- by calling `skill_precard_check()` in `chat/action_request_types/skill_precard.py` (the dispatch arm threads `conversation_id` in for the read gate).
+`create_skill` / `edit_skill` need async, DB-and-user-context checks that the synchronous `validate_params()` cannot perform (name-collision lookups, project-access gates, target resolution). The dispatch arm calls `handler.precard_check(...)` (default no-op on `ActionRequestHandler`) right after `validate_against_upstream()`, before any `action_requests` row; `CreateSkillHandler` and `EditSkillHandler` override it to delegate to `skill_precard_check()` in `chat/action_request_types/skill_precard.py` (threading `conversation_id` in for the read gate).
 
 The function raises `ValueError` on a failure, reusing the same `except ValueError` early-return that surfaces `Invalid parameters` with no card so the model can self-correct same-turn. It performs:
 
@@ -212,7 +210,7 @@ These are an agent-experience optimization; the execute-time guards in the handl
 
 ## Routine Pre-card Checks
 
-`create_routine` / `edit_routine` get the same treatment via `routine_precard_check()` in `chat/action_request_types/routine_precard.py`, called from the same dispatch-arm spot as `skill_precard_check()`. It rejects (same-turn `ValueError`, no card):
+`create_routine` / `edit_routine` override `precard_check()` to delegate to `routine_precard_check()` in `chat/action_request_types/routine_precard.py`. It rejects (same-turn `ValueError`, no card):
 
 - conversations outside a project;
 - for `create_routine` a missing or public project and a `name` colliding with an existing routine;
@@ -225,7 +223,7 @@ It also injects preview enrichment:
 - for `create_routine` the default `model` + `model_defaulted` flag when the proposal omitted a model (see [Routines Architecture](routines.md)),
 - and -- for `edit_routine` -- `current_routine_name` for the card header, the routine row's `updated_at` as `expected_updated_at` (the execute-time optimistic-concurrency token described in the `edit_routine` bullet above), and `content_diff` (the `build_content_diff()` line diff of the current vs proposed prompt) whenever the edit changes the prompt, so the card renders the same collapsible diff snippet as skill content edits.
 
-`write_doc` and the three table types have pre-cards with the same contract, called from the same spot after these (`doc_precard_check()` in `chat/action_request_types/doc_precard.py`, `table_precard_check()` in `chat/action_request_types/table_precard.py`). Each dry-runs the proposal through its service against the live doc or table and injects the preview; see [The write_doc Request](write-doc-request.md) and [Quest Tables API](../api/tables-api.md#action-requests).
+`write_doc` and the three table types override `precard_check()` with the same contract (`doc_precard_check()` in `chat/action_request_types/doc_precard.py`, `table_precard_check()` in `chat/action_request_types/table_precard.py`). Each dry-runs the proposal through its service against the live doc or table and injects the preview; see [The write_doc Request](write-doc-request.md) and [Quest Tables API](../api/tables-api.md#action-requests).
 
 ## Handler Registry
 

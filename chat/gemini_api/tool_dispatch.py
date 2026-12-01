@@ -26,6 +26,8 @@ from typing import Any, Awaitable, Callable, Union
 
 from chat.route_dispatch import execute_tool_call
 from chat.llm.config import get_provider_for_model
+from chat.llm.run_profiles import RunProfile, resolve_run_profile
+from chat.llm.tool_registry import TOOL_REGISTRY
 from chat.gemini_api.authed_get import handle_authed_get, handle_authed_post
 from chat.gemini_api.tool_handlers import (
     _handle_get_current_time,
@@ -210,6 +212,9 @@ class ToolContext:
     # resolve the AutoProject and run from here, never from tool arguments.
     autoproject_id: str | None = None
     autoproject_run_id: str | None = None
+    # Optional pre-resolved connected_services map (when supplied by the
+    # caller, avoids re-resolving on unknown-tool / access error listings).
+    connected_services: dict[str, bool] | None = None
 
     @property
     def is_autoproject_run(self) -> bool:
@@ -225,25 +230,25 @@ class ToolContext:
         return self.is_inference_api or self.is_user_subagent
 
     @property
-    def run_kind(self) -> str:
-        """The ``chat.docs.access.RUN_KINDS`` value for this call.
+    def profile(self) -> RunProfile:
+        """Canonical :class:`RunProfile` policy for this dispatch context."""
+        return resolve_run_profile(
+            is_public=self.is_public,
+            is_routine=self.is_routine,
+            is_autoproject=self.autoproject_id is not None,
+            is_sub_agent=self.is_sub_agent,
+            is_script=self.is_script,
+            is_slack=self.is_slack,
+            is_user_subagent=self.is_user_subagent,
+            is_inference_api=self.is_inference_api,
+            block_mutating_tools=self.block_mutating_tools,
+        )
 
-        First match wins: script, sub_agent, inference_api, user_subagent,
-        slack, else top_level (routine runs included: they are ordinary
-        conversations; ``is_routine`` marks them). Whether the conversation
-        is public is the separate ``is_public`` field.
-        """
-        if self.is_script:
-            return "script"
-        if self.is_sub_agent:
-            return "sub_agent"
-        if self.is_inference_api:
-            return "inference_api"
-        if self.is_user_subagent:
-            return "user_subagent"
-        if self.is_slack:
-            return "slack"
-        return "top_level"
+    @property
+    def run_kind(self) -> str:
+        """The ``chat.docs.access.RUN_KINDS`` value for this call, derived
+        from :attr:`profile`."""
+        return self.profile.artifact_run_kind
 
 
 ToolResult = Union[str, tuple[str, list]]
@@ -385,17 +390,9 @@ async def _tool_memory_get(ctx: ToolContext, args: dict) -> str:
 
 
 async def _tool_suggest_memory(ctx: ToolContext, args: dict) -> str:
-    # Top-level web/Slack conversations only: a suggestion is reviewed in
-    # the conversation's own composer panel, which sub-agent, cross-user
-    # subagent, inference-API and sandbox-script runs never have. The
-    # prompts hide the tool there (system_prompt.py); this is the backstop.
-    if ctx.is_sub_agent or ctx.is_user_subagent or ctx.is_inference_api or ctx.is_script:
+    if not ctx.profile.allow_suggestions:
         return json.dumps({
-            "error": (
-                "suggest_memory is only available to the top-level agent of "
-                "a user's own conversation. Include the proposed memory text "
-                "in your response so the caller can suggest it."
-            ),
+            "error": ctx.profile.capability_denial_message("suggest_memory", "suggestions"),
         })
     return await _handle_suggest_memory(
         ctx.user["id"], ctx.conversation_id, args.get("content"),
@@ -417,16 +414,10 @@ async def _tool_project_memory_get(ctx: ToolContext, args: dict) -> str:
 
 
 async def _tool_suggest_project_memory(ctx: ToolContext, args: dict) -> str:
-    # Same top-level-only backstop as suggest_memory. Public-project
-    # conversations may suggest: the memory belongs to their own project and
-    # waits for the user's accept.
-    if ctx.is_sub_agent or ctx.is_user_subagent or ctx.is_inference_api or ctx.is_script:
+    if not ctx.profile.allow_suggestions:
         return json.dumps({
-            "error": (
-                "suggest_project_memory is only available to the top-level "
-                "agent of a project conversation. Include the "
-                "proposed project memory text in your response so the "
-                "caller can suggest it."
+            "error": ctx.profile.capability_denial_message(
+                "suggest_project_memory", "suggestions",
             ),
         })
     return await _handle_suggest_project_memory(
@@ -439,22 +430,17 @@ async def _tool_suggest_project_memory(ctx: ToolContext, args: dict) -> str:
 async def _tool_wait_for_handles_stub(ctx: ToolContext, args: dict) -> str:
     # Top-level wait_for_handles rides on tool_call and is intercepted by the
     # conversation loop (chat/gemini_api/turn_tools.py) before dispatch ever
-    # sees it; reaching this handler means a sub-agent tried to block.
+    # sees it; reaching this handler means a non-top-level caller tried to block.
     return json.dumps({
-        "error": "wait_for_handles is only available to the top-level agent. Sub-agents cannot block on user-input handles."
+        "error": ctx.profile.capability_denial_message("wait_for_handles", "wait_handles"),
     })
 
 
 async def _tool_list_service_connections(ctx: ToolContext, args: dict) -> str:
-    # Read-only view of the Settings connector rows (chat/connect_requests.py).
-    # Offered by the same prompts as request_service_connection; a run kind
-    # that cannot show the card has nothing to do with the answer.
-    if ctx.is_sub_agent or ctx.is_user_subagent or ctx.is_inference_api or ctx.is_script:
+    if not ctx.profile.allow_service_connections:
         return json.dumps({
-            "error": (
-                "list_service_connections is only available to the top-level "
-                "agent. Report which service you were missing in your "
-                "response instead."
+            "error": ctx.profile.capability_denial_message(
+                "list_service_connections", "service_connections",
             ),
         })
     from chat.connect_requests import list_service_connections
@@ -466,10 +452,8 @@ async def _tool_request_service_connection_stub(ctx: ToolContext, args: dict) ->
     # dispatch; reaching here means a sub-agent (or another run kind with
     # no inline card) called it.
     return json.dumps({
-        "error": (
-            "request_service_connection is only available to the top-level "
-            "agent. Report which service is missing in your response so the "
-            "parent can offer the connect card."
+        "error": ctx.profile.capability_denial_message(
+            "request_service_connection", "service_connections",
         ),
     })
 
@@ -587,15 +571,10 @@ async def _tool_send_gmail_to_self(ctx: ToolContext, args: dict) -> str:
 
 
 async def _tool_set_conversation_name(ctx: ToolContext, args: dict) -> str:
-    if ctx.is_autoproject_run:
-        # The AutoProject-run prompt does not offer the tool: a run conversation's
-        # name is never shown (the AutoProject page shows the AutoProject's title).
+    if not ctx.profile.allow_conversation_naming:
         return json.dumps({
-            "error": (
-                "An AutoProject run has no conversation name to set. "
-                "The AutoProject's title is set through complete_autoproject_run's "
-                "autoproject_title while it is still the default one, and "
-                "changed afterwards with the rename_autoproject action request."
+            "error": ctx.profile.capability_denial_message(
+                "set_conversation_name", "conversation_naming",
             ),
         })
     return await _handle_set_conversation_name(
@@ -752,25 +731,13 @@ async def _tool_add_doc_image(ctx: ToolContext, args: dict) -> str:
     return await _handle_add_doc_image(_doc_caller(ctx), args)
 
 
-# The run kinds whose conversation may suggest doc notes: a suggestion is
-# reviewed by the conversation's user in that conversation's composer
-# bubble or the inbox, which sub-agent, cross-user subagent, inference-API
-# and sandbox-script runs never have.
-_SUGGEST_DOC_NOTE_RUN_KINDS = frozenset({"top_level", "slack"})
-
-
 def _may_suggest_doc_notes(ctx: ToolContext) -> bool:
-    """Whether this run kind may suggest doc notes at all: a top-level or
-    Slack conversation of the user's own that is not a routine run (the
-    prompt also leaves suggest_doc_note out there; this is the backstop).
+    """Whether this run kind may suggest doc notes at all: derived from
+    ``ctx.profile.allow_suggestions`` plus a live ``conversation_id``.
     The one predicate behind the suggest_doc_note refusal and
     list_doc_notes' ``can_suggest`` (which the docs service ANDs with the
     doc's write verdict)."""
-    return (
-        ctx.run_kind in _SUGGEST_DOC_NOTE_RUN_KINDS
-        and not ctx.is_routine
-        and bool(ctx.conversation_id)
-    )
+    return ctx.profile.allow_suggestions and bool(ctx.conversation_id)
 
 
 async def _tool_list_doc_notes(ctx: ToolContext, args: dict) -> str:
@@ -839,122 +806,13 @@ async def _tool_delete_rows(ctx: ToolContext, args: dict) -> str:
     return await _handle_delete_rows(_table_caller(ctx), args)
 
 
-# Dynamic tools invoked through the tool_call meta tool. Keys must stay in
-# sync with chat.llm.tool_schemas.TOOL_CALL_REGISTRY (asserted by
-# tests/test_tool_dispatch_table.py); plugin tools are added to both via
-# register_tool_call_handler().
-TOOL_CALL_HANDLERS: dict[str, ToolHandler] = {
-    "get_current_time": _tool_get_current_time,
-    # The nine Slack tools are plugin-registered (plugins/slack) via
-    # register_tool_call_handler().
-    "list_workspace_files": _tool_list_workspace_files,
-    "get_workspace_file": _tool_get_workspace_file,
-    "write_workspace_file": _tool_write_workspace_file,
-    "edit_workspace_file": _tool_edit_workspace_file,
-    "list_files": _tool_list_files,
-    "read_file": _tool_read_file,
-    "write_file": _tool_write_file,
-    "edit_file": _tool_edit_file,
-    "copy_file": _tool_copy_file,
-    # AutoProject run reads (AutoProject runs only; see AUTOPROJECT_ONLY_TOOL_CALL_TOOLS).
-    "list_autoproject_runs": _tool_list_autoproject_runs,
-    "read_autoproject_run": _tool_read_autoproject_run,
-    "memory_search": _tool_memory_search,
-    "memory_list": _tool_memory_list,
-    "memory_get": _tool_memory_get,
-    "suggest_memory": _tool_suggest_memory,
-    "project_memory_search": _tool_project_memory_search,
-    "project_memory_list": _tool_project_memory_list,
-    "project_memory_get": _tool_project_memory_get,
-    "suggest_project_memory": _tool_suggest_project_memory,
-    "wait_for_handles": _tool_wait_for_handles_stub,
-    "list_service_connections": _tool_list_service_connections,
-    "request_service_connection": _tool_request_service_connection_stub,
-    "download_drive_file": _tool_download_drive_file,
-    "google_export_doc": _tool_google_export_doc,
-    "google_export_sheet": _tool_google_export_sheet,
-    "google_export_slides": _tool_google_export_slides,
-    "archive_gmail_message": _tool_archive_gmail_message,
-    "list_gmail_quest_labels": _tool_list_gmail_quest_labels,
-    "modify_gmail_labels": _tool_modify_gmail_labels,
-    "get_gmail_messages": _tool_get_gmail_messages,
-    "list_gmail_labels": _tool_list_gmail_labels,
-    "get_gmail_message_urls": _tool_get_gmail_message_urls,
-    "create_gmail_draft": _tool_create_gmail_draft,
-    "send_gmail_to_self": _tool_send_gmail_to_self,
-    "set_conversation_name": _tool_set_conversation_name,
-    "project_db_query": _tool_project_db_query,
-    "authed_get": _tool_authed_get,
-    "authed_post": _tool_authed_post,
-    "get_response_content": _tool_get_response_content,
-    # Quest Docs (chat/docs/service.py; gated per user by the docs feature
-    # gate inside the handlers).
-    "list_docs": _tool_list_docs,
-    "search_docs": _tool_search_docs,
-    "read_doc": _tool_read_doc,
-    "create_doc": _tool_create_doc,
-    "edit_doc": _tool_edit_doc,
-    "append_to_doc": _tool_append_to_doc,
-    "add_doc_image": _tool_add_doc_image,
-    # Quest Doc notes (gated per caller by the doc_notes feature gate
-    # inside the handlers; suggest_doc_note has its run-kind backstop).
-    "list_doc_notes": _tool_list_doc_notes,
-    "suggest_doc_note": _tool_suggest_doc_note,
-    # Quest Tables (chat/tables/service.py; gated per user by the tables
-    # feature gate inside the handlers).
-    "list_tables": _tool_list_tables,
-    "get_table": _tool_get_table,
-    "query_rows": _tool_query_rows,
-    "insert_rows": _tool_insert_rows,
-    "update_rows": _tool_update_rows,
-    "upsert_rows": _tool_upsert_rows,
-    "delete_rows": _tool_delete_rows,
-    # Browser tools (public projects only; chat/browser_sessions.py). The
-    # handlers take the ToolContext directly: they refuse non-public
-    # conversations and apply the ``browser`` gate themselves.
-    "browser_navigate": _browser.handle_browser_navigate,
-    "browser_snapshot": _browser.handle_browser_snapshot,
-    "browser_click": _browser.handle_browser_click,
-    "browser_type": _browser.handle_browser_type,
-    "browser_select": _browser.handle_browser_select,
-    "browser_press": _browser.handle_browser_press,
-    "browser_hover": _browser.handle_browser_hover,
-    "browser_scroll": _browser.handle_browser_scroll,
-    "browser_back": _browser.handle_browser_back,
-    "browser_wait": _browser.handle_browser_wait,
-    "browser_screenshot": _browser.handle_browser_screenshot,
-    "browser_evaluate": _browser.handle_browser_evaluate,
-    "browser_close": _browser.handle_browser_close,
-}
+# Dynamic and direct handler tables, materialized from the declarative core
+# ToolDefinitions registered in chat/llm/tool_schemas.py (plugin tools are
+# added dynamically via register_dynamic_tool()).
+import chat.llm.tool_schemas as _tool_schemas  # noqa: E402, F401
 
-# Tools the model calls by their own (top-level) name. Anything not in this
-# table falls through to HTTP route dispatch (curl_proxy_get /
-# curl_proxy_post). agent_task* / create_action_request / the suspend tools
-# never reach dispatch -- the conversation loop handles them.
-DIRECT_TOOL_HANDLERS: dict[str, ToolHandler] = {
-    "get_current_time": _tool_get_current_time,
-    "list_workspace_files": _tool_list_workspace_files,
-    "get_workspace_file": _tool_get_workspace_file,
-    "load_gmail_attachment": _tool_load_gmail_attachment,
-    "write_workspace_file": _tool_write_workspace_file,
-    "list_files": _tool_list_files,
-    "read_file": _tool_read_file,
-    "write_file": _tool_write_file,
-    "edit_file": _tool_edit_file,
-    "copy_file": _tool_copy_file,
-    "memory_search": _tool_memory_search,
-    "memory_list": _tool_memory_list,
-    "memory_get": _tool_memory_get,
-    "list_skills": _tool_list_skills,
-    "search_skills": _tool_search_skills,
-    "load_skills": _tool_load_skills,
-    "list_my_skills": _tool_list_my_skills,
-    "get_skill": _tool_get_skill,
-    "list_routines": _tool_list_routines,
-    "run_script": _tool_run_script,
-    "run_python": _tool_run_python,
-    "project_db_query": _tool_project_db_query,
-}
+TOOL_CALL_HANDLERS: dict[str, ToolHandler] = TOOL_REGISTRY.build_tool_call_handlers()
+DIRECT_TOOL_HANDLERS: dict[str, ToolHandler] = TOOL_REGISTRY.build_direct_tool_handlers()
 
 
 def register_tool_call_handler(name: str, handler: ToolHandler) -> None:
@@ -1039,6 +897,7 @@ async def _dispatch_tool_call(
     is_routine: bool = False,
     autoproject_id: str | None = None,
     autoproject_run_id: str | None = None,
+    connected_services: dict[str, bool] | None = None,
 ) -> tuple[str, list]:
     """Dispatch a tool call to the appropriate handler.
 
@@ -1120,6 +979,7 @@ async def _dispatch_tool_call(
             is_user_subagent=is_user_subagent, is_slack=is_slack,
             is_script=is_script, is_routine=is_routine,
             autoproject_id=autoproject_id, autoproject_run_id=autoproject_run_id,
+            connected_services=connected_services,
         )
     except Exception as exc:
         label = tool_name
@@ -1133,9 +993,11 @@ async def _dispatch_tool_call(
 
 
 # The direct (non-tool_call) tools a public conversation may dispatch
-# besides the allowlisted dynamic tools: the two sandbox runners and
-# load_skills, whose public arm admits PUBLIC_SYSTEM_SKILLS alone.
-_PUBLIC_DIRECT_TOOLS = frozenset({"run_script", "run_python", "load_skills"})
+# besides the allowlisted dynamic tools: derived from ToolDefinitions with
+# routing="direct" and public_allowed=True (run_script, run_python, load_skills).
+_PUBLIC_DIRECT_TOOLS: frozenset[str] = (
+    TOOL_REGISTRY.public_direct_tool_names() - {"tool_call"}
+)
 
 # The loop tools of an AutoProject run (AUTOPROJECT_RUN_TOOLS): refused by
 # shared dispatch, which only sub-agents and scripts reach with these names.
@@ -1166,6 +1028,7 @@ async def _dispatch_tool_call_inner(
     is_routine: bool = False,
     autoproject_id: str | None = None,
     autoproject_run_id: str | None = None,
+    connected_services: dict[str, bool] | None = None,
 ) -> tuple[str, list]:
     """Un-guarded dispatch body; see ``_dispatch_tool_call``."""
     extra_parts = []
@@ -1189,34 +1052,19 @@ async def _dispatch_tool_call_inner(
         is_routine=is_routine,
         autoproject_id=autoproject_id,
         autoproject_run_id=autoproject_run_id,
+        connected_services=connected_services,
     )
+    profile = ctx.profile
 
-    # Public-project enforcement. This is the security boundary, not the
-    # trimmed PUBLIC_TOOLS schema or the filtered prompt: anything outside
-    # the allowlist is rejected here regardless of what the model asked for.
-    # Plugin-registered tools are blocked automatically -- the allowlist is
-    # core-only and plugins cannot extend it.
-    if is_public:
-        from chat.llm.tool_schemas import PUBLIC_TOOL_CALL_ALLOWLIST
-        if tool_name == "tool_call":
-            requested = args.get("tool_name", "")
-            if requested and requested not in PUBLIC_TOOL_CALL_ALLOWLIST:
-                # List what the public prompt offers: the four
-                # *_workspace_file tools stay allowlisted for replayed calls
-                # but are hidden from a project conversation's prompt.
-                from chat.llm.tool_schemas import PROJECT_HIDDEN_WORKSPACE_TOOLS
-                offered = PUBLIC_TOOL_CALL_ALLOWLIST
-                if project_id:
-                    offered = offered - PROJECT_HIDDEN_WORKSPACE_TOOLS
-                available = ", ".join(sorted(offered))
-                return json.dumps({
-                    "error": (
-                        f"Tool '{requested}' is not available in public-project "
-                        f"conversations. Available dynamic tools: {available}."
-                    ),
-                }), []
-        elif tool_name not in _PUBLIC_DIRECT_TOOLS and \
-                tool_name not in PUBLIC_TOOL_CALL_ALLOWLIST:
+    # Public-project enforcement for direct (non-tool_call) tools. Dynamic
+    # tools are checked uniformly through TOOL_REGISTRY.check_dynamic_tool_dispatch
+    # below (which enforces public allowlist, read_only_external, and RunProfile
+    # capabilities from one source of truth).
+    if profile.is_public and tool_name != "tool_call":
+        if (
+            tool_name not in _PUBLIC_DIRECT_TOOLS
+            and tool_name not in TOOL_REGISTRY.public_tool_call_allowlist()
+        ):
             return json.dumps({
                 "error": (
                     f"Tool '{tool_name}' is not available in public-project "
@@ -1224,28 +1072,11 @@ async def _dispatch_tool_call_inner(
                 ),
             }), []
 
-    # Inference and cross-user runs cannot approve connected-service writes.
-    # Enforce this regardless of the prompt, and propagate it to proxy and
-    # sandbox calls below. Writes to the run's own workspace stay allowed.
-    if ctx.block_mutating_tools and tool_name == "tool_call":
-        from chat.llm.tool_schemas import mutating_tool_call_tools
-        requested = args.get("tool_name", "")
-        if requested and requested in mutating_tool_call_tools():
-            run_label = "cross-user subagent" if is_user_subagent else "inference API"
-            return json.dumps({
-                "error": (
-                    f"Tool '{requested}' is not available in {run_label} "
-                    "runs: it changes external state and these runs "
-                    "are read-only. Report what the caller should do "
-                    "instead in the final response."
-                ),
-            }), []
-
     # The AutoProject-run loop tools act on the calling run and only its own
-    # top-level model may call them. The top-level
-    # loop handles both names in TURN_TOOL_HANDLERS before shared dispatch,
-    # so reaching here means a sub-agent or a script asked: refuse
-    # explicitly rather than with an unknown-tool error.
+    # top-level model may call them. The top-level loop handles them in
+    # TURN_TOOL_HANDLERS before shared dispatch, so reaching here means a
+    # sub-agent or a script asked: refuse explicitly rather than with an
+    # unknown-tool error.
     requested_loop_tool = (
         args.get("tool_name") if tool_name == "tool_call" else tool_name
     )
@@ -1265,47 +1096,62 @@ async def _dispatch_tool_call_inner(
 
         if not inner_tool_name:
             result = json.dumps({"error": "tool_call requires a 'tool_name' parameter."})
-        elif inner_tool_name not in TOOL_CALL_REGISTRY:
-            # List what the prompt offers: the project-only tools only in a
-            # project, the *_workspace_file tools only outside one; an AutoProject
-            # run has the scheme file tools (not the other project-only
-            # ones) and the AutoProject-only tools, which every other
-            # conversation lacks.
-            from chat.gemini_api.system_prompt import AUTOPROJECT_RUN_EXCLUDED_TOOLS
-            from chat.llm.tool_schemas import (
-                PROJECT_HIDDEN_WORKSPACE_TOOLS,
-                PROJECT_ONLY_TOOL_CALL_TOOLS,
-                AUTOPROJECT_ONLY_TOOL_CALL_TOOLS,
-            )
-            if autoproject_id:
-                hidden = AUTOPROJECT_RUN_EXCLUDED_TOOLS
-            elif project_id:
-                hidden = (
-                    PROJECT_HIDDEN_WORKSPACE_TOOLS | AUTOPROJECT_ONLY_TOOL_CALL_TOOLS
-                )
-            else:
-                hidden = (
-                    PROJECT_ONLY_TOOL_CALL_TOOLS | AUTOPROJECT_ONLY_TOOL_CALL_TOOLS
-                )
-            names = [n for n in TOOL_CALL_REGISTRY if n not in hidden]
-            available = ", ".join(sorted(names))
-            result = json.dumps({"error": f"Unknown tool: '{inner_tool_name}'. Available dynamic tools: {available}."})
-        elif not isinstance(inner_args, dict):
-            result = json.dumps({"error": "tool_call 'arguments' must be a JSON object."})
         else:
-            # Pop intent_message from inner_args if present (same pattern as caller)
-            inner_args.pop("intent_message", None)
-            log_tool_name = f"tool_call:{inner_tool_name}"
-            handler = TOOL_CALL_HANDLERS.get(inner_tool_name)
-            if handler is None:
-                # Should not reach here if TOOL_CALL_REGISTRY is in sync
-                result = json.dumps({"error": f"tool_call: no handler for '{inner_tool_name}'."})
+            denied = TOOL_REGISTRY.check_dynamic_tool_dispatch(
+                inner_tool_name,
+                profile,
+                has_project=bool(project_id),
+                is_autoproject_run=ctx.is_autoproject_run,
+                connected_services=ctx.connected_services,
+            )
+            if denied is not None:
+                return denied, []
+            if inner_tool_name not in TOOL_CALL_REGISTRY:
+                script_allow = None
+                if profile.is_script:
+                    from chat.gemini_api.script_tool_call import SCRIPT_TOOL_CALL_ALLOWLIST
+                    script_allow = SCRIPT_TOOL_CALL_ALLOWLIST
+                available = ", ".join(
+                    TOOL_REGISTRY.available_dynamic_tools(
+                        profile,
+                        has_project=bool(project_id),
+                        is_autoproject_run=ctx.is_autoproject_run,
+                        connected_services=ctx.connected_services,
+                        script_allowlist=script_allow,
+                    )
+                )
+                result = json.dumps({
+                    "error": (
+                        f"Unknown tool: '{inner_tool_name}'. "
+                        f"Available dynamic tools: {available}."
+                    ),
+                })
+            elif not isinstance(inner_args, dict):
+                result = json.dumps({"error": "tool_call 'arguments' must be a JSON object."})
             else:
-                try:
-                    result, extra_parts = _split_result(await handler(ctx, inner_args))
-                except Exception as exc:
-                    result = json.dumps({"error": f"tool_call '{inner_tool_name}' failed: {exc}"})
+                # Pop intent_message from inner_args if present (same pattern as caller)
+                inner_args.pop("intent_message", None)
+                log_tool_name = f"tool_call:{inner_tool_name}"
+                handler = TOOL_CALL_HANDLERS.get(inner_tool_name)
+                if handler is None:
+                    # Should not reach here if TOOL_CALL_REGISTRY is in sync
+                    result = json.dumps({"error": f"tool_call: no handler for '{inner_tool_name}'."})
+                else:
+                    try:
+                        result, extra_parts = _split_result(await handler(ctx, inner_args))
+                    except Exception as exc:
+                        result = json.dumps({"error": f"tool_call '{inner_tool_name}' failed: {exc}"})
     elif tool_name in DIRECT_TOOL_HANDLERS:
+        # Enforce the same profile policy on bare direct aliases of dynamic tools.
+        if tool_name in TOOL_REGISTRY.tool_call_specs:
+            denied = TOOL_REGISTRY.check_dynamic_tool_dispatch(
+                tool_name,
+                profile,
+                has_project=bool(project_id),
+                is_autoproject_run=ctx.is_autoproject_run,
+            )
+            if denied is not None:
+                return denied, []
         result, extra_parts = _split_result(
             await DIRECT_TOOL_HANDLERS[tool_name](ctx, args)
         )
@@ -1313,7 +1159,7 @@ async def _dispatch_tool_call_inner(
         # HTTP tools (curl_proxy_get, curl_proxy_post) via route dispatch
         result, notices = await execute_tool_call(
             app, user, tool_name, args, conversation_id=conversation_id,
-            block_mutating=ctx.block_mutating_tools,
+            block_mutating=profile.read_only_external,
         )
         for notice in notices:
             extra_parts.append(provider.make_text_part(notice))

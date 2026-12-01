@@ -825,13 +825,21 @@ async def run_conversation_turn(
             # Public-project prompt: NO proxy preamble (it embeds the
             # user's real API key), no skills, no memory instructions, no
             # system-skills enumeration, no connector docs.
+            from chat.browser_sessions import BROWSER_SERVICE_KEY
+            from chat.docs.constants import DOC_NOTES_SERVICE_KEY, DOCS_SERVICE_KEY
             from chat.gemini_api.system_prompt import (
                 get_public_project_system_prompt,
             )
+            from chat.tables.constants import TABLES_SERVICE_KEY
             from config.feature_gates import (
                 browser_enabled_for, doc_notes_enabled_for, docs_enabled_for,
                 tables_enabled_for,
             )
+            docs_enabled = docs_enabled_for(user["email"])
+            doc_notes_enabled = doc_notes_enabled_for(user["email"])
+            tables_enabled = tables_enabled_for(user["email"])
+            browser_enabled = browser_enabled_for(user["email"])
+            project_db_enabled = connected_services[PROJECT_DB_SERVICE_KEY]
             system_prompt = get_public_project_system_prompt(
                 user_name=user.get("name", ""),
                 user_email=user["email"],
@@ -841,15 +849,22 @@ async def run_conversation_turn(
                 # the Quest Docs, Quest Doc notes (which folds in the docs
                 # gate), Quest Tables and browser gates are passed
                 # explicitly.
-                docs_enabled=docs_enabled_for(user["email"]),
-                doc_notes_enabled=doc_notes_enabled_for(user["email"]),
-                tables_enabled=tables_enabled_for(user["email"]),
-                browser_enabled=browser_enabled_for(user["email"]),
-                project_db_enabled=connected_services[PROJECT_DB_SERVICE_KEY],
+                docs_enabled=docs_enabled,
+                doc_notes_enabled=doc_notes_enabled,
+                tables_enabled=tables_enabled,
+                browser_enabled=browser_enabled,
+                project_db_enabled=project_db_enabled,
                 legacy_shared_workspace=legacy_shared_workspace,
                 converted_from_standalone=converted_from_standalone,
                 project_memories_content=project_memories_content,
             )
+            connected_services = {
+                DOCS_SERVICE_KEY: docs_enabled,
+                DOC_NOTES_SERVICE_KEY: docs_enabled and doc_notes_enabled,
+                TABLES_SERVICE_KEY: tables_enabled,
+                PROJECT_DB_SERVICE_KEY: project_db_enabled,
+                BROWSER_SERVICE_KEY: browser_enabled,
+            }
         else:
             system_prompt = get_system_prompt(
                 user["api_key"],
@@ -901,34 +916,24 @@ async def run_conversation_turn(
                     disk_provider, provider_name, conversation_id,
                 )
 
-        session_tools = None
-        if is_slack_origin:
-            from chat.llm.tool_schemas import SLACK_TOP_LEVEL_TOOLS
-            session_tools = SLACK_TOP_LEVEL_TOOLS
-        elif is_user_subagent:
-            from chat.llm.tool_schemas import USER_SUBAGENT_TOOLS
-            session_tools = USER_SUBAGENT_TOOLS
-        elif is_inference_api:
-            from chat.llm.tool_schemas import INFERENCE_API_TOOLS
-            session_tools = INFERENCE_API_TOOLS
-        elif is_public and routine_id:
-            # Routine run in a public project: the public subset plus the
-            # routine_completed completion marker (chat/routine_runs.py).
-            from chat.llm.tool_schemas import PUBLIC_ROUTINE_TOOLS
-            session_tools = PUBLIC_ROUTINE_TOOLS
-        elif is_public:
-            from chat.llm.tool_schemas import PUBLIC_TOOLS
-            session_tools = PUBLIC_TOOLS
-        elif autoproject_run is not None:
-            # AutoProject run: the top-level tier plus
-            # complete_autoproject_run and ask_autoproject_question.
-            from chat.llm.tool_schemas import AUTOPROJECT_RUN_TOOLS
-            session_tools = AUTOPROJECT_RUN_TOOLS
-        elif routine_id:
-            # Routine conversation: the top-level tier plus
-            # routine_completed, which the run drivers wait for.
-            from chat.llm.tool_schemas import ROUTINE_TOP_LEVEL_TOOLS
-            session_tools = ROUTINE_TOP_LEVEL_TOOLS
+        from chat.llm.run_profiles import WEB_PROFILE, resolve_run_profile
+        from chat.llm.tool_schemas import provider_tools_for_profile
+
+        run_profile = resolve_run_profile(
+            origin=origin,
+            is_public=is_public,
+            is_routine=bool(routine_id),
+            is_autoproject=autoproject_run is not None,
+            is_slack=is_slack_origin,
+            is_user_subagent=is_user_subagent,
+            is_inference_api=is_inference_api,
+        )
+        # Keep session_tools=None for standard web runs so get_or_create_chat
+        # uses chat.llm.tool_schemas.TOP_LEVEL_TOOLS by default.
+        session_tools = (
+            None if run_profile is WEB_PROFILE
+            else provider_tools_for_profile(run_profile)
+        )
 
         chat = get_or_create_chat(
             provider, user["id"], conversation_id, model, system_prompt,
@@ -1457,6 +1462,7 @@ async def run_conversation_turn(
                         is_routine=bool(ctx.routine_id),
                         autoproject_id=ctx.autoproject_id,
                         autoproject_run_id=ctx.autoproject_run_id,
+                        connected_services=connected_services,
                     )
 
                     # Emit conversation_updated event when the name was set

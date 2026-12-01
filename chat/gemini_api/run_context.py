@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 from chat.gemini_api.usage import UsageAccumulator
+from chat.llm.run_profiles import RunProfile, resolve_run_profile
 
 
 @dataclass(frozen=True)
@@ -84,3 +85,16 @@ class RunContext:
     # other conversation.
     autoproject_id: str | None = None
     autoproject_run_id: str | None = None
+
+    @property
+    def profile(self) -> RunProfile:
+        """Declarative capability profile for this conversation run."""
+        return resolve_run_profile(
+            origin=self.origin,
+            is_public=self.is_public,
+            is_routine=bool(self.routine_id),
+            is_autoproject=self.autoproject_id is not None,
+            is_slack=self.is_slack_origin,
+            is_user_subagent=self.is_user_subagent,
+            is_inference_api=self.is_inference_api,
+        )

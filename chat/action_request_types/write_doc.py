@@ -467,6 +467,19 @@ class WriteDocHandler(ActionRequestHandler):
     # Execute
     # ------------------------------------------------------------------
 
+    async def precard_check(
+        self,
+        params: dict,
+        user: dict,
+        *,
+        conversation_id: str | None = None,
+        project_id: str | None = None,
+        autoproject_id: str | None = None,
+        is_slack_origin: bool = False,
+    ) -> None:
+        from chat.action_request_types.doc_precard import doc_precard_check
+        await doc_precard_check(params, user, project_id, conversation_id)
+
     def selectable_items(self, params: dict) -> int:
         """A multi_edit's edits can be unticked one by one on the card."""
         if params.get("operation") != "multi_edit":

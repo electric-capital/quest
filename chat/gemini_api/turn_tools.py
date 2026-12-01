@@ -764,16 +764,13 @@ async def _run_spawn_arm(
 def _spawn_unavailable_result(ctx: RunContext, tool_name: str) -> str | None:
     """Error result for a sub-agent spawner in a run kind that has none.
 
-    The ``agent_task*`` tools are not part of cross-user subagent and
-    inference API runs (USER_SUBAGENT_TOOLS / INFERENCE_API_TOOLS). The
-    handlers answer with a structured error there, like the other
-    run-kind guards in this module. ``None`` for every other run.
+    Consults :attr:`RunContext.profile` (``allow_sub_agent_spawn``).
+    Returns ``None`` when spawning is permitted.
     """
-    if not (ctx.is_user_subagent or ctx.is_inference_api):
+    profile = ctx.profile
+    if profile.allow_sub_agent_spawn:
         return None
-    run_label = (
-        "cross-user subagent" if ctx.is_user_subagent else "inference API"
-    )
+    run_label = profile.run_label
     logger.warning(
         "[%s] Not available in %s runs "
         "(conversation=%s, user=%s)",
@@ -1366,97 +1363,44 @@ async def _handle_ask_autoproject_question(
     )
 
 
-async def _enrich_params_for_preview(
-    req_type: str, validated_params: dict, user: dict,
-) -> None:
-    """Resolve human-readable names into ``validated_params`` (in place)
-    for the approval card's preview display.
-
-    Server-injected fields (not in the handlers' _ALLOWED_PARAMS), one
-    ladder per request type. New handlers (and all plugin handlers) override the
-    ``ActionRequestHandler.enrich_params_for_preview`` hook instead --
-    called by ``_handle_create_action_request`` right after this ladder;
-    the remaining arms here are slated to migrate onto that hook.
-    """
-    # (The send_slack_message and send_telegram_message arms moved onto
-    # the plugin handlers' enrich_params_for_preview hooks --
-    # plugins/slack/handlers.py and plugins/telegram/handlers.py.)
-
-    if req_type == "create_calendar_invite":
-        from chat.action_request_types import _resolve_calendar_name
-        calendar_name = await _resolve_calendar_name(
-            validated_params["calendar_id"], user,
-        )
-        if calendar_name:
-            validated_params["calendar_name"] = calendar_name
-
-    # Resolve Drive folder ids to human names for the preview cards.
-    # Server-injected (not in _ALLOWED_PARAMS), parallel to calendar_name.
-    if req_type == "upload_to_drive":
-        from chat.action_request_types._drive import _resolve_folder_name
-        if validated_params.get("folder_id"):
-            folder_name = await _resolve_folder_name(
-                validated_params["folder_id"], user,
-            )
-            if folder_name:
-                validated_params["folder_name"] = folder_name
-        if validated_params.get("new_folder_parent_id"):
-            parent_name = await _resolve_folder_name(
-                validated_params["new_folder_parent_id"], user,
-            )
-            if parent_name:
-                validated_params["new_folder_parent_name"] = parent_name
-
-    if req_type == "create_drive_folder" and validated_params.get("parent_folder_id"):
-        from chat.action_request_types._drive import _resolve_folder_name
-        parent_name = await _resolve_folder_name(
-            validated_params["parent_folder_id"], user,
-        )
-        if parent_name:
-            validated_params["parent_folder_name"] = parent_name
-
-
 async def _handle_create_action_request(
     ctx: RunContext, call: ToolCall, turn: TurnState,
 ) -> str:
     """Open an approval card and suspend (``create_action_request``)."""
     from chat.action_request_types import get_handler
 
-    if ctx.is_slack_origin:
-        # Slack-driven runs have no web UI to render the Approve / Revise
-        # / Deny card, and the call now blocks on that resolution.
-        # Short-circuit with a structured error instead of suspending
-        # forever.
+    profile = ctx.profile
+    if not profile.allow_action_requests:
+        if profile.is_slack:
+            return json.dumps({
+                "error": (
+                    "create_action_request is not available in "
+                    "Slack-driven conversations. The approval "
+                    "UI lives in the Quest web app, which the "
+                    "user is not using for this conversation. "
+                    "Deliver your proposal as part of the Slack "
+                    "reply text instead."
+                ),
+            })
+        if profile.is_user_subagent:
+            return json.dumps({
+                "error": (
+                    "create_action_request is not available in "
+                    "cross-user subagent conversations. Return "
+                    "your findings via return_to_caller instead."
+                ),
+            })
+        if profile.is_inference_api:
+            return json.dumps({
+                "error": (
+                    "create_action_request is not available in inference API "
+                    "runs. Report what you could not do via "
+                    "return_final_response instead."
+                ),
+            })
         return json.dumps({
             "error": (
-                "create_action_request is not available in "
-                "Slack-driven conversations. The approval "
-                "UI lives in the Quest web app, which the "
-                "user is not using for this conversation. "
-                "Deliver your proposal as part of the Slack "
-                "reply text instead."
-            ),
-        })
-    if ctx.is_user_subagent:
-        # Defense in depth: the tool is not in USER_SUBAGENT_TOOLS, but
-        # never let a cross-user subagent propose writes to the target
-        # user.
-        return json.dumps({
-            "error": (
-                "create_action_request is not available in "
-                "cross-user subagent conversations. Return "
-                "your findings via return_to_caller instead."
-            ),
-        })
-    if ctx.is_inference_api:
-        # The tool is not in INFERENCE_API_TOOLS: nobody is watching an
-        # inference run to resolve a card, so the blocking call would
-        # only strand it.
-        return json.dumps({
-            "error": (
-                "create_action_request is not available in inference API "
-                "runs. Report what you could not do via "
-                "return_final_response instead."
+                f"create_action_request is not available in {profile.run_label} runs."
             ),
         })
 
@@ -1465,12 +1409,13 @@ async def _handle_create_action_request(
     req_params = args.get("params", {})
     req_reasoning = args.get("reasoning", "")
 
-    if ctx.is_public and req_type not in PUBLIC_ACTION_REQUEST_TYPES:
+    if not profile.allows_action_request_type(req_type):
         # Public-project hard reject, before the registry is consulted:
         # only the Quest Docs and Quest Tables cards exist there (the
         # public tool schema advertises exactly these, but schema trimming
         # is not a security boundary -- this is). Every other type reads
         # or writes internal data; plugin types are never listed.
+        allowed = sorted(profile.allowed_action_request_types or ())
         return json.dumps({
             "error": (
                 f"Request type {req_type!r} is not available in "
@@ -1479,7 +1424,7 @@ async def _handle_create_action_request(
                 "external services, memories, skills and routines need a "
                 "regular (private) conversation."
             ),
-            "supported_types": sorted(PUBLIC_ACTION_REQUEST_TYPES),
+            "supported_types": allowed,
         })
 
     # Feature-flagged: only conversations started with the user_subagents
@@ -1537,90 +1482,22 @@ async def _handle_create_action_request(
         validated_params = await handler.validate_against_upstream(
             validated_params, ctx.user,
         )
-        # Skill create/edit pre-card checks: name collision, project
-        # access, and preview-name enrichment all run in the same async,
-        # user-and-project_id-bearing place as the upstream dry-runs.
-        # A rejection raises ValueError so it reuses the existing
-        # "Invalid parameters" early-return below -- surfaced same-turn
-        # BEFORE any card so the model can self-correct. The execute-time
-        # guards in the handlers remain the authoritative TOCTOU close.
-        if req_type in ("create_skill", "edit_skill"):
-            from chat.action_request_types.skill_precard import (
-                skill_precard_check,
-            )
-            await skill_precard_check(
-                req_type, validated_params, ctx.user, ctx.project_id,
-                conversation_id=ctx.conversation_id,
-            )
-        # archive_memory pre-card check: the memory must exist in the named
-        # scope (personal, or the conversation's project) and still be
-        # active; its text is snapshotted for the card preview.
-        if req_type == "archive_memory":
-            from chat.action_request_types.archive_memory import (
-                archive_memory_precard_check,
-            )
-            await archive_memory_precard_check(
-                validated_params, ctx.user, ctx.project_id,
-            )
-        # rename_autoproject pre-card check: only a run may ask, for its own
-        # AutoProject, and only once the title is no longer the default one
-        # (until then complete_autoproject_run's autoproject_title names it
-        # without a card); the current title is snapshotted for the preview.
-        if req_type == "rename_autoproject":
-            from chat.action_request_types.rename_autoproject import (
-                rename_autoproject_precard_check,
-            )
-            await rename_autoproject_precard_check(
-                validated_params, ctx.user, ctx.autoproject_id,
-            )
-        # Routine create/edit pre-card checks: project scoping, routine
-        # existence, name collision, and skill access, plus preview
-        # enrichment (current name, skill names, prompt content_diff) and
-        # the optimistic-concurrency token capture. Same contract as the
-        # skill pre-card check above.
-        if req_type in ("create_routine", "edit_routine"):
-            from chat.action_request_types.routine_precard import (
-                routine_precard_check,
-            )
-            await routine_precard_check(
-                req_type, validated_params, ctx.user, ctx.project_id,
-            )
-        # Quest Docs write_doc pre-card check: the doc access rule must say
-        # "approval" (a directly writable doc is refused -- call the tool;
-        # hidden / denied / unread docs get the tool's own error), and the
-        # operation is dry-run against the live body, plus preview
-        # enrichment (title, mode, scope, share summary, content_diff,
-        # image preview). Same contract as the skill pre-card check above.
-        if req_type == "write_doc":
-            from chat.action_request_types.doc_precard import (
-                doc_precard_check,
-            )
-            await doc_precard_check(
-                validated_params, ctx.user, ctx.project_id,
-                ctx.conversation_id,
-            )
-        # Quest Tables pre-card checks (create_table / change_table_schema /
-        # write_table_rows): gate, the access rule with the conversation's
-        # context (is_public re-derived from the project row, so a public
-        # conversation's card reaches only its own public tables), full
-        # validation against the live table, and the server-only preview
-        # keys. Same contract as the skill pre-card check above; Slack runs
-        # are refused again there.
-        from chat.action_request_types.table_precard import (
-            TABLE_REQUEST_TYPES,
-            table_precard_check,
+        # Handler-owned async pre-card checks (DB collisions, read-before-edit
+        # gates, doc/table access & dry-run diffs, preview snapshots). Rejections
+        # raise ValueError and surface same-turn as "Invalid parameters" with no card.
+        await handler.precard_check(
+            validated_params,
+            ctx.user,
+            conversation_id=ctx.conversation_id,
+            project_id=ctx.project_id,
+            autoproject_id=ctx.autoproject_id,
+            is_slack_origin=ctx.is_slack_origin,
         )
-        if req_type in TABLE_REQUEST_TYPES:
-            await table_precard_check(
-                req_type, validated_params, ctx.user, ctx.project_id,
-                ctx.conversation_id, is_slack_origin=ctx.is_slack_origin,
-            )
     except ValueError as e:
         return json.dumps({
             "error": f"Invalid parameters: {e}",
         })
 
-    await _enrich_params_for_preview(req_type, validated_params, ctx.user)
     await handler.enrich_params_for_preview(validated_params, ctx.user)
 
     # NOTE: the wait handle + sentinel deliberately use the
@@ -1664,29 +1541,11 @@ async def _handle_request_service_connection(
     """
     from chat import connect_requests
 
-    if ctx.is_slack_origin:
+    profile = ctx.profile
+    if not profile.allow_service_connections:
         return json.dumps({
-            "error": (
-                "request_service_connection is not available in "
-                "Slack-driven conversations: the connect card lives in the "
-                "Quest web app. Tell the user which service to connect in "
-                "Settings > Data Connections instead."
-            ),
-        })
-    if ctx.is_user_subagent or ctx.is_inference_api:
-        return json.dumps({
-            "error": (
-                "request_service_connection is not available in this run: "
-                "there is no user watching to connect a service. Report "
-                "what you could not do in your response instead."
-            ),
-        })
-    if ctx.routine_id:
-        return json.dumps({
-            "error": (
-                "request_service_connection is not available in routine "
-                "runs. Say which service the routine needs and that the user "
-                "can connect it in Settings > Data Connections."
+            "error": profile.capability_denial_message(
+                "request_service_connection", "service_connections",
             ),
         })
 
@@ -1727,9 +1586,12 @@ async def _handle_wait_for_handles(
     ctx: RunContext, call: ToolCall, turn: TurnState,
 ) -> str:
     """Block on wait-handle rows (``tool_call`` riding ``wait_for_handles``)."""
-    if ctx.is_slack_origin:
+    profile = ctx.profile
+    if not profile.allow_wait_handles:
         return json.dumps({
-            "error": "wait_for_handles is not available in Slack-driven conversations.",
+            "error": profile.capability_denial_message(
+                "wait_for_handles", "wait_handles",
+            ),
         })
     inner_args = call.args.get("arguments", {}) or {}
     if isinstance(inner_args, dict):

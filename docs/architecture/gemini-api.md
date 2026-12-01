@@ -17,7 +17,10 @@ This document covers the `chat/gemini_api/` package, which runs every model conv
 - `chat/gemini_api/usage.py` -- `UsageAccumulator`, the per-run token totals behind the `stats` event
 - `chat/gemini_api/run_context.py` -- `RunContext`, the per-run state threaded through the loop and its tool arms
 - `chat/gemini_api/constants.py` -- limits, model sets and the MIME deny-list
-- `chat/llm/tool_schemas.py` -- tool declarations, tiers and `TOOL_CALL_REGISTRY`
+- `chat/llm/run_profiles.py` -- `RunProfile` capability matrix (`RUN_PROFILES`, `resolve_run_profile()`)
+- `chat/llm/tool_registry.py` -- `ToolDefinition` and `TOOL_REGISTRY` (schemas, handlers, visibility, dispatch)
+- `chat/llm/tools/` -- domain modules for core base, loop and dynamic tools
+- `chat/llm/tool_schemas.py` -- registry facade, `provider_tools_for_profile()`, `TOOL_CALL_REGISTRY`
 
 ## Conversation Loop
 
@@ -42,19 +45,19 @@ The top-level loop has no turn cap (`turn_count` is reported in `stats`); sub-ag
 
 ## Tool Declarations
 
-Declarations are provider-agnostic JSON Schema (`ToolSpec` in `chat/llm/base.py`) in `chat/llm/tool_schemas.py`, converted per provider at session creation by `to_gemini_declarations()` / `to_anthropic_tools()` (see [LLM Provider Abstraction](llm-providers.md)). Tiers are composed from one base list so the shared tools are defined once:
+Provider-agnostic JSON Schemas (`ToolSpec` in `chat/llm/base.py`) are declared as `ToolDefinition` entries under `chat/llm/tools/`, indexed in `TOOL_REGISTRY` (`chat/llm/tool_registry.py`), and re-exported through `chat/llm/tool_schemas.py`. Session creation converts them via `to_gemini_declarations()` / `to_anthropic_tools()` ([LLM Provider Abstraction](llm-providers.md)). Each run kind resolves a `RunProfile` (`chat/llm/run_profiles.py`), and `provider_tools_for_profile()` composes its tier from one base list:
 
-- `BASE_TOOLS` -- shared by every tier: the two `curl_proxy_*` HTTP tools, the `tool_call` meta tool, `load_gmail_attachment`, the sandbox runners and the skill / routine read tools.
-- `TOP_LEVEL_TOOLS` -- adds the sub-agent spawners (`agent_task`, `agent_task_parallel`, `agent_task_parallel_template`) and `create_action_request`.
-- `SUB_AGENT_TOOLS` -- adds `agent_task_response` and nothing that spawns or blocks: a sub-agent that needs an approval-gated write returns the proposal to the parent ([Action Requests](action-requests.md)). `SUB_AGENT_TOOLS_NESTED` adds `agent_task_nested` (see [Nested Sub-Agents](#nested-sub-agents)).
-- `SLACK_TOP_LEVEL_TOOLS` -- adds `send_slack_reply_and_get_response` for `origin="slack"` runs ([Slack Socket Mode](slack-socket-mode.md)).
-- `ROUTINE_TOP_LEVEL_TOOLS` / `PUBLIC_ROUTINE_TOOLS` -- add `routine_completed` for routine runs ([Routines -- Run Completion](routines.md#run-completion)).
-- `AUTOPROJECT_RUN_TOOLS` -- adds `complete_autoproject_run` and `ask_autoproject_question` for AutoProject runs ([AutoProjects -- Model-Facing Surface](autoprojects.md#model-facing-surface)).
-- `PUBLIC_TOOLS`, `USER_SUBAGENT_TOOLS`, `INFERENCE_API_TOOLS` -- the public-project, cross-user-subagent and inference-API tiers ([Public Projects](public-projects.md), [User Subagents](user-subagents.md), [Inference API](../api/inference-api.md)).
+- `BASE_TOOLS` -- shared by every tier: `curl_proxy_*`, `tool_call`, `load_gmail_attachment`, sandbox runners and skill / routine read tools.
+- `TOP_LEVEL_TOOLS` -- adds sub-agent spawners (`agent_task`, `agent_task_parallel`, `agent_task_parallel_template`) and `create_action_request`.
+- `SUB_AGENT_TOOLS` -- adds `agent_task_response` (no spawning or blocking; sub-agents return approval proposals to the parent, [Action Requests](action-requests.md)). `SUB_AGENT_TOOLS_NESTED` adds `agent_task_nested` ([Nested Sub-Agents](#nested-sub-agents)).
+- `SLACK_TOP_LEVEL_TOOLS` -- adds `send_slack_reply_and_get_response` and omits `create_action_request` ([Slack Socket Mode](slack-socket-mode.md)).
+- `ROUTINE_TOP_LEVEL_TOOLS` / `PUBLIC_ROUTINE_TOOLS` -- add `routine_completed` ([Routines -- Run Completion](routines.md#run-completion)).
+- `AUTOPROJECT_RUN_TOOLS` -- adds `complete_autoproject_run`, `ask_autoproject_question`, `update_autoproject_agent_brief` ([AutoProjects -- Model-Facing Surface](autoprojects.md#model-facing-surface)).
+- `PUBLIC_TOOLS`, `USER_SUBAGENT_TOOLS`, `INFERENCE_API_TOOLS` -- [Public Projects](public-projects.md), [User Subagents](user-subagents.md), [Inference API](../api/inference-api.md).
 
-The dynamic tools reached through `tool_call` are the keys of `TOOL_CALL_REGISTRY` plus what plugins register at load ([Plugins](plugins.md)); see [Meta Tool Pattern](#meta-tool-pattern-tool_call) and its [Prompt Tiers](#prompt-tiers). Visibility rules: `set_conversation_name` is hidden from sub-agents (`_build_dynamic_tools_section()`'s `exclude` argument, `chat/gemini_api/system_prompt.py`); `wait_for_handles` is top-level web only ([Wait Handles](wait-handles.md)); the Quest Docs, doc notes, Quest Tables and AutoProject run-log tools are gated on the `docs`, `doc_notes`, `tables` and `autoprojects` pseudo-services (the last are listed only in AutoProject runs) ([Quest Docs](quest-docs.md#model-facing-tools), [Quest Tables API](../api/tables-api.md#tiers)); `create_action_request` is dropped from Slack runs by both the prompt (`top_level_exclude`) and its dispatch arm ([Action Requests](action-requests.md)). The sub-agent caps and model sets live in `chat/gemini_api/constants.py`.
+Dynamic tools reached via `tool_call` are the keys of `TOOL_CALL_REGISTRY` plus plugin tools ([Plugins](plugins.md)); see [Meta Tool Pattern](#meta-tool-pattern-tool_call). `RunProfile` + `ToolDefinition` govern prompt visibility (`TOOL_REGISTRY.excluded_dynamic_tools()`) and dispatch (`TOOL_REGISTRY.check_dynamic_tool_dispatch()`, `TURN_TOOL_HANDLERS`) from one source of truth: `set_conversation_name` is hidden/refused in sub-agent, routine and AutoProject runs; `wait_for_handles` is top-level web only ([Wait Handles](wait-handles.md)); `suggest_*` and `list_service_connections` follow profile capabilities; Docs, doc notes, Tables and AutoProject run-log tools gate on their pseudo-services ([Quest Docs](quest-docs.md#model-facing-tools), [Quest Tables API](../api/tables-api.md#tiers)); `create_action_request` is omitted from `SLACK_TOP_LEVEL_TOOLS`, the Slack prompt and dispatch ([Action Requests](action-requests.md)). Sub-agent caps and model sets live in `chat/gemini_api/constants.py`.
 
-Every base tool accepts an `intent_message`, a short user-facing label shown instead of the raw tool name (required where the raw name means nothing, per each schema's `required` list). The loop pops it before dispatch and truncates it to the schema's stated cap; rendering is in `ToolUseMessage.tsx` (see [Frontend](frontend.md)). The `curl_proxy_*` URLs are checked by `validate_url()` ([Route Dispatch](route-dispatch.md)); the handler runs in-process as the dispatching user, so the prompt tells the model never to set `Authorization`.
+Every base tool accepts `intent_message`, a short user-facing label shown instead of the raw name (popped and truncated before dispatch; rendered in `ToolUseMessage.tsx`, [Frontend](frontend.md)). `curl_proxy_*` URLs pass `validate_url()` ([Route Dispatch](route-dispatch.md)); the handler runs as the dispatching user, so prompts forbid `Authorization`.
 
 ### Conversation Workspace File Tools
 
@@ -93,8 +96,8 @@ The loop routes each tool call one of two ways. Arms that need the loop itself -
 
 `_dispatch_tool_call_inner()` tries, in order:
 
-1. `tool_call` -- validates the inner name against `TOOL_CALL_REGISTRY` and dispatches through `TOOL_CALL_HANDLERS` (plugins add entries with `register_dynamic_tool()`). The unknown-tool error lists only the tools the prompt offers.
-2. `DIRECT_TOOL_HANDLERS` -- the tools called by their own name.
+1. `tool_call` -- validates via `TOOL_CALL_REGISTRY` and `TOOL_REGISTRY.check_dynamic_tool_dispatch()`, then runs `TOOL_CALL_HANDLERS` (derived from `TOOL_REGISTRY`; plugins use `register_dynamic_tool()`). Unknown-tool errors list only `TOOL_REGISTRY.available_dynamic_tools()` for the current `(RunProfile, connected_services)`.
+2. `DIRECT_TOOL_HANDLERS` -- bare-name tools (derived from `TOOL_REGISTRY`), enforcing `check_dynamic_tool_dispatch()` on dynamic aliases.
 3. `execute_tool_call()` in `chat/route_dispatch.py` for `curl_proxy_get` / `curl_proxy_post`; its `ToolResultWithNotices` advisories become text `extra_parts` via `provider.make_text_part()` ([Route Dispatch](route-dispatch.md#toolresultwithnotices-pattern)).
 
 Every handler takes `(ctx: ToolContext, args)`; see the module docstring. The public `_dispatch_tool_call()` converts any handler exception into a `{"error": "Tool '<name>' failed: ..."}` result (see [Error Surfacing](#error-surfacing)).

@@ -168,6 +168,18 @@ class ArchiveMemoryHandler(ActionRequestHandler):
 
         return {"memory_id": memory_id.strip(), "reason": reason, "scope": scope}
 
+    async def precard_check(
+        self,
+        params: dict,
+        user: dict,
+        *,
+        conversation_id: str | None = None,
+        project_id: str | None = None,
+        autoproject_id: str | None = None,
+        is_slack_origin: bool = False,
+    ) -> None:
+        await archive_memory_precard_check(params, user, project_id)
+
     async def execute(
         self,
         params: dict,

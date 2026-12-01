@@ -60,6 +60,14 @@ class CreateDriveFolderHandler(ActionRequestHandler):
     def summary_snippet(self, params: dict) -> str:
         return str(params.get("name") or "")
 
+    async def enrich_params_for_preview(self, params: dict, user: dict) -> None:
+        if params.get("parent_folder_id"):
+            parent_name = await _resolve_folder_name(
+                params["parent_folder_id"], user,
+            )
+            if parent_name:
+                params["parent_folder_name"] = parent_name
+
     async def render_preview(self, params: dict, user: dict | None = None) -> list[dict]:
         name = params.get("name", "")
 

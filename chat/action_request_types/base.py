@@ -106,18 +106,38 @@ class ActionRequestHandler(ABC):
         """
         return params
 
+    async def precard_check(
+        self,
+        params: dict,
+        user: dict,
+        *,
+        conversation_id: str | None = None,
+        project_id: str | None = None,
+        autoproject_id: str | None = None,
+        is_slack_origin: bool = False,
+    ) -> None:
+        """Optional async pre-card validation and preview enrichment, mutating ``params``.
+
+        Runs after ``validate_against_upstream`` succeeds and BEFORE any
+        ``action_requests`` row, wait handle, or event is written. Raise
+        ``ValueError`` on a rejection so the dispatch arm surfaces
+        ``Invalid parameters`` same-turn with no card.
+
+        Default no-op.
+        """
+        return None
+
     async def enrich_params_for_preview(self, params: dict, user: dict) -> None:
         """Optional server-side preview enrichment, mutating ``params``.
 
         Runs after validation succeeds, right before the approval card is
         written, so handlers can resolve human-readable names (channel
-        names, entity names, ...) into server-injected params fields that
-        ``render_preview`` displays. Must never raise on resolution
-        failure -- the card simply renders without the enrichment.
+        names, calendar names, Drive folder names, entity names, ...) into
+        server-injected params fields that ``render_preview`` displays. Must
+        never raise on resolution failure -- the card simply renders without
+        the enrichment.
 
-        Default no-op. Core types still enriched by the legacy ladder in
-        chat/gemini_api/turn_tools.py get their arm there; new handlers
-        (and plugins) override this instead.
+        Default no-op.
         """
         return None
 

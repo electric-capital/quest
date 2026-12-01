@@ -138,6 +138,18 @@ class RenameAutoProjectHandler(ActionRequestHandler):
         reject_unknown_params(self.type_name.value, params, _ALLOWED_PARAMS)
         return {"title": _normalize_title(params.get("title"))}
 
+    async def precard_check(
+        self,
+        params: dict,
+        user: dict,
+        *,
+        conversation_id: str | None = None,
+        project_id: str | None = None,
+        autoproject_id: str | None = None,
+        is_slack_origin: bool = False,
+    ) -> None:
+        await rename_autoproject_precard_check(params, user, autoproject_id)
+
     async def execute(
         self,
         params: dict,

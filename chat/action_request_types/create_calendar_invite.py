@@ -146,6 +146,11 @@ class CreateCalendarInviteHandler(ActionRequestHandler):
     def summary_snippet(self, params: dict) -> str:
         return str(params.get("summary") or "")
 
+    async def enrich_params_for_preview(self, params: dict, user: dict) -> None:
+        calendar_name = await _resolve_calendar_name(params["calendar_id"], user)
+        if calendar_name:
+            params["calendar_name"] = calendar_name
+
     async def render_preview(self, params: dict, user: dict | None = None) -> list[dict]:
         calendar_value = params.get("calendar_name") or params.get("calendar_id") or "primary"
         if calendar_value == params.get("calendar_id") and user:
