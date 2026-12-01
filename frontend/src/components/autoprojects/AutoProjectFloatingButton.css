@@ -1,0 +1,115 @@
+/* Floating bottom-left jump button on the AutoProject page
+ * (AutoProjectFloatingButton, mounted inside .autoproject-page-main).
+ *
+ * Positioned against .autoproject-page-main (z-index 15: above scrolled
+ * content, below the header's z-index 20, dropdown menus at 30, and the
+ * phone detail panel at 40). Uses theme tokens only so it adapts across
+ * light/dark and colour themes. */
+
+.autoproject-floating-jump {
+  position: absolute;
+  left: 1.25rem;
+  bottom: 1.25rem;
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  box-sizing: border-box;
+  height: 38px;
+  padding: 0 0.875rem 0 0.7rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background-color: var(--surface-overlay);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-card);
+  font-family: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s,
+    color 0.15s,
+    transform 0.15s,
+    box-shadow 0.15s;
+}
+
+.autoproject-floating-jump:hover {
+  border-color: rgb(var(--accent-rgb) / 0.5);
+  color: var(--text);
+  transform: translateY(-1px);
+}
+
+.autoproject-floating-jump:active {
+  transform: translateY(0);
+}
+
+.autoproject-floating-jump:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.autoproject-floating-jump:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
+.autoproject-floating-icon {
+  flex-shrink: 0;
+}
+
+.autoproject-floating-dot {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--accent);
+}
+
+/* Attention states (pending question or approval/connect card). */
+.autoproject-floating-jump--attention {
+  border-color: rgb(var(--accent-rgb) / 0.45);
+  color: var(--accent-text);
+}
+
+.autoproject-floating-jump--attention:hover {
+  border-color: rgb(var(--accent-rgb) / 0.75);
+  color: var(--accent-text);
+}
+
+/* Working state: pill with the animated Quest hexagon logo and "Working" label. */
+.autoproject-floating-jump--working {
+  padding-left: 0.6rem;
+  border-color: rgb(var(--accent-rgb) / 0.35);
+  color: var(--text);
+}
+
+.autoproject-floating-jump--working:hover {
+  border-color: rgb(var(--accent-rgb) / 0.65);
+}
+
+.autoproject-floating-logo {
+  flex-shrink: 0;
+  width: 19px;
+  height: 19px;
+  display: block;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .autoproject-floating-jump,
+  .autoproject-floating-jump:hover,
+  .autoproject-floating-jump:active {
+    transform: none;
+    transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+  }
+}
+
+@media (max-width: 768px) {
+  .autoproject-floating-jump {
+    left: 1rem;
+    bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+    height: 40px;
+  }
+}

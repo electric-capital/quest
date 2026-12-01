@@ -15,8 +15,9 @@
   overflow-y: auto;
   /* Left: the entries' text starts as far from the scroller's edge as the
      cards end from its other edge (the column's 2rem gutter plus the
-     scroller's 6px scrollbar inset), less an entry's own border and padding. */
-  padding: 1.75rem 0 2rem calc(2rem + 6px - 2px - 0.5rem);
+     scroller's 6px scrollbar inset), less an entry's own border and padding.
+     Bottom clears the floating composer button at the bottom-left corner. */
+  padding: 1.75rem 0 4.5rem calc(2rem + 6px - 2px - 0.5rem);
   scrollbar-width: thin;
 }
 

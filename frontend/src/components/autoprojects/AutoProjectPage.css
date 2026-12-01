@@ -24,6 +24,7 @@
 }
 
 .autoproject-page-main {
+  position: relative;
   flex: 1 1 0;
   min-width: 0;
   min-height: 0;
@@ -53,7 +54,9 @@
   width: 100%;
   max-width: calc(1080px + 4rem);
   margin: 0 auto;
-  padding: 1.25rem 2rem 2rem;
+  /* Extra bottom room so the end of the last card can scroll clear of the
+     bottom-left floating composer button on narrow viewports. */
+  padding: 1.25rem 2rem 4.5rem;
 }
 
 /* The outline (AutoProjectOutline.css) and the column, side by side while the
@@ -347,7 +350,7 @@
   .autoproject-page-column {
     gap: 0.875rem;
     max-width: none;
-    padding: 1rem 16px 1.5rem;
+    padding: 1rem 16px calc(4.5rem + env(safe-area-inset-bottom, 0px));
   }
 
   .autoproject-page-notice {

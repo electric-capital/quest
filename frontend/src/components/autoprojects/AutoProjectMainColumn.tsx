@@ -23,6 +23,7 @@ import { errorMessage } from '../../utils/errorMessage'
 import { DocConfirmDialog } from '../docs/DocConfirmDialog'
 import { UploadProgress, type UploadStatus } from '../UploadProgress'
 import { AutoProjectComposer } from './AutoProjectComposer'
+import { AutoProjectFloatingButton, type AutoProjectFloatingButtonMode } from './AutoProjectFloatingButton'
 import { AutoProjectHeader, type AutoProjectHeaderJump, type AutoProjectHeaderJumpTarget } from './AutoProjectHeader'
 import { AutoProjectNotice } from './AutoProjectNotice'
 import { AutoProjectOutline, useAutoProjectOutlineShown } from './AutoProjectOutline'
@@ -119,6 +120,12 @@ function newestElement(section: HTMLElement | null, order: AutoProjectUpdatesOrd
  *   scrolling its top into view, with a working mark while a run is active
  *   and an unread mark while the AutoProject is unread; otherwise "Brief" once
  *   scrolled down, scrolling back to the top; no button with both in view.
+ * - Bottom-left floating button (AutoProjectFloatingButton, absent while
+ *   archived): jumps to the in-flow composer and focuses it while idle or
+ *   answering a question; turns into an animated spinner while a run works
+ *   (or a start/answer is in flight) that scrolls to the newest update; shows
+ *   "Needs you" jumping to the newest update while waiting on an approval or
+ *   connect card.
  * - `onNewestVisibleChange` reports whether the newest update reaches into
  *   the view, for the page's mark-as-read rule.
  * - Sending a prompt or an answer shows the newest update. Oldest first
@@ -511,19 +518,39 @@ export function AutoProjectMainColumn({
     revealRef.current = null
   }, [runList, runsLoading, hasOlder, loadingOlder, loadOlder, openRunConversationId, openRunSeq])
 
-  const handleJump = useCallback((target: AutoProjectHeaderJumpTarget) => {
+  const handleJumpToComposer = useCallback(() => {
+    const scroller = scrollerRef.current
+    const block = composerBlockRef.current
+    if (!scroller || !block) return
+    pinnedRef.current = false
+    const behavior: ScrollBehavior = prefersReducedMotion() ? 'auto' : 'smooth'
+    const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+    const top = Math.max(0, Math.min(max, contentTop(block, scroller) - REVEAL_MARGIN_PX))
+    scroller.scrollTo({ top, behavior })
+    const textarea = block.querySelector<HTMLTextAreaElement>('textarea:not(:disabled)')
+    textarea?.focus({ preventScroll: true })
+  }, [])
+
+  const handleJumpToLatest = useCallback(() => {
     const scroller = scrollerRef.current
     if (!scroller) return
     const behavior: ScrollBehavior = prefersReducedMotion() ? 'auto' : 'smooth'
+    const target = newestElement(updatesRef.current, orderRef.current) ?? updatesRef.current
+    if (!target) return
+    const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+    const top = Math.max(0, Math.min(max, contentTop(target, scroller) - REVEAL_MARGIN_PX))
+    scroller.scrollTo({ top, behavior })
+  }, [])
+
+  const handleJump = useCallback((target: AutoProjectHeaderJumpTarget) => {
+    const scroller = scrollerRef.current
+    if (!scroller) return
     if (target === 'brief') {
-      scroller.scrollTo({ top: 0, behavior })
+      scroller.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
       return
     }
-    const newest = newestElement(updatesRef.current, orderRef.current)
-    if (!newest) return
-    const max = scroller.scrollHeight - scroller.clientHeight
-    scroller.scrollTo({ top: Math.min(max, contentTop(newest, scroller) - REVEAL_MARGIN_PX), behavior })
-  }, [])
+    handleJumpToLatest()
+  }, [handleJumpToLatest])
 
   // --- Actions ----------------------------------------------------------------
 
@@ -725,6 +752,24 @@ export function AutoProjectMainColumn({
 
   const unread = useAutoProjectUnread(autoproject)
   const working = autoproject.active_run !== null || pendingVisible
+  const fallbackActiveRun =
+    activeRun === null &&
+    autoproject.active_run !== null &&
+    !runList.some((run) => run.id === autoproject.active_run!.id)
+      ? autoproject.active_run
+      : null
+  const activeStatus = activeRun?.status ?? fallbackActiveRun?.status ?? null
+  const agentWorking = pendingVisible || answeringHandleId !== null || activeStatus === 'running'
+  const floatingMode: AutoProjectFloatingButtonMode | null =
+    composer.mode === 'archived'
+      ? null
+      : agentWorking
+        ? 'working'
+        : composer.mode === 'answer'
+          ? 'answer'
+          : activeStatus === 'waiting'
+            ? 'waiting'
+            : 'composer'
   const jump: AutoProjectHeaderJump | undefined = jumpTarget
     ? {
         target: jumpTarget,
@@ -827,6 +872,14 @@ export function AutoProjectMainColumn({
           </div>
         </div>
       </div>
+
+      {floatingMode && (
+        <AutoProjectFloatingButton
+          mode={floatingMode}
+          onJumpToComposer={handleJumpToComposer}
+          onJumpToLatest={handleJumpToLatest}
+        />
+      )}
 
       <DocConfirmDialog
         isOpen={deleteTarget !== null}
