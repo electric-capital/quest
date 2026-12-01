@@ -26,6 +26,7 @@ see tests/plugin_support.py for the fixture recipe.
 
 
 import os
+import shutil
 import tempfile
 
 import pytest
@@ -52,16 +53,19 @@ def _test_encryption_key():
     from config import encryption
     previous_kdf_params = encryption._KDF_PARAMS
     encryption._KDF_PARAMS = dict(_TEST_KDF_PARAMS)
-    encryption.reset_cache()
-    encryption.load_data_key(create=True)
-    yield
-    encryption.reset_cache()
-    encryption._KDF_PARAMS = previous_kdf_params
-    for name, value in previous.items():
-        if value is None:
-            os.environ.pop(name, None)
-        else:
-            os.environ[name] = value
+    try:
+        encryption.reset_cache()
+        encryption.load_data_key(create=True)
+        yield
+    finally:
+        encryption.reset_cache()
+        encryption._KDF_PARAMS = previous_kdf_params
+        for name, value in previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 def pytest_configure(config):
