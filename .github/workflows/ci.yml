@@ -61,7 +61,7 @@ jobs:
           pid_typecheck=$!
           npm run lint >"$tmpdir/lint.log" 2>&1 &
           pid_lint=$!
-          npm run build:bundle >"$tmpdir/build.log" 2>&1 &
+          npx vite build >"$tmpdir/build.log" 2>&1 &
           pid_build=$!
 
           rc_typecheck=0; wait "$pid_typecheck" || rc_typecheck=$?
@@ -140,7 +140,7 @@ jobs:
         run: npx playwright install-deps chromium
 
       - name: Build frontend bundle
-        run: npm run build:bundle
+        run: npx vite build
 
       - name: Run browser tests
         run: npx playwright test

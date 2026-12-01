@@ -5,7 +5,6 @@
   "type": "module",
   "scripts": {
     "build": "tsc -b && vite build",
-    "build:bundle": "vite build",
     "typecheck": "tsc -b",
     "lint": "eslint .",
     "test": "vitest run",
