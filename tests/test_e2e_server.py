@@ -1,5 +1,6 @@
 """The browser harness must never inherit developer data or credentials."""
 
+import asyncio
 import importlib.util
 from pathlib import Path
 import signal
@@ -75,3 +76,47 @@ def test_staging_copies_source_and_build_but_not_local_configuration(harness, tm
         "quest.py", "chat/routes/example.py", "config/paths.py",
         "frontend/dist/index.html",
     }
+
+
+def test_minimal_seed_keeps_canned_accounts_and_skips_bulk_fixtures(isolated_db, tmp_path, monkeypatch):
+    import chat.storage as storage_mod
+    import db.conversation_store as conv_store
+    import db.project_store as project_store
+    import db.user_store as user_store
+    import scripts.seed_local as seed_local
+
+    chats_dir = tmp_path / "chats"
+    projects_dir = tmp_path / "projects"
+    chats_dir.mkdir()
+    projects_dir.mkdir()
+    monkeypatch.setattr(storage_mod, "CHATS_DIR", chats_dir)
+    monkeypatch.setattr(storage_mod, "PROJECTS_DIR", projects_dir)
+
+    seeded = asyncio.run(seed_local.seed(minimal=True))
+    assert seeded is True
+
+    # Idempotency still holds on a second call.
+    assert asyncio.run(seed_local.seed(minimal=True)) is False
+
+    # All canned accounts exist.
+    for spec in seed_local.CANNED_USERS:
+        assert asyncio.run(user_store.get_user_by_email(spec["email"])) is not None
+
+    # Alice has her seeded conversations, Demo Project, and small preview samples,
+    # but NOT the ~8 MB large.json fixture.
+    alice = asyncio.run(user_store.get_user_by_email("alice@quest.local"))
+    alice_convs = asyncio.run(conv_store.list_conversations_meta(alice["id"]))
+    assert len(alice_convs) == len(seed_local.CONVERSATIONS) + 1
+
+    alice_projects = asyncio.run(project_store.list_projects(alice["id"]))
+    assert len(alice_projects) == 1
+    samples_dir = projects_dir / alice_projects[0]["id"] / "workspace" / "workspace" / "preview-samples"
+    assert (samples_dir / "small.txt").is_file()
+    assert (samples_dir / "small.json").is_file()
+    assert (samples_dir / "small.csv").is_file()
+    assert not (samples_dir / "large.json").exists()
+
+    # Heidi's user row exists for the account picker, but bulk history is skipped.
+    heidi = asyncio.run(user_store.get_user_by_email("heidi@quest.local"))
+    assert asyncio.run(conv_store.list_conversations_meta(heidi["id"])) == []
+    assert asyncio.run(project_store.list_projects(heidi["id"])) == []

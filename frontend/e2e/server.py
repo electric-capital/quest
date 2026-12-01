@@ -94,7 +94,7 @@ def main() -> None:
             [sys.executable, "-m", "alembic", "upgrade", "head"], check=True,
         )
         subprocess.run(
-            [sys.executable, "scripts/seed_local.py"], check=True,
+            [sys.executable, "scripts/seed_local.py", "--minimal"], check=True,
         )
         # Alice can exercise enabled views; everyone else tests closed gates.
         from config.feature_gates import set_feature_allowed_users, set_feature_enabled

@@ -16,6 +16,7 @@ The canned admin email must stay in sync with
 default ``admin_emails`` entry in local mode.
 """
 
+import argparse
 import asyncio
 import json
 import sys
@@ -265,8 +266,13 @@ async def _seed_heavy_user(user: dict) -> None:
     )
 
 
-async def seed() -> bool:
-    """Create the canned users and demo data. Returns False when skipped."""
+async def seed(*, minimal: bool = False) -> bool:
+    """Create the canned users and demo data. Returns False when skipped.
+
+    When ``minimal`` is True, skips bulk demo fixtures (the ~8 MB ``large.json``
+    file and Heidi's high-volume conversation history) that Playwright E2E tests
+    do not exercise.
+    """
     from auth.config import generate_api_key
     from chat.storage import ChatStorage
     from db.memory_store import create_memory
@@ -318,13 +324,16 @@ async def seed() -> bool:
     (samples / "small.txt").write_text(SMALL_TXT)
     (samples / "small.json").write_text(SMALL_JSON)
     (samples / "small.csv").write_text(SMALL_CSV)
-    large_json = _build_large_json()
-    (samples / "large.json").write_text(large_json)
-    large_mb = len(large_json.encode("utf-8")) / (1024 * 1024)
-    print(
-        f"  preview-samples/: small.txt, small.json, small.csv, "
-        f"large.json (~{large_mb:.1f} MB, over the 5 MB view cap)"
-    )
+    if minimal:
+        print("  preview-samples/: small.txt, small.json, small.csv")
+    else:
+        large_json = _build_large_json()
+        (samples / "large.json").write_text(large_json)
+        large_mb = len(large_json.encode("utf-8")) / (1024 * 1024)
+        print(
+            f"  preview-samples/: small.txt, small.json, small.csv, "
+            f"large.json (~{large_mb:.1f} MB, over the 5 MB view cap)"
+        )
 
     for user_message, assistant_message in CONVERSATIONS:
         conversation_id, _ = await ChatStorage.create_conversation(alice["id"])
@@ -345,12 +354,23 @@ async def seed() -> bool:
     (chat_root / "chat-notes.md").write_text(PROJECT_CHAT_NOTES)
     print("  1 project conversation (conversation workspace chat-notes.md)")
 
-    await _seed_heavy_user(users["heidi@quest.local"])
+    if not minimal:
+        await _seed_heavy_user(users["heidi@quest.local"])
 
     return True
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Seed a fresh local-mode database with canned accounts and demo data."
+    )
+    parser.add_argument(
+        "--minimal",
+        action="store_true",
+        help="Skip bulk demo fixtures (large.json and high-volume account history).",
+    )
+    args = parser.parse_args(argv)
+
     if not environment.is_local():
         print(
             "Refusing to seed: QUEST_ENV is "
@@ -367,8 +387,9 @@ def main() -> None:
         )
         sys.exit(1)
 
-    print(f"Seeding local demo data into {DATA_DIR} ...")
-    asyncio.run(seed())
+    mode = "minimal local demo data" if args.minimal else "local demo data"
+    print(f"Seeding {mode} into {DATA_DIR} ...")
+    asyncio.run(seed(minimal=args.minimal))
 
 
 if __name__ == "__main__":

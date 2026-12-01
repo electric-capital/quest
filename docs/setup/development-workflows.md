@@ -91,15 +91,17 @@ Plugin-specific tests live in the plugin's own directory, not in `tests/`:
 
 ## Frontend Checks
 
-Four commands, run from `frontend/`, each with one job. CI runs all of them in this order:
+Run from `frontend/`:
 
 ```bash
 cd frontend
-npm run typecheck   # tsc -b: type errors in src/ and the Vite/Vitest config
+npm run typecheck   # tsc -b: type errors in src/, e2e/, and Vite/Vitest config
 npm run lint        # eslint .: TypeScript + React hook rules
 npm test            # vitest run: unit tests under jsdom
 npm run build       # tsc -b && vite build: what run.py ships
 ```
+
+The `frontend` CI job runs `typecheck`, `lint`, and `npx vite build` concurrently (avoiding a duplicate `tsc -b`), followed by `test`.
 
 ### Typecheck
 
@@ -125,9 +127,9 @@ The realtime path has its own suites, each driving the exact envelopes the serve
 
 `frontend/e2e/` contains Playwright tests against the real FastAPI app and built frontend, separate from Vitest's jsdom suite. Configuration and browser projects live in `frontend/playwright.config.ts`; browser code is type-checked through `frontend/tsconfig.e2e.json`. Use Node 24, `uv sync --locked`, and `npm ci` in `frontend/`; install Chromium with `npx playwright install chromium` there (`--with-deps` on Linux).
 
-From `frontend/`, `npm run test:e2e` builds the app and runs the suite. Playwright arguments pass through, for example `npm run test:e2e -- --project=chromium` or `--headed`. `npm run test:e2e:report` opens the HTML report. CI installs the browser and uploads reports and failure traces/screenshots as the `playwright-results` artifact.
+From `frontend/`, `npm run test:e2e` builds the app and runs the suite. Playwright arguments pass through, for example `npm run test:e2e -- --project=chromium` or `--headed`. `npm run test:e2e:report` opens the HTML report. The `e2e` CI job caches `~/.cache/ms-playwright` keyed on the `@playwright/test` version (installing OS libraries with `playwright install-deps chromium` on cache hit), builds with `npx vite build` (the `frontend` job covers `tsc -b`), runs `npx playwright test`, and uploads reports and failure traces/screenshots as the `playwright-results` artifact.
 
-The launcher (`frontend/e2e/server.py`) snapshots tracked source and non-ignored additions into a temporary runtime with its own database, files, configuration, and home directory. It excludes developer credentials and sanitizes the process environment, then runs real migrations and local seeding. It bypasses `run.py` to avoid shared dev-config imports and container builds; shutdown removes the runtime. Ignored source files are not staged. `QUEST_E2E_PORT` selects a dedicated loopback port (with its adjacent sandbox port); Playwright refuses to reuse an existing server.
+The launcher (`frontend/e2e/server.py`) snapshots tracked source and non-ignored additions into a temporary runtime with its own database, files, configuration, and home directory. It excludes developer credentials and sanitizes the process environment, then runs real migrations and `scripts/seed_local.py --minimal` (seeding canned accounts and sample conversations while skipping bulk local-demo fixtures). It bypasses `run.py` to avoid shared dev-config imports and container builds; shutdown removes the runtime. Ignored source files are not staged. `QUEST_E2E_PORT` selects a dedicated loopback port (with its adjacent sandbox port); Playwright refuses to reuse an existing server.
 
 Mutation fixtures use unique accounts; seeded content supports transcript/search tests. The launcher's fixed per-user gates let enabled and denied Docs/Tables tests run concurrently without changing global settings. Tests exercise persistence through reloads and real API requests rather than intercepting them. They do not validate Google OAuth, live model generation, external connectors, or sandbox execution; those require a separate credentialed integration environment.
 
