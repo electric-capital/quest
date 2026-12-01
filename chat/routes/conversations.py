@@ -379,8 +379,8 @@ async def get_conversation(conversation_id: str, user: dict = Depends(get_curren
     # Surface the sidebar title fields so the chat header can render the
     # same title (and its rename / archive state) the sidebar row shows.
     conversation["custom_name"] = meta.get("custom_name")
-    conversation["title"] = ChatStorage._resolve_list_title(
-        conversation_id, meta, chat_data=conversation,
+    conversation["title"] = ChatStorage._title_from_loaded_conversation(
+        meta, conversation,
     )
     conversation["archived"] = bool(meta.get("archived"))
 

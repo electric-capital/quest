@@ -862,21 +862,39 @@ class ChatStorage:
         return conversations
 
     @staticmethod
-    def _resolve_list_title(
-        conversation_id: str,
-        meta: Dict,
-        *,
-        chat_data: Optional[Dict] = None,
-    ) -> str:
+    def _title_from_loaded_conversation(meta: Dict, chat_data: Optional[Dict]) -> str:
+        """Pick the sidebar title from DB metadata plus an already-loaded transcript.
+
+        Pure in-memory counterpart to :meth:`_resolve_list_title` for callers
+        that have already read ``chat_history.json`` off disk.
+        """
+        custom = meta.get("custom_name")
+        if custom:
+            return custom
+        auto = meta.get("auto_title")
+        if auto:
+            return auto
+        if not meta.get("last_message_seq") or not isinstance(chat_data, dict):
+            return "New Chat"
+        messages = chat_data.get("messages") or []
+        for msg in messages:
+            if msg.get("role") == "user":
+                content = msg.get("content") or ""
+                if len(content) > 50:
+                    return content[:50] + "..."
+                return content[:50] or "New Chat"
+        return "New Chat"
+
+    @staticmethod
+    def _resolve_list_title(conversation_id: str, meta: Dict) -> str:
         """Pick the sidebar title for a conversation row.
 
         ``custom_name`` wins when set; otherwise the cached ``auto_title``
         (populated by ``append_message`` on first user message). Legacy rows
         where ``auto_title`` is NULL but ``last_message_seq > 0`` fall back
-        to reading ``chat_data`` (when already loaded) or the on-disk file so
-        titles remain correct across the rollout window. Rows with no on-disk
-        file (corrupted) and no cached title display the placeholder
-        ``"New Chat"``.
+        to a file read so titles remain correct across the rollout window.
+        Rows with no on-disk file (corrupted) and no cached title display
+        the placeholder ``"New Chat"``.
         """
         custom = meta.get("custom_name")
         if custom:
@@ -890,13 +908,12 @@ class ChatStorage:
         # row that hasn't received its first user message.
         if not meta.get("last_message_seq"):
             return "New Chat"
-        if chat_data is None:
-            chat_file = ChatStorage._get_chat_history_file(conversation_id)
-            try:
-                with open(chat_file, "r") as f:
-                    chat_data = json.load(f)
-            except (FileNotFoundError, json.JSONDecodeError, KeyError):
-                return "New Chat"
+        chat_file = ChatStorage._get_chat_history_file(conversation_id)
+        try:
+            with open(chat_file, "r") as f:
+                chat_data = json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError, KeyError):
+            return "New Chat"
         messages = chat_data.get("messages") or []
         for msg in messages:
             if msg.get("role") == "user":
