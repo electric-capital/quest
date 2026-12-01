@@ -22,7 +22,7 @@ React 19 and TypeScript (versions in `frontend/package.json`), built by Vite int
 
 `quest.py` mounts `frontend/dist/assets` at `/assets` and answers client-side URLs with `index.html` (see [Backend SPA Support](#backend-spa-support)). Outside that mount the server serves only single-segment root files (the `/{filename}` fallback), so any runtime asset in a subdirectory must land under `dist/assets/`.
 
-The deployment may have no network egress, so nothing the app needs at runtime comes from a CDN: `vite-plugin-static-copy` (`frontend/vite.config.ts`) copies the pdf.js cmaps, fonts, wasm and ICC profiles into `dist/assets/pdfjs/`, `PdfViewer.tsx` imports the pdf.js worker with a Vite `?url` import, and the KaTeX stylesheet imported in `codeAndMath.ts` makes Vite bundle its fonts. The one third-party load is the JetBrains Mono stylesheet in `frontend/index.html` (the first family of `--font-mono`); offline, the stack's later families apply.
+The deployment may have no network egress, so nothing the app needs at runtime comes from a CDN: `vite-plugin-static-copy` (`frontend/vite.config.ts`) copies the pdf.js cmaps, fonts, wasm and ICC profiles into `dist/assets/pdfjs/`, `PdfViewer.tsx` imports the pdf.js worker with a Vite `?url` import, `main.tsx` imports the self-hosted Geist UI font (`@fontsource-variable/geist`, upright and italic), and the KaTeX stylesheet imported in `codeAndMath.ts` makes Vite bundle its fonts. The one third-party load is the JetBrains Mono stylesheet in `frontend/index.html` (the first family of `--font-mono`); offline, the stack's later families apply.
 
 **Production build.** `vite build` minifies JavaScript and CSS and writes a source map beside every chunk (`build` in `frontend/vite.config.ts`), so browser devtools and stack traces map back to the sources. CSS minification runs after the `themeOverridePlugin.ts` rewrite and keeps its `:where()` scoping.
 
@@ -262,7 +262,7 @@ Which names warn, and how severely, is `getDownloadWarning()` in `frontend/src/u
 
 ## Styling and Theming
 
-Each component imports its own stylesheet; class names are plain strings, not CSS modules. Colours, grounds and the monospace stack are design tokens on `:root` in `frontend/src/index.css` (dark on `:root`, light in its `prefers-color-scheme: light` block), and stylesheets use them rather than a literal accent. The remaining literal colours are the semantic status colours, the syntax palette in `Message.css` and the request cards in `ActionRequestMessage.css` / `ConnectRequestMessage.css`.
+Each component imports its own stylesheet; class names are plain strings, not CSS modules. Colours, grounds and the font stacks (`--font-sans`, `--font-mono`) are design tokens on `:root` in `frontend/src/index.css` (dark on `:root`, light in its `prefers-color-scheme: light` block), and stylesheets use them rather than a literal accent. The remaining literal colours are the semantic status colours, the syntax palette in `Message.css` and the request cards in `ActionRequestMessage.css` / `ConnectRequestMessage.css`.
 
 **Light / dark / auto.** A media query cannot be overridden from JavaScript, so rather than rewrite every stylesheet, the PostCSS plugin `frontend/themeOverridePlugin.ts` (header comment: the rewrite) turns each `prefers-color-scheme` block into `:where()`-scoped copies keyed on `<html data-theme>`, keeping specificity and source order. Stylesheets keep plain media queries and never reference `data-theme`.
 
