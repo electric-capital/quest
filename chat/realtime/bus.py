@@ -35,20 +35,58 @@ DEFAULT_QUEUE_MAXSIZE = 256
 
 
 class SubscriberQueue(asyncio.Queue):
-    """Asyncio queue with an "overflowed" sticky flag.
+    """Asyncio queue with independent per-user and per-conversation overflow flags.
 
     Set by :meth:`Bus.publish_*` when ``put_nowait`` raises ``QueueFull``,
-    consumed by the persistent WS sender to decide whether to resync the
-    affected conversation or close the connection.
+    consumed by the persistent WS writer to decide whether to close the
+    connection (``user_overflowed`` -> 4503) or purge stale frames and emit
+    ``resync`` for each conversation in ``overflowed_conversations``.
     """
 
     def __init__(self, maxsize: int = DEFAULT_QUEUE_MAXSIZE) -> None:
         super().__init__(maxsize=maxsize)
-        self.overflowed: bool = False
+        # Sticky flag set ONLY when a per-user global publish overflows.
+        # Kept independent of ``overflowed_conversations`` so simultaneous
+        # user-channel and conversation-channel overflow always triggers
+        # user-channel recovery (4503) instead of silently dropping globals.
+        self.user_overflowed: bool = False
         # Per-conversation overflow marker -- set when a conversation channel
-        # publish overflows, so the sender can resync only the affected
-        # conversation rather than tearing down the entire socket.
+        # publish overflows, so the sender can purge stale queued frames and
+        # resync only the affected conversation.
         self.overflowed_conversations: set[str] = set()
+
+    @property
+    def overflowed(self) -> bool:
+        """True if either the user channel or any conversation channel overflowed."""
+        return self.user_overflowed or bool(self.overflowed_conversations)
+
+    def purge_conversations(self, conversation_ids: set[str]) -> int:
+        """Remove queued conversation-channel frames for ``conversation_ids``.
+
+        Preserves FIFO order of all per-user globals and frames belonging to
+        other conversations. Called by the writer loop before emitting
+        ``resync`` so stale pre-overflow frames are never delivered after it.
+        """
+        if not conversation_ids or self.empty():
+            return 0
+        kept: list[Any] = []
+        dropped = 0
+        while not self.empty():
+            try:
+                item = self.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            if (
+                isinstance(item, dict)
+                and item.get("channel") == "conversation"
+                and item.get("conversation_id") in conversation_ids
+            ):
+                dropped += 1
+            else:
+                kept.append(item)
+        for item in kept:
+            self.put_nowait(item)
+        return dropped
 
 
 class Bus:
@@ -97,17 +135,22 @@ class Bus:
     ) -> None:
         """Non-blocking fan-out to every subscriber on a conversation channel.
 
-        Marks the queue's ``overflowed_conversations`` set on overflow so the
-        per-connection sender can issue ``resync`` for only this conversation.
+        Ensures ``channel == "conversation"`` on the wire envelope. Marks the
+        queue's ``overflowed_conversations`` set on overflow (without setting
+        ``user_overflowed``) so the per-connection writer can purge stale
+        frames and issue ``resync`` for only this conversation.
         """
         subs = self._conversation_subs.get(conversation_id)
         if not subs:
             return
+        wire_event = (
+            event if event.get("channel") == "conversation"
+            else {**event, "channel": "conversation"}
+        )
         for queue in list(subs):
             try:
-                queue.put_nowait(event)
+                queue.put_nowait(wire_event)
             except asyncio.QueueFull:
-                queue.overflowed = True
                 queue.overflowed_conversations.add(conversation_id)
                 logger.warning(
                     "[realtime-bus] Conversation queue overflow "
@@ -118,18 +161,23 @@ class Bus:
     def publish_to_user(self, user_id: int, event: dict[str, Any]) -> None:
         """Non-blocking fan-out to every subscriber on a user's global channel.
 
-        On overflow the queue's ``overflowed`` flag is set; the sender closes
-        the connection (a global queue overflow indicates a stuck consumer
-        that should reconnect from scratch).
+        Ensures ``channel == "global"`` on the wire envelope. On overflow the
+        queue's ``user_overflowed`` flag is set; the writer closes the
+        connection with ``4503`` regardless of any concurrent conversation
+        overflow so global updates are never silently lost.
         """
         subs = self._user_subs.get(user_id)
         if not subs:
             return
+        wire_event = (
+            event if event.get("channel") == "global"
+            else {**event, "channel": "global"}
+        )
         for queue in list(subs):
             try:
-                queue.put_nowait(event)
+                queue.put_nowait(wire_event)
             except asyncio.QueueFull:
-                queue.overflowed = True
+                queue.user_overflowed = True
                 logger.warning(
                     "[realtime-bus] User queue overflow (user_id=%s); "
                     "subscriber will be closed",

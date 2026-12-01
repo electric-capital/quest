@@ -22,14 +22,17 @@ type TailResponse = { messages: Array<Record<string, unknown>>; last_message_seq
 const mocks = vi.hoisted(() => {
   const handlers = new Map<string, Set<Handler>>();
   const globals = new Set<Handler>();
+  const reconnects = new Set<() => void>();
   const lastSeq = new Map<string, number>();
   return {
     handlers,
     globals,
+    reconnects,
     lastSeq,
     fetchConversation: vi.fn<(id: string) => Promise<ConversationDetail>>(),
     fetchConversationTail: vi.fn<(id: string, afterSeq: number) => Promise<TailResponse>>(),
     subscribe: vi.fn<(id: string) => void>(),
+    unsubscribe: vi.fn<(id: string) => void>(),
     syncRunState: vi.fn<(id: string, runActive: unknown) => void>(),
     attachToResumeStream: vi.fn<(id: string) => void>(),
     emit(conversationId: string, event: Envelope) {
@@ -37,6 +40,9 @@ const mocks = vi.hoisted(() => {
     },
     emitGlobal(event: Envelope) {
       for (const h of Array.from(globals)) h(event);
+    },
+    emitReconnect() {
+      for (const h of Array.from(reconnects)) h();
     },
   };
 });
@@ -51,6 +57,7 @@ vi.mock('../api/client', () => ({
 vi.mock('../services/PersistentWebSocket', () => ({
   persistentWebSocket: {
     subscribe: (id: string) => mocks.subscribe(id),
+    unsubscribe: (id: string) => mocks.unsubscribe(id),
     onConversationEvent: (conversationId: string, handler: Handler) => {
       let set = mocks.handlers.get(conversationId);
       if (!set) {
@@ -66,6 +73,12 @@ vi.mock('../services/PersistentWebSocket', () => ({
       mocks.globals.add(handler);
       return () => {
         mocks.globals.delete(handler);
+      };
+    },
+    onReconnect: (handler: () => void) => {
+      mocks.reconnects.add(handler);
+      return () => {
+        mocks.reconnects.delete(handler);
       };
     },
     getLastSeq: (id: string) => mocks.lastSeq.get(id) ?? 0,
@@ -130,10 +143,12 @@ function resetMocks() {
   mocks.fetchConversation.mockReset();
   mocks.fetchConversationTail.mockReset();
   mocks.subscribe.mockReset();
+  mocks.unsubscribe.mockReset();
   mocks.syncRunState.mockReset();
   mocks.attachToResumeStream.mockReset();
   mocks.handlers.clear();
   mocks.globals.clear();
+  mocks.reconnects.clear();
   mocks.lastSeq.clear();
 }
 
@@ -236,33 +251,139 @@ describe('useConversation realtime reconciliation', () => {
     await waitFor(() => expect(rows(id)[1]).toEqual(['assistant', 'rewritten', 2]));
   });
 
-  it('message_appended tail-fetches past the last known seq and inserts the rows', async () => {
+  it('message_appended tail-fetches past lastAppliedSeq without skipping batched seqs or re-fetching duplicates', async () => {
     const { id } = await mountLoaded();
-    // The persistent socket records the event's seq before dispatching it.
-    mocks.lastSeq.set(id, 3);
+    // PersistentWebSocket may advance its lastSeq to 5 before dispatching
+    // (batched/skipped seqs 3 and 4). useConversation must anchor tail fetch
+    // on its locally applied seq (2), NOT lastKnown - 1 (4).
+    mocks.lastSeq.set(id, 5);
     mocks.fetchConversationTail.mockResolvedValueOnce({
-      messages: [message('assistant', 'tail', 3) as unknown as Record<string, unknown>],
-      last_message_seq: 3,
+      messages: [
+        message('user', 'q2', 3) as unknown as Record<string, unknown>,
+        message('assistant', 'a2', 4) as unknown as Record<string, unknown>,
+        message('assistant', 'tail', 5) as unknown as Record<string, unknown>,
+      ],
+      last_message_seq: 5,
     });
 
     act(() => {
-      mocks.emit(id, { type: 'message_appended', conversation_id: id, seq: 3 });
+      mocks.emit(id, { type: 'message_appended', conversation_id: id, seq: 5 });
     });
 
     expect(mocks.fetchConversationTail).toHaveBeenCalledWith(id, 2);
-    await waitFor(() => expect(rows(id)).toHaveLength(3));
-    expect(rows(id)[2]).toEqual(['assistant', 'tail', 3]);
+    await waitFor(() => expect(rows(id)).toHaveLength(5));
+    expect(rows(id).map((r) => r[2])).toEqual([1, 2, 3, 4, 5]);
 
-    // A duplicate delivery of the same row is deduped by seq.
-    mocks.fetchConversationTail.mockResolvedValueOnce({
-      messages: [message('assistant', 'tail', 3) as unknown as Record<string, unknown>],
-      last_message_seq: 3,
+    // A duplicate delivery of seq <= lastAppliedSeq is skipped without a redundant fetch.
+    act(() => {
+      mocks.emit(id, { type: 'message_appended', conversation_id: id, seq: 5 });
     });
+    expect(mocks.fetchConversationTail).toHaveBeenCalledTimes(1);
+    expect(rows(id)).toHaveLength(5);
+  });
+
+  it('coalesces concurrent message_appended bursts into a single follow-up tail fetch', async () => {
+    const { id } = await mountLoaded();
+    let resolveFirst!: (val: TailResponse) => void;
+    const firstPromise = new Promise<TailResponse>((resolve) => {
+      resolveFirst = resolve;
+    });
+    mocks.fetchConversationTail
+      .mockReturnValueOnce(firstPromise)
+      .mockResolvedValueOnce({
+        messages: [
+          message('assistant', 'm4', 4) as unknown as Record<string, unknown>,
+          message('assistant', 'm5', 5) as unknown as Record<string, unknown>,
+        ],
+        last_message_seq: 5,
+      });
+
     act(() => {
       mocks.emit(id, { type: 'message_appended', conversation_id: id, seq: 3 });
+      mocks.emit(id, { type: 'message_appended', conversation_id: id, seq: 4 });
+      mocks.emit(id, { type: 'message_appended', conversation_id: id, seq: 5 });
     });
+    expect(mocks.fetchConversationTail).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveFirst({
+        messages: [message('assistant', 'm3', 3) as unknown as Record<string, unknown>],
+        last_message_seq: 3,
+      });
+    });
+
     await waitFor(() => expect(mocks.fetchConversationTail).toHaveBeenCalledTimes(2));
-    expect(rows(id)).toHaveLength(3);
+    expect(mocks.fetchConversationTail).toHaveBeenLastCalledWith(id, 3);
+    await waitFor(() => expect(rows(id)).toHaveLength(5));
+  });
+
+  it('unsubscribes when switching away and drops stale loadConversation responses on rapid switches', async () => {
+    counter += 1;
+    const idA = `conv-${counter}`;
+    counter += 1;
+    const idB = `conv-${counter}`;
+
+    let resolveA!: (val: ConversationDetail) => void;
+    const promiseA = new Promise<ConversationDetail>((resolve) => {
+      resolveA = resolve;
+    });
+    mocks.fetchConversation
+      .mockReturnValueOnce(promiseA)
+      .mockResolvedValueOnce(
+        detail(idB, [message('user', 'b-msg', 1)], { custom_name: 'Conv B', origin: 'slack' }),
+      );
+
+    const onModelLoaded = vi.fn();
+    const { result, rerender, unmount } = renderHook(
+      ({ cid }) => useConversation(cid, { onModelLoaded }),
+      { initialProps: { cid: idA } },
+    );
+
+    expect(mocks.subscribe).toHaveBeenCalledWith(idA);
+
+    // Rapidly switch to B before A resolves.
+    rerender({ cid: idB });
+    expect(mocks.unsubscribe).toHaveBeenCalledWith(idA);
+    expect(mocks.subscribe).toHaveBeenCalledWith(idB);
+
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    expect(result.current.customName).toBe('Conv B');
+    expect(result.current.origin).toBe('slack');
+
+    // Now stale response for A arrives late: must NOT overwrite B's state or
+    // leave A stuck loading.
+    await act(async () => {
+      resolveA(
+        detail(idA, [message('user', 'a-msg', 1)], {
+          custom_name: 'Stale A',
+          model: 'stale-model',
+          origin: 'web',
+        }),
+      );
+    });
+
+    expect(result.current.customName).toBe('Conv B');
+    expect(result.current.origin).toBe('slack');
+    expect(onModelLoaded).not.toHaveBeenCalled();
+    expect(conversationStore.getConversationSnapshot(idA).isLoading).toBe(false);
+
+    unmount();
+    expect(mocks.unsubscribe).toHaveBeenCalledWith(idB);
+  });
+
+  it('reconciles non-seq state on WebSocket reconnect', async () => {
+    const { id, result } = await mountLoaded({ pending_memory_suggestions: 1 });
+    mocks.fetchConversation.mockResolvedValueOnce(
+      detail(id, [message('user', 'hi', 1), message('assistant', 'hello', 2)], {
+        pending_memory_suggestions: 4,
+      }),
+    );
+
+    act(() => {
+      mocks.emitReconnect();
+    });
+
+    await waitFor(() => expect(result.current.pendingMemorySuggestions).toBe(4));
   });
 
   it('a headless resume_started enters the streaming state', async () => {

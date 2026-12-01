@@ -34,7 +34,8 @@ import { createAutoProjectRunConversation, parseAutoProjectActiveRun, autoprojec
 import { ApiClientError } from '../api/request';
 import type { ComposerAttachmentRef, AutoProjectActiveRun } from '../api/types';
 import { errorMessage } from '../utils/errorMessage';
-import { persistentWebSocket, type PersistentEvent } from './PersistentWebSocket';
+import type { SendMessageOp, WsConversationEvent } from '../api/wsTypes';
+import { persistentWebSocket } from './PersistentWebSocket';
 import { newClientSendId, SEND_ACK_TIMEOUT_MS } from './sendAck';
 
 /**
@@ -163,7 +164,7 @@ export async function startAutoProjectRun(
   }
 
   const clientSendId = newClientSendId();
-  const payload: Record<string, unknown> = {
+  const payload: SendMessageOp = {
     op: 'send_message',
     conversation_id: conversationId,
     message: opts.message,
@@ -187,7 +188,7 @@ export async function startAutoProjectRun(
     // Registered before the send: the receipt can never beat the listener.
     const unsubscribe = persistentWebSocket.onConversationEvent(
       conversationId,
-      (event: PersistentEvent) => {
+      (event: WsConversationEvent) => {
         if (event.type === 'send_message_accepted') {
           if (event.client_send_id !== clientSendId) return;
           const seq = typeof event.seq === 'number' ? event.seq : 0;

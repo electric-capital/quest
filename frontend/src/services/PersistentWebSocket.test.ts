@@ -9,6 +9,7 @@
  * persist it across reloads, and re-send it on every reconnect.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WsConversationEvent, WsGlobalEvent } from '../api/wsTypes';
 
 type Envelope = Record<string, unknown>;
 
@@ -100,41 +101,41 @@ describe('persistentWebSocket', () => {
     ]);
   });
 
-  it('routes conversation envelopes to conversation handlers and globals to global handlers', async () => {
+  it('routes conversation envelopes to conversation handlers and globals to global handlers via explicit channel', async () => {
     client = await loadClient();
     client.connect();
     latest().open();
 
-    const conversationEvents: Envelope[] = [];
-    const globalEvents: Envelope[] = [];
+    const conversationEvents: WsConversationEvent[] = [];
+    const globalEvents: WsGlobalEvent[] = [];
     client.onConversationEvent('c1', (e) => conversationEvents.push(e));
     client.onGlobalEvent((e) => globalEvents.push(e));
 
-    latest().receive({ type: 'text_delta', conversation_id: 'c1', content: 'hi' });
-    latest().receive({ type: 'conversation_list_changed', conversation_id: 'c1' });
-    latest().receive({ type: 'request_count_changed', count: 2 });
+    latest().receive({ channel: 'conversation', type: 'text_delta', conversation_id: 'c1', content: 'hi' });
+    latest().receive({ channel: 'global', type: 'conversation_list_changed', conversation_id: 'c1' });
+    latest().receive({ channel: 'global', type: 'request_count_changed', counts: { open: 2 } });
 
     expect(conversationEvents.map((e) => e.type)).toEqual(['text_delta']);
     expect(globalEvents.map((e) => e.type)).toEqual(['conversation_list_changed', 'request_count_changed']);
   });
 
-  it('keeps the suggestion-count globals off the conversation channel despite their conversation_id', async () => {
+  it('keeps the suggestion-count globals off the conversation channel via channel: global', async () => {
     client = await loadClient();
     client.connect();
     latest().open();
 
-    const conversationEvents: Envelope[] = [];
-    const globalEvents: Envelope[] = [];
+    const conversationEvents: WsConversationEvent[] = [];
+    const globalEvents: WsGlobalEvent[] = [];
     client.onConversationEvent('c1', (e) => conversationEvents.push(e));
     client.onGlobalEvent((e) => globalEvents.push(e));
 
-    latest().receive({ type: 'doc_note_suggestions_changed', conversation_id: 'c1', pending_count: 2, total_pending: 3 });
-    latest().receive({ type: 'project_memory_suggestions_changed', conversation_id: 'c1', pending_count: 1, total_pending: 1 });
+    latest().receive({ channel: 'global', type: 'doc_note_suggestions_changed', conversation_id: 'c1', pending_count: 2, total_pending: 3 });
+    latest().receive({ channel: 'global', type: 'project_memory_suggestions_changed', conversation_id: 'c1', pending_count: 1, total_pending: 1 });
 
     expect(conversationEvents).toEqual([]);
     expect(globalEvents).toEqual([
-      { type: 'doc_note_suggestions_changed', conversation_id: 'c1', pending_count: 2, total_pending: 3 },
-      { type: 'project_memory_suggestions_changed', conversation_id: 'c1', pending_count: 1, total_pending: 1 },
+      { channel: 'global', type: 'doc_note_suggestions_changed', conversation_id: 'c1', pending_count: 2, total_pending: 3 },
+      { channel: 'global', type: 'project_memory_suggestions_changed', conversation_id: 'c1', pending_count: 1, total_pending: 1 },
     ]);
   });
 
@@ -145,7 +146,7 @@ describe('persistentWebSocket', () => {
     const first = latest();
     first.open();
 
-    first.receive({ type: 'message_appended', conversation_id: 'c1', seq: 7 });
+    first.receive({ channel: 'conversation', type: 'message_appended', conversation_id: 'c1', seq: 7 });
     expect(client.getLastSeq('c1')).toBe(7);
     expect(JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? '{}')).toEqual({ c1: 7 });
 
@@ -169,12 +170,12 @@ describe('persistentWebSocket', () => {
     client.subscribe('c1');
     latest().open();
 
-    latest().receive({ type: 'subscribed', conversation_id: 'c1', mode: 'up_to_date', current_seq: 12 });
+    latest().receive({ channel: 'conversation', type: 'subscribed', conversation_id: 'c1', mode: 'up_to_date', current_seq: 12 });
     expect(client.getLastSeq('c1')).toBe(12);
 
     // A stale durable event (e.g. replayed from an older catchup window)
     // must not move the baseline backwards.
-    latest().receive({ type: 'message_appended', conversation_id: 'c1', seq: 3 });
+    latest().receive({ channel: 'conversation', type: 'message_appended', conversation_id: 'c1', seq: 3 });
     expect(client.getLastSeq('c1')).toBe(12);
   });
 
@@ -254,7 +255,7 @@ describe('persistentWebSocket', () => {
     client.connect();
     const first = latest();
     first.open();
-    const seen: Envelope[] = [];
+    const seen: WsConversationEvent[] = [];
     client.onConversationEvent('c1', (e) => seen.push(e));
 
     first.drop();
@@ -264,7 +265,7 @@ describe('persistentWebSocket', () => {
 
     // The stale socket's handlers were detached on drop, so a late frame on
     // it cannot reach the handlers or clobber the live connection.
-    first.receive({ type: 'text_delta', conversation_id: 'c1', content: 'ghost' });
+    first.receive({ channel: 'conversation', type: 'text_delta', conversation_id: 'c1', content: 'ghost' });
     expect(seen).toEqual([]);
     expect(client.send({ op: 'ping' })).toBe(true);
     expect(second.sentOfType('ping')).toHaveLength(1);
@@ -392,12 +393,13 @@ describe('persistentWebSocket', () => {
     client = await loadClient();
     client.connect();
     latest().open();
-    const conversationEvents: Envelope[] = [];
-    const globalEvents: Envelope[] = [];
+    const conversationEvents: WsConversationEvent[] = [];
+    const globalEvents: WsGlobalEvent[] = [];
     client.onConversationEvent('c1', (e) => conversationEvents.push(e));
     client.onGlobalEvent((e) => globalEvents.push(e));
 
     const changed = {
+      channel: 'global',
       type: 'autoproject_changed',
       autoproject_id: 'ap1',
       event_seq: 4,
@@ -405,15 +407,41 @@ describe('persistentWebSocket', () => {
       active_run: { id: 'r1', seq: 1, status: 'running' },
     };
     latest().receive(changed);
-    latest().receive({ type: 'autoproject_list_changed' });
-    latest().receive({ type: 'file_list_changed', scope: 'autoproject', autoproject_id: 'ap1', conversation_id: 'c1' });
+    latest().receive({ channel: 'global', type: 'autoproject_list_changed' });
+    latest().receive({ channel: 'global', type: 'file_list_changed', scope: 'autoproject', autoproject_id: 'ap1', conversation_id: 'c1' });
 
     expect(globalEvents).toEqual([
       changed,
-      { type: 'autoproject_list_changed' },
-      { type: 'file_list_changed', scope: 'autoproject', autoproject_id: 'ap1', conversation_id: 'c1' },
+      { channel: 'global', type: 'autoproject_list_changed' },
+      { channel: 'global', type: 'file_list_changed', scope: 'autoproject', autoproject_id: 'ap1', conversation_id: 'c1' },
     ]);
     expect(conversationEvents).toEqual([]);
+  });
+
+  it('bounds persisted last_seq entries via LRU and supports retain holds', async () => {
+    client = await loadClient();
+    client.connect();
+    const ws = latest();
+    ws.open();
+
+    for (let i = 1; i <= 60; i++) {
+      client.setLastSeq(`conv-${i}`, i);
+    }
+    const stored = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? '{}') as Record<string, number>;
+    expect(Object.keys(stored).length).toBeLessThanOrEqual(50);
+    expect(client.getLastSeq('conv-1')).toBe(0);
+    expect(client.getLastSeq('conv-60')).toBe(60);
+
+    client.subscribe('c1');
+    expect(ws.sentOfType('subscribe')).toHaveLength(1);
+    // retain increments holder count without sending a duplicate wire subscribe
+    client.retain('c1');
+    expect(ws.sentOfType('subscribe')).toHaveLength(1);
+    client.unsubscribe('c1');
+    expect(ws.sentOfType('unsubscribe')).toHaveLength(0);
+    client.unsubscribe('c1');
+    expect(ws.sentOfType('unsubscribe')).toHaveLength(1);
+    expect(client.activeSubscriptionCount).toBe(0);
   });
 
   it('reports connected only while a socket is open', async () => {

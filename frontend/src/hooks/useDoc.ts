@@ -14,7 +14,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchDoc } from '../api/docsApi';
 import { ApiClientError } from '../api/request';
 import type { Doc, DocDetail } from '../api/types';
-import { persistentWebSocket } from '../services/PersistentWebSocket';
+import { useGlobalRealtimeSync } from './useRealtimeSync';
 
 export interface DocView {
   doc: DocDetail | null;
@@ -138,16 +138,20 @@ export function useDoc(docId: string | null): DocView {
     [docId, commit, refresh],
   );
 
-  useEffect(() => {
-    if (docId === null) return;
-    return persistentWebSocket.onGlobalEvent((event) => {
+  useGlobalRealtimeSync({
+    enabled: docId !== null,
+    onEvent: (event) => {
       if (event.type === 'doc_changed' && event.doc_id === docId) {
         const prev = stateRef.current;
         const shown = prev.id === docId ? prev.doc?.updated_at : undefined;
-        if (event.updated_at !== shown) void refresh();
+        return event.updated_at !== shown;
       }
-    });
-  }, [docId, refresh]);
+      return false;
+    },
+    onRefresh: () => {
+      void refresh();
+    },
+  });
 
   const current = docId !== null && state.id === docId ? state : EMPTY;
   return {

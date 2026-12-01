@@ -10,9 +10,10 @@ import type { MessageContent, SubAgentToolResultMessage, SubAgentToolCallInfo, S
  */
 export interface ConversationState {
   messages: MessageContent[];
+  /** Highest non-synthetic durable server seq currently applied in `messages`. */
+  lastAppliedSeq: number;
   isStreaming: boolean;
   partialResponse: string;
-  streamingMessages: MessageContent[];
   error: string | null;
   stacktrace: string | undefined;
   isLoaded: boolean;
@@ -52,15 +53,29 @@ export interface ConversationState {
   pendingDocNoteSuggestions: number;
 }
 
+/** Max inactive non-streaming conversations retained in memory (LRU). */
+export const MAX_CACHED_CONVERSATIONS = 20;
+
+function computeLastAppliedSeq(messages: MessageContent[]): number {
+  let maxSeq = 0;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i] as unknown as { seq?: number; synthetic?: boolean };
+    if (typeof m.seq === 'number' && m.synthetic !== true && m.seq > maxSeq) {
+      maxSeq = m.seq;
+    }
+  }
+  return maxSeq;
+}
+
 /**
  * Create default state for a new conversation
  */
 function createDefaultState(): ConversationState {
   return {
     messages: [],
+    lastAppliedSeq: 0,
     isStreaming: false,
     partialResponse: '',
-    streamingMessages: [],
     error: null,
     stacktrace: undefined,
     isLoaded: false,
@@ -81,12 +96,51 @@ function createDefaultState(): ConversationState {
 type Listener = () => void;
 
 /**
- * Conversation store - singleton that holds all per-conversation state
+ * Conversation store - singleton that holds LRU-bounded per-conversation state
  */
 class ConversationStore {
   private conversations: Map<string, ConversationState> = new Map();
+  private pinnedCounts: Map<string, number> = new Map();
   private listeners: Set<Listener> = new Set();
   private snapshotVersion: number = 0;
+
+  /**
+   * Pin a conversation while a view is mounted so LRU eviction never drops
+   * the currently visible transcript. Pair with `unpinConversation`.
+   */
+  pinConversation(id: string): void {
+    this.pinnedCounts.set(id, (this.pinnedCounts.get(id) ?? 0) + 1);
+    const existing = this.conversations.get(id);
+    if (existing) {
+      // Touch LRU order.
+      this.conversations.delete(id);
+      this.conversations.set(id, existing);
+    }
+  }
+
+  unpinConversation(id: string): void {
+    const count = this.pinnedCounts.get(id) ?? 0;
+    if (count <= 1) {
+      this.pinnedCounts.delete(id);
+    } else {
+      this.pinnedCounts.set(id, count - 1);
+    }
+    this.evictInactiveIfNeeded();
+  }
+
+  /** Number of conversation transcripts currently cached in memory. */
+  get cachedCount(): number {
+    return this.conversations.size;
+  }
+
+  private evictInactiveIfNeeded(): void {
+    if (this.conversations.size <= MAX_CACHED_CONVERSATIONS) return;
+    for (const [cid, state] of this.conversations) {
+      if (this.conversations.size <= MAX_CACHED_CONVERSATIONS) break;
+      if (state.isStreaming || (this.pinnedCounts.get(cid) ?? 0) > 0) continue;
+      this.conversations.delete(cid);
+    }
+  }
 
   /**
    * Get the state for a specific conversation
@@ -96,6 +150,7 @@ class ConversationStore {
     if (!state) {
       state = createDefaultState();
       this.conversations.set(id, state);
+      this.evictInactiveIfNeeded();
     }
     return state;
   }
@@ -106,19 +161,42 @@ class ConversationStore {
   updateConversation(id: string, update: Partial<ConversationState>): void {
     const current = this.getConversation(id);
     const updated = { ...current, ...update };
+    // Refresh LRU order on write.
+    this.conversations.delete(id);
     this.conversations.set(id, updated);
+    this.evictInactiveIfNeeded();
     this.notify();
   }
 
   /**
    * Set the messages for a conversation (typically after loading from API)
    */
-  setMessages(id: string, messages: MessageContent[]): void {
+  setMessages(id: string, messages: MessageContent[], knownLastSeq?: number): void {
+    const computed = computeLastAppliedSeq(messages);
+    const lastAppliedSeq =
+      typeof knownLastSeq === 'number' ? Math.max(computed, knownLastSeq) : computed;
     this.updateConversation(id, {
       messages,
+      lastAppliedSeq,
       isLoaded: true,
       isLoading: false,
     });
+  }
+
+  /**
+   * Highest non-synthetic durable server seq applied to this conversation.
+   */
+  getLastAppliedSeq(id: string): number {
+    return this.getConversation(id).lastAppliedSeq;
+  }
+
+  /**
+   * Advance `lastAppliedSeq` (e.g. from a tail-fetch `last_message_seq`).
+   */
+  advanceLastAppliedSeq(id: string, seq: number): void {
+    const current = this.getConversation(id);
+    if (seq <= current.lastAppliedSeq) return;
+    this.updateConversation(id, { lastAppliedSeq: seq });
   }
 
   /**
@@ -210,7 +288,8 @@ class ConversationStore {
       changed = true;
     }
     if (!changed) return;
-    this.updateConversation(id, { messages: merged });
+    const lastAppliedSeq = Math.max(current.lastAppliedSeq, computeLastAppliedSeq(merged));
+    this.updateConversation(id, { messages: merged, lastAppliedSeq });
   }
 
   /**
@@ -292,7 +371,12 @@ class ConversationStore {
     // Replace the optimistic placeholder with the server-authoritative message
     // so the bubble inherits its seq/timestamp without re-mounting.
     next[idx] = serverMessage;
-    this.updateConversation(id, { messages: next });
+    const serverSeq = (serverMessage as unknown as { seq?: number }).seq;
+    const lastAppliedSeq =
+      typeof serverSeq === 'number'
+        ? Math.max(current.lastAppliedSeq, serverSeq)
+        : current.lastAppliedSeq;
+    this.updateConversation(id, { messages: next, lastAppliedSeq });
     return true;
   }
 
@@ -370,7 +454,6 @@ class ConversationStore {
     this.updateConversation(id, {
       isStreaming: true,
       partialResponse: '',
-      streamingMessages: [],
       error: null,
       stacktrace: undefined,
     });
@@ -384,13 +467,6 @@ class ConversationStore {
   }
 
   /**
-   * Update streaming messages (structured messages during stream)
-   */
-  setStreamingMessages(id: string, streamingMessages: MessageContent[]): void {
-    this.updateConversation(id, { streamingMessages });
-  }
-
-  /**
    * End streaming for a conversation
    */
   endStreaming(id: string, finalMessages?: MessageContent[]): void {
@@ -400,14 +476,12 @@ class ConversationStore {
       this.updateConversation(id, {
         isStreaming: false,
         partialResponse: '',
-        streamingMessages: [],
         messages: [...current.messages, ...finalMessages],
       });
     } else {
       this.updateConversation(id, {
         isStreaming: false,
         partialResponse: '',
-        streamingMessages: [],
       });
     }
   }

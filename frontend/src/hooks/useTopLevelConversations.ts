@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchConversations, ApiClientError } from '../api/client';
 import type { Conversation } from '../api/types';
 import { webSocketManager } from '../services/WebSocketManager';
-import { persistentWebSocket } from '../services/PersistentWebSocket';
+import { useGlobalRealtimeSync } from './useRealtimeSync';
 import { applyConversationFilters } from '../utils/sidebarItems';
 
 /** Page size for the paged top-level conversation list. */
@@ -172,16 +172,18 @@ export function useTopLevelConversations(): TopLevelConversations {
         )
       );
     });
-    const unsubListChanged = persistentWebSocket.onGlobalEvent((event) => {
-      if (event.type !== 'conversation_list_changed') return;
-      void refresh({ silent: true });
-    });
     return () => {
       unsubStreamComplete();
       unsubRenamed();
-      unsubListChanged();
     };
   }, [refresh]);
+
+  useGlobalRealtimeSync({
+    onEvent: (event) => event.type === 'conversation_list_changed',
+    onRefresh: () => {
+      void refresh({ silent: true });
+    },
+  });
 
   const setFilter = useCallback((key: keyof TopLevelConversationFilters, value: boolean) => {
     setFilters((prev) => (prev[key] === value ? prev : { ...prev, [key]: value }));

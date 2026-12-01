@@ -35,6 +35,11 @@ logger = logging.getLogger(__name__)
 # disconnect across even an aggressive turn before forcing a resync.
 DEFAULT_BUFFER_MAXLEN = 200
 
+# Per-conversation byte budget. Caps memory for conversations with large
+# tool outputs alongside the message-count bound above; older entries are
+# evicted from the left so the remaining seq range stays contiguous.
+DEFAULT_BUFFER_MAX_BYTES = 4 * 1024 * 1024
+
 # Idle-eviction sweep cadence and per-conversation idle threshold. Buffers
 # with no subscribers and no appends for the threshold get dropped to keep
 # memory bounded across many long-lived but inactive conversations.
@@ -45,10 +50,18 @@ IDLE_EVICTION_SECONDS = 1800
 class ReplayBuffer:
     """In-memory ring buffer keyed by ``conversation_id``."""
 
-    def __init__(self, maxlen: int = DEFAULT_BUFFER_MAXLEN) -> None:
+    def __init__(
+        self,
+        maxlen: int = DEFAULT_BUFFER_MAXLEN,
+        max_bytes: int = DEFAULT_BUFFER_MAX_BYTES,
+    ) -> None:
         self._maxlen = maxlen
-        # Each value is a deque of (seq, message_dict) tuples in append order.
-        self._buffers: dict[str, collections.deque[tuple[int, dict]]] = {}
+        self._max_bytes = max_bytes
+        # Each value is a deque of (seq, message_dict, size_bytes) tuples in
+        # append order.
+        self._buffers: dict[str, collections.deque[tuple[int, dict, int]]] = {}
+        # Tracked UTF-8 JSON byte size per conversation buffer.
+        self._buffer_bytes: dict[str, int] = {}
         # Last-append monotonic timestamp per conversation, used by the idle
         # sweep to evict dormant buffers without subscribers.
         self._last_append_at: dict[str, float] = {}
@@ -66,14 +79,40 @@ class ReplayBuffer:
         ``messages_out`` list outlives it) or a value JSON does not
         preserve (a tuple, an int key) cannot make the buffered row differ
         from the durable one.
+
+        Enforces both ``_maxlen`` (entry count) and ``_max_bytes`` (UTF-8
+        JSON byte budget). If a single message exceeds ``_max_bytes``, the
+        conversation's buffer is cleared so catchup / tail reads fall back
+        cleanly to REST / disk without breaking seq contiguity.
         """
-        snapshot = json.loads(json.dumps(message))
+        serialized = json.dumps(message, separators=(",", ":"))
+        size_bytes = len(serialized.encode("utf-8"))
+        self._last_append_at[conversation_id] = time.monotonic()
+
+        if size_bytes > self._max_bytes:
+            self._buffers.pop(conversation_id, None)
+            self._buffer_bytes.pop(conversation_id, None)
+            return
+
+        snapshot = json.loads(serialized)
         buf = self._buffers.get(conversation_id)
         if buf is None:
-            buf = collections.deque(maxlen=self._maxlen)
+            buf = collections.deque()
             self._buffers[conversation_id] = buf
-        buf.append((seq, snapshot))
-        self._last_append_at[conversation_id] = time.monotonic()
+            self._buffer_bytes[conversation_id] = 0
+
+        buf.append((seq, snapshot, size_bytes))
+        total_bytes = self._buffer_bytes[conversation_id] + size_bytes
+
+        while len(buf) > self._maxlen or total_bytes > self._max_bytes:
+            _old_seq, _old_msg, old_size = buf.popleft()
+            total_bytes -= old_size
+
+        self._buffer_bytes[conversation_id] = total_bytes
+
+    def buffer_bytes(self, conversation_id: str) -> int:
+        """Current tracked JSON byte size for a conversation's replay buffer."""
+        return self._buffer_bytes.get(conversation_id, 0)
 
     def slice(
         self, conversation_id: str, after_seq: int,
@@ -96,7 +135,7 @@ class ReplayBuffer:
             # Gap is bigger than what we have buffered -- caller must resync.
             return None
 
-        return [(seq, msg) for (seq, msg) in buf if seq > after_seq]
+        return [(seq, msg) for (seq, msg, _size) in buf if seq > after_seq]
 
     def contiguous_slice(
         self, conversation_id: str, after_seq: int, through_seq: int,
@@ -124,7 +163,7 @@ class ReplayBuffer:
             return None
         window: list[dict] = []
         expected_seq = after_seq + 1
-        for seq, msg in buf:
+        for seq, msg, _size in buf:
             if seq <= after_seq:
                 continue
             if seq != expected_seq:
@@ -161,6 +200,7 @@ class ReplayBuffer:
             if bus.conversation_subscriber_count(conv_id) > 0:
                 continue
             self._buffers.pop(conv_id, None)
+            self._buffer_bytes.pop(conv_id, None)
             self._last_append_at.pop(conv_id, None)
             evicted += 1
         if evicted:

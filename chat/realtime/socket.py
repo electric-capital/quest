@@ -40,6 +40,7 @@ from auth.session import get_user_from_cookie
 from db.user_store import get_user_by_api_key, get_user_by_id
 
 from chat.auth import check_user_allowed
+from chat.realtime import events as realtime_events
 from chat.realtime.bus import SubscriberQueue, bus
 from chat.realtime.replay_buffer import replay_buffer
 from chat.run_harness import RunHarness, resolve_user_timezone
@@ -110,6 +111,12 @@ class _Connection:
         # Set when any coroutine wants the connection to be closed; the
         # writer loop observes this and exits cleanly.
         self.shutdown: asyncio.Event = asyncio.Event()
+        # Single-writer serialization lock: every outbound frame and close
+        # on ``self.websocket`` acquires this lock so concurrent coroutines
+        # never interleave ``send_json`` calls and ``subscribed`` acks always
+        # precede subsequent live events for that conversation.
+        self._send_lock: asyncio.Lock = asyncio.Lock()
+        self._closed: bool = False
 
 
 def get_active_send_run(conversation_id: str) -> Optional[asyncio.Task]:
@@ -195,10 +202,12 @@ async def stream_endpoint(websocket: WebSocket, api_key: Optional[str] = None) -
         for conv_id in list(conn.conversation_subs.keys()):
             bus.unsubscribe_conversation(conv_id, conn.queue)
         conn.conversation_subs.clear()
-        try:
-            await websocket.close()
-        except Exception:
-            pass
+        if not conn._closed:
+            try:
+                await websocket.close()
+            except Exception:
+                pass
+            conn._closed = True
 
 
 # ---------------------------------------------------------------------------
@@ -326,13 +335,14 @@ async def _revalidate_auth(conn: _Connection) -> bool:
 
 async def _close_auth_revoked(conn: _Connection) -> None:
     """End a live connection that no longer passes authentication."""
-    try:
-        await _send_to_client(conn, {
-            "type": "error", "code": CLOSE_AUTH_FAILED, "error": "auth_revoked",
-        })
-        await conn.websocket.close(code=CLOSE_AUTH_FAILED)
-    finally:
-        conn.shutdown.set()
+    await _close_connection(
+        conn,
+        CLOSE_AUTH_FAILED,
+        final_event=realtime_events.make_ws_error(
+            code=CLOSE_AUTH_FAILED,
+            error="auth_revoked",
+        ),
+    )
 
 
 async def _admission_is_current(conn: _Connection) -> bool:
@@ -375,18 +385,20 @@ async def _reader_loop(conn: _Connection) -> None:
                 # reverse-proxy idle timer sees traffic in both directions.
                 # Also count it as liveness from the client side.
                 conn.last_pong_at = time.monotonic()
-                await _send_to_client(conn, {"type": "pong"})
+                await _send_to_client(conn, realtime_events.make_pong())
             elif op == "send_message":
                 await _handle_send_message(conn, data)
             elif op == "stop":
                 await _handle_stop(conn, data)
             else:
-                await _send_to_client(conn, {
-                    "type": "error",
-                    "code": 4400,
-                    "error": "unknown_op",
-                    "message": f"Unknown op: {op!r}",
-                })
+                await _send_to_client(
+                    conn,
+                    realtime_events.make_ws_error(
+                        code=4400,
+                        error="unknown_op",
+                        message=f"Unknown op: {op!r}",
+                    ),
+                )
     except WebSocketDisconnect:
         return
     except Exception:
@@ -398,12 +410,14 @@ async def _reader_loop(conn: _Connection) -> None:
 async def _handle_subscribe(conn: _Connection, data: dict) -> None:
     conv_id = data.get("conversation_id")
     if not isinstance(conv_id, str) or not conv_id:
-        await _send_to_client(conn, {
-            "type": "error",
-            "code": 4400,
-            "error": "invalid_subscribe",
-            "message": "conversation_id is required",
-        })
+        await _send_to_client(
+            conn,
+            realtime_events.make_ws_error(
+                code=4400,
+                error="invalid_subscribe",
+                message="conversation_id is required",
+            ),
+        )
         return
 
     # Verify ownership before subscribing so the channel can't be used for
@@ -418,73 +432,95 @@ async def _handle_subscribe(conn: _Connection, data: dict) -> None:
         )
         meta = None
     if meta is None:
-        await _send_to_client(conn, {
-            "type": "error",
-            "code": 4404,
-            "error": "conversation_not_found",
-            "conversation_id": conv_id,
-        })
+        await _send_to_client(
+            conn,
+            realtime_events.make_ws_error(
+                code=4404,
+                error="conversation_not_found",
+                conversation_id=conv_id,
+            ),
+        )
         return
-
-    if conv_id not in conn.conversation_subs:
-        bus.subscribe_conversation(conv_id, conn.queue)
-    conn.conversation_subs[conv_id] = time.monotonic() + SUBSCRIPTION_TTL_SECONDS
 
     client_last_seq = data.get("last_seq", 0)
     if not isinstance(client_last_seq, int) or client_last_seq < 0:
         client_last_seq = 0
 
-    # Read the cached high-water seq from the conversations row. Falls
-    # back to 0 (== "treat the conversation as empty / fresh") on a missing
-    # row, which we already gated on above.
-    server_seq = int(meta.get("last_message_seq") or 0)
+    # Hold the single-writer lock across bus registration and writing the
+    # ``subscribed`` ack so no live event published right after subscribing
+    # can overtake or interleave with the ack on the wire.
+    async with conn._send_lock:
+        if conv_id not in conn.conversation_subs:
+            bus.subscribe_conversation(conv_id, conn.queue)
+        conn.conversation_subs[conv_id] = time.monotonic() + SUBSCRIPTION_TTL_SECONDS
 
-    # Whether a run is streaming right now, so the client can reconcile
-    # its streaming/stop state on (re)subscribe -- see ``is_run_active``.
-    run_active = is_run_active(conv_id)
+        # Read the cached high-water seq from the conversations row, advancing
+        # to the replay buffer's latest seq if an append landed during the DB
+        # lookup above.
+        server_seq = max(
+            int(meta.get("last_message_seq") or 0),
+            replay_buffer.latest_seq(conv_id) or 0,
+        )
 
-    # Fields every ack mode carries. The unread seqs let a client whose
-    # socket was down when ``conversation_unread_changed`` was published
-    # still learn the conversation's unread state (chat/unread.py).
-    ack = {
-        "type": "subscribed",
-        "conversation_id": conv_id,
-        "current_seq": server_seq,
-        "run_active": run_active,
-        "unread_seq": int(meta.get("unread_seq") or 0),
-        "read_seq": int(meta.get("read_seq") or 0),
-    }
+        # Whether a run is streaming right now, so the client can reconcile
+        # its streaming/stop state on (re)subscribe -- see ``is_run_active``.
+        run_active = is_run_active(conv_id)
+        unread_seq = int(meta.get("unread_seq") or 0)
+        read_seq = int(meta.get("read_seq") or 0)
 
-    if client_last_seq >= server_seq:
-        await _send_to_client(conn, {**ack, "mode": "up_to_date"})
-        return
+        if client_last_seq >= server_seq:
+            ack_envelope = realtime_events.make_subscribed(
+                conv_id,
+                current_seq=server_seq,
+                run_active=run_active,
+                unread_seq=unread_seq,
+                read_seq=read_seq,
+                mode="up_to_date",
+            )
+        else:
+            # Try to fulfil from the per-conversation replay ring buffer.
+            # ``slice`` returns ``None`` when the gap is too large for the
+            # buffer to cover -- in that case the client must resync via REST.
+            sliced = replay_buffer.slice(conv_id, client_last_seq)
+            if sliced is None:
+                ack_envelope = realtime_events.make_subscribed(
+                    conv_id,
+                    current_seq=server_seq,
+                    run_active=run_active,
+                    unread_seq=unread_seq,
+                    read_seq=read_seq,
+                    mode="resync",
+                    reason="buffer_evicted",
+                )
+            elif not sliced and server_seq > client_last_seq:
+                # ``sliced`` may be empty if the replay buffer has been
+                # evicted but the DB cache still shows the higher seq (e.g.
+                # process restart). Force a resync so the client refetches.
+                ack_envelope = realtime_events.make_subscribed(
+                    conv_id,
+                    current_seq=server_seq,
+                    run_active=run_active,
+                    unread_seq=unread_seq,
+                    read_seq=read_seq,
+                    mode="resync",
+                    reason="buffer_unavailable",
+                )
+            else:
+                catchup_messages = [
+                    {**msg, "seq": seq}
+                    for (seq, msg) in sliced
+                ]
+                ack_envelope = realtime_events.make_subscribed(
+                    conv_id,
+                    current_seq=server_seq,
+                    run_active=run_active,
+                    unread_seq=unread_seq,
+                    read_seq=read_seq,
+                    mode="catchup",
+                    messages=catchup_messages,
+                )
 
-    # Try to fulfil from the per-conversation replay ring buffer. ``slice``
-    # returns ``None`` when the gap is too large for the buffer to cover --
-    # in that case the client must resync via REST.
-    sliced = replay_buffer.slice(conv_id, client_last_seq)
-    if sliced is None:
-        await _send_to_client(conn, {
-            **ack, "mode": "resync", "reason": "buffer_evicted",
-        })
-        return
-
-    # ``sliced`` may be empty if the replay buffer has been evicted but
-    # the DB cache still shows the higher seq (e.g. process restart).
-    # In that case force a resync so the client refetches the body.
-    if not sliced and server_seq > client_last_seq:
-        await _send_to_client(conn, {
-            **ack, "mode": "resync", "reason": "buffer_unavailable",
-        })
-        return
-
-    catchup_messages = [
-        {**msg, "seq": seq}
-        for (seq, msg) in sliced
-    ]
-    await _send_to_client(conn, {
-        **ack, "mode": "catchup", "messages": catchup_messages,
-    })
+        await _send_to_client_locked(conn, ack_envelope)
 
 
 async def _handle_send_message(conn: _Connection, data: dict) -> None:
@@ -499,22 +535,27 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
     """
     conv_id = data.get("conversation_id")
     if not isinstance(conv_id, str) or not conv_id:
-        await _send_to_client(conn, {
-            "type": "error",
-            "code": 4400,
-            "error": "invalid_send_message",
-            "message": "conversation_id is required",
-        })
+        await _send_to_client(
+            conn,
+            realtime_events.make_ws_error(
+                code=4400,
+                error="invalid_send_message",
+                message="conversation_id is required",
+            ),
+        )
         return
 
     user_message = data.get("message")
     if not isinstance(user_message, str):
-        await _send_to_client(conn, {
-            "type": "error",
-            "code": 4400,
-            "error": "invalid_send_message",
-            "message": "message must be a string",
-        })
+        await _send_to_client(
+            conn,
+            realtime_events.make_ws_error(
+                code=4400,
+                error="invalid_send_message",
+                message="message must be a string",
+                conversation_id=conv_id,
+            ),
+        )
         return
 
     # Composer attachments (pasted images). Validated below before being
@@ -524,31 +565,40 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
     attachments: list[dict] = []
     if raw_attachments is not None:
         if not isinstance(raw_attachments, list):
-            await _send_to_client(conn, {
-                "type": "error",
-                "code": 4400,
-                "error": "invalid_send_message",
-                "message": "attachments must be a list",
-            })
+            await _send_to_client(
+                conn,
+                realtime_events.make_ws_error(
+                    code=4400,
+                    error="invalid_send_message",
+                    message="attachments must be a list",
+                    conversation_id=conv_id,
+                ),
+            )
             return
         if len(raw_attachments) > 10:
             # Defensive cap; the FE enforces the same limit for UX.
-            await _send_to_client(conn, {
-                "type": "error",
-                "code": 4400,
-                "error": "invalid_send_message",
-                "message": "attachments may not exceed 10 items",
-            })
+            await _send_to_client(
+                conn,
+                realtime_events.make_ws_error(
+                    code=4400,
+                    error="invalid_send_message",
+                    message="attachments may not exceed 10 items",
+                    conversation_id=conv_id,
+                ),
+            )
             return
         _ALLOWED_MIMES = {"image/png", "image/jpeg"}
         for entry in raw_attachments:
             if not isinstance(entry, dict):
-                await _send_to_client(conn, {
-                    "type": "error",
-                    "code": 4400,
-                    "error": "invalid_send_message",
-                    "message": "attachments must be objects",
-                })
+                await _send_to_client(
+                    conn,
+                    realtime_events.make_ws_error(
+                        code=4400,
+                        error="invalid_send_message",
+                        message="attachments must be objects",
+                        conversation_id=conv_id,
+                    ),
+                )
                 return
             mime_type = entry.get("mime_type")
             workspace_path = entry.get("workspace_path")
@@ -558,12 +608,15 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
                 or not workspace_path
                 or ".." in workspace_path
             ):
-                await _send_to_client(conn, {
-                    "type": "error",
-                    "code": 4400,
-                    "error": "invalid_send_message",
-                    "message": "attachment is malformed",
-                })
+                await _send_to_client(
+                    conn,
+                    realtime_events.make_ws_error(
+                        code=4400,
+                        error="invalid_send_message",
+                        message="attachment is malformed",
+                        conversation_id=conv_id,
+                    ),
+                )
                 return
             attachments.append({
                 "attachment_id": entry.get("attachment_id") or "",
@@ -574,12 +627,15 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
             })
 
     if not user_message.strip() and not attachments:
-        await _send_to_client(conn, {
-            "type": "error",
-            "code": 4400,
-            "error": "invalid_send_message",
-            "message": "message must be a non-empty string when no attachments are provided",
-        })
+        await _send_to_client(
+            conn,
+            realtime_events.make_ws_error(
+                code=4400,
+                error="invalid_send_message",
+                message="message must be a non-empty string when no attachments are provided",
+                conversation_id=conv_id,
+            ),
+        )
         return
 
     # Generic workspace files attached to THIS message (already uploaded
@@ -591,21 +647,27 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
     attached_filenames: list[str] = []
     if raw_attached_filenames is not None:
         if not isinstance(raw_attached_filenames, list):
-            await _send_to_client(conn, {
-                "type": "error",
-                "code": 4400,
-                "error": "invalid_send_message",
-                "message": "attached_filenames must be a list",
-            })
+            await _send_to_client(
+                conn,
+                realtime_events.make_ws_error(
+                    code=4400,
+                    error="invalid_send_message",
+                    message="attached_filenames must be a list",
+                    conversation_id=conv_id,
+                ),
+            )
             return
         for entry in raw_attached_filenames:
             if not isinstance(entry, str) or not entry:
-                await _send_to_client(conn, {
-                    "type": "error",
-                    "code": 4400,
-                    "error": "invalid_send_message",
-                    "message": "attached_filenames must be a list of strings",
-                })
+                await _send_to_client(
+                    conn,
+                    realtime_events.make_ws_error(
+                        code=4400,
+                        error="invalid_send_message",
+                        message="attached_filenames must be a list of strings",
+                        conversation_id=conv_id,
+                    ),
+                )
                 return
             attached_filenames.append(entry)
 
@@ -646,12 +708,14 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
         )
         meta = None
     if meta is None:
-        await _send_to_client(conn, {
-            "type": "error",
-            "code": 4404,
-            "error": "conversation_not_found",
-            "conversation_id": conv_id,
-        })
+        await _send_to_client(
+            conn,
+            realtime_events.make_ws_error(
+                code=4404,
+                error="conversation_not_found",
+                conversation_id=conv_id,
+            ),
+        )
         return
 
     # Cross-user subagent conversations (chat/user_subagent.py), inference API
@@ -659,11 +723,12 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
     # (chat/slack_socket_mode.py) are read-only in the web UI: their loops are
     # driven headlessly by their own runtimes and must never accept WS sends.
     if (meta.get("origin") or "web") in ("user_subagent", "inference_api", "slack"):
-        await _send_to_client(conn, {
-            "type": "send_message_rejected",
-            "conversation_id": conv_id,
-            "reason": "read_only_conversation",
-        })
+        await _send_to_client(
+            conn,
+            realtime_events.make_send_message_rejected(
+                conv_id, "read_only_conversation",
+            ),
+        )
         return
 
     project_id = meta.get("project_id")
@@ -703,15 +768,18 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
             # prompt and there are no attachments, reject the send (and do NOT
             # persist flags). The user should put a real prompt after the line.
             if not model_message.strip() and not attachments:
-                await _send_to_client(conn, {
-                    "type": "error",
-                    "code": 4400,
-                    "error": "invalid_send_message",
-                    "message": (
-                        "message must include a prompt after the %%flags[...] "
-                        "line (or an attachment)"
+                await _send_to_client(
+                    conn,
+                    realtime_events.make_ws_error(
+                        code=4400,
+                        error="invalid_send_message",
+                        message=(
+                            "message must include a prompt after the %%flags[...] "
+                            "line (or an attachment)"
+                        ),
+                        conversation_id=conv_id,
                     ),
-                })
+                )
                 return
 
     # Atomic per-conversation reservation BEFORE crossing any subsequent
@@ -723,11 +791,12 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
         conv_id, origin="web", user_id=conn.user_id, streaming=False,
     )
     if reservation is None:
-        await _send_to_client(conn, {
-            "type": "send_message_rejected",
-            "conversation_id": conv_id,
-            "reason": "already_running",
-        })
+        await _send_to_client(
+            conn,
+            realtime_events.make_send_message_rejected(
+                conv_id, "already_running",
+            ),
+        )
         return
 
     task_attached = False
@@ -759,11 +828,13 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
                             list(disk_history),
                         )
                         if pending:
-                            await _send_to_client(conn, {
-                                "type": "send_message_rejected",
-                                "conversation_id": conv_id,
-                                "reason": "attachments_unsupported_during_resume",
-                            })
+                            await _send_to_client(
+                                conn,
+                                realtime_events.make_send_message_rejected(
+                                    conv_id,
+                                    "attachments_unsupported_during_resume",
+                                ),
+                            )
                             return
             except Exception:
                 # The resume-detection is purely defensive; on any failure
@@ -788,11 +859,12 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
         ):
             from chat.expensive_resume import check_expensive_resume
             if await check_expensive_resume(conv_id, meta) is not None:
-                await _send_to_client(conn, {
-                    "type": "send_message_rejected",
-                    "conversation_id": conv_id,
-                    "reason": "expensive_resume_unacknowledged",
-                })
+                await _send_to_client(
+                    conn,
+                    realtime_events.make_send_message_rejected(
+                        conv_id, "expensive_resume_unacknowledged",
+                    ),
+                )
                 return
 
         # Merge the recognized first-message flags from the two activation paths:
@@ -852,26 +924,27 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
                     thinking_effort=thinking_effort,
                 )
             except AutoProjectStoreError as exc:
-                rejection: dict[str, Any] = {
-                    "type": "send_message_rejected",
-                    "conversation_id": conv_id,
-                    "reason": exc.code,
-                    "message": exc.message,
-                }
-                if "active_run" in exc.details:
-                    rejection["active_run"] = exc.details["active_run"]
-                await _send_to_client(conn, rejection)
+                await _send_to_client(
+                    conn,
+                    realtime_events.make_send_message_rejected(
+                        conv_id,
+                        exc.code,
+                        message=exc.message,
+                        active_run=exc.details.get("active_run"),
+                    ),
+                )
                 return
             except Exception:
                 logger.exception(
                     "[realtime] AutoProject run start failed (conversation=%s, autoproject=%s)",
                     conv_id, autoproject_id,
                 )
-                await _send_to_client(conn, {
-                    "type": "send_message_rejected",
-                    "conversation_id": conv_id,
-                    "reason": "autoproject_run_start_failed",
-                })
+                await _send_to_client(
+                    conn,
+                    realtime_events.make_send_message_rejected(
+                        conv_id, "autoproject_run_start_failed",
+                    ),
+                )
                 return
             autoproject_run = started.run
             selected_model = started.model
@@ -902,12 +975,14 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
                 conv_id,
             )
             await _fail_autoproject_run("the message could not be saved")
-            await _send_to_client(conn, {
-                "type": "error",
-                "code": CLOSE_INTERNAL,
-                "error": "append_failed",
-                "conversation_id": conv_id,
-            })
+            await _send_to_client(
+                conn,
+                realtime_events.make_ws_error(
+                    code=CLOSE_INTERNAL,
+                    error="append_failed",
+                    conversation_id=conv_id,
+                ),
+            )
             return
 
         # Delivery receipt for the SENDING tab: the row is on disk, here is its
@@ -917,15 +992,19 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
         # never delivers it, and the client has no other way to tell that
         # apart from a slow run. ``client_send_id`` is echoed verbatim so the
         # client can match the receipt to the optimistic bubble it stamped.
-        ack: dict[str, Any] = {
-            "type": "send_message_accepted",
-            "conversation_id": conv_id,
-            "seq": user_seq,
-        }
         client_send_id = data.get("client_send_id")
-        if isinstance(client_send_id, str) and client_send_id:
-            ack["client_send_id"] = client_send_id
-        await _send_to_client(conn, ack)
+        await _send_to_client(
+            conn,
+            realtime_events.make_send_message_accepted(
+                conv_id,
+                user_seq,
+                client_send_id=(
+                    client_send_id
+                    if isinstance(client_send_id, str) and client_send_id
+                    else None
+                ),
+            ),
+        )
 
         # Re-read the user fresh from the DB at the start of each turn.
         # Credential/connection-gated decisions in the run (system:* skill
@@ -952,11 +1031,12 @@ async def _handle_send_message(conn: _Connection, data: dict) -> None:
                 # User row is gone (deleted). Reject the send rather than
                 # silently running with a stale dict.
                 await _fail_autoproject_run("the user no longer exists")
-                await _send_to_client(conn, {
-                    "type": "send_message_rejected",
-                    "conversation_id": conv_id,
-                    "reason": "user_not_found",
-                })
+                await _send_to_client(
+                    conn,
+                    realtime_events.make_send_message_rejected(
+                        conv_id, "user_not_found",
+                    ),
+                )
                 return
             # Keep the connection snapshot from rotting so any future consumer
             # of conn.user benefits from the fresh read too.
@@ -1018,12 +1098,14 @@ async def _handle_stop(conn: _Connection, data: dict) -> None:
     """
     conv_id = data.get("conversation_id")
     if not isinstance(conv_id, str) or not conv_id:
-        await _send_to_client(conn, {
-            "type": "error",
-            "code": 4400,
-            "error": "invalid_stop",
-            "message": "conversation_id is required",
-        })
+        await _send_to_client(
+            conn,
+            realtime_events.make_ws_error(
+                code=4400,
+                error="invalid_stop",
+                message="conversation_id is required",
+            ),
+        )
         return
 
     # Cancel the run only if this user owns the conversation: the run
@@ -1068,10 +1150,9 @@ async def _handle_stop(conn: _Connection, data: dict) -> None:
     except Exception:
         logger.exception("[realtime] stop_autoproject_run failed")
 
-    await _send_to_client(conn, {
-        "type": "stop_acknowledged",
-        "conversation_id": conv_id,
-    })
+    await _send_to_client(
+        conn, realtime_events.make_stop_acknowledged(conv_id),
+    )
 
 
 async def _run_send_message(
@@ -1215,11 +1296,10 @@ def _publish_transient_event(conversation_id: str, event: dict) -> None:
         chunk = event.get("content") or event.get("text") or ""
         if not chunk:
             return
-        bus.publish_to_conversation(conversation_id, {
-            "type": "text_delta",
-            "conversation_id": conversation_id,
-            "content": chunk,
-        })
+        bus.publish_to_conversation(
+            conversation_id,
+            realtime_events.make_text_delta(conversation_id, chunk),
+        )
         return
 
     if event_type in (
@@ -1227,19 +1307,31 @@ def _publish_transient_event(conversation_id: str, event: dict) -> None:
         "sub_agent_tool_result",
         "sub_agent_finished",
     ):
-        envelope = {**event, "conversation_id": conversation_id}
+        envelope = {
+            **event,
+            "channel": "conversation",
+            "conversation_id": conversation_id,
+        }
         bus.publish_to_conversation(conversation_id, envelope)
         return
 
     if event_type == "conversation_updated":
-        envelope = {**event, "conversation_id": conversation_id}
+        envelope = {
+            **event,
+            "channel": "conversation",
+            "conversation_id": conversation_id,
+        }
         bus.publish_to_conversation(conversation_id, envelope)
         return
 
     # Other event types (errors, anything we don't expect) flow through to
     # the conversation channel verbatim so the client gets visibility
     # without us hard-coding every shape here.
-    envelope = {**event, "conversation_id": conversation_id}
+    envelope = {
+        **event,
+        "channel": "conversation",
+        "conversation_id": conversation_id,
+    }
     bus.publish_to_conversation(conversation_id, envelope)
 
 
@@ -1250,10 +1342,7 @@ async def _handle_unsubscribe(conn: _Connection, data: dict) -> None:
     if conv_id in conn.conversation_subs:
         conn.conversation_subs.pop(conv_id, None)
         bus.unsubscribe_conversation(conv_id, conn.queue)
-    await _send_to_client(conn, {
-        "type": "unsubscribed",
-        "conversation_id": conv_id,
-    })
+    await _send_to_client(conn, realtime_events.make_unsubscribed(conv_id))
 
 
 # ---------------------------------------------------------------------------
@@ -1269,29 +1358,43 @@ async def _writer_loop(conn: _Connection) -> None:
                 return
             event = await conn.queue.get()
 
-            # User-channel overflow -> close the socket; the client reconnects
-            # and recovers. We send a single error first so the close code
-            # has a hint when surfaced in dev tools.
-            if conn.queue.overflowed and not conn.queue.overflowed_conversations:
-                await _send_to_client(conn, {
-                    "type": "error",
-                    "code": CLOSE_QUEUE_OVERFLOW,
-                    "error": "queue_overflow",
-                })
-                conn.shutdown.set()
+            # User-channel overflow takes precedence over any concurrent
+            # conversation overflow: send a single error frame and close
+            # with 4503 so the client reconnects and reconciles globals.
+            if conn.queue.user_overflowed:
+                await _close_connection(
+                    conn,
+                    CLOSE_QUEUE_OVERFLOW,
+                    final_event=realtime_events.make_ws_error(
+                        code=CLOSE_QUEUE_OVERFLOW,
+                        error="queue_overflow",
+                    ),
+                )
                 return
 
-            # Per-conversation overflow -> emit resync for each affected
-            # conversation, then drain normally.
+            # Per-conversation overflow: purge ALL stale pre-overflow frames
+            # for the affected conversation(s) from the queue (and drop the
+            # popped ``event`` if it belongs to one of them) BEFORE emitting
+            # ``resync`` so stale frames never arrive after ``resync``.
             if conn.queue.overflowed_conversations:
-                for conv_id in list(conn.queue.overflowed_conversations):
-                    await _send_to_client(conn, {
-                        "type": "resync",
-                        "conversation_id": conv_id,
-                        "reason": "queue_overflow",
-                    })
+                overflowed_convs = set(conn.queue.overflowed_conversations)
                 conn.queue.overflowed_conversations.clear()
-                conn.queue.overflowed = False
+                conn.queue.purge_conversations(overflowed_convs)
+
+                drop_current = (
+                    isinstance(event, dict)
+                    and event.get("channel") == "conversation"
+                    and event.get("conversation_id") in overflowed_convs
+                )
+                for conv_id in sorted(overflowed_convs):
+                    await _send_to_client(
+                        conn,
+                        realtime_events.make_resync(
+                            conv_id, reason="queue_overflow",
+                        ),
+                    )
+                if drop_current:
+                    continue
 
             await _send_to_client(conn, event)
     except WebSocketDisconnect:
@@ -1302,8 +1405,16 @@ async def _writer_loop(conn: _Connection) -> None:
         conn.shutdown.set()
 
 
-async def _send_to_client(conn: _Connection, event: dict[str, Any]) -> None:
-    """Best-effort send. Failures set the shutdown flag."""
+async def _send_to_client_locked(
+    conn: _Connection, event: dict[str, Any],
+) -> None:
+    """Single-writer send. Caller MUST hold ``conn._send_lock``.
+
+    Every outbound frame on a connection passes through this function so
+    ``websocket.send_json`` is never invoked concurrently from two tasks.
+    """
+    if conn._closed:
+        return
     try:
         await conn.websocket.send_json(event)
     except WebSocketDisconnect:
@@ -1313,6 +1424,31 @@ async def _send_to_client(conn: _Connection, event: dict[str, Any]) -> None:
             "[realtime] send_json failed (user_id=%s)",
             conn.user_id, exc_info=True,
         )
+        conn.shutdown.set()
+
+
+async def _send_to_client(conn: _Connection, event: dict[str, Any]) -> None:
+    """Best-effort serialized send. Failures set the shutdown flag."""
+    async with conn._send_lock:
+        await _send_to_client_locked(conn, event)
+
+
+async def _close_connection(
+    conn: _Connection,
+    code: int,
+    *,
+    final_event: Optional[dict[str, Any]] = None,
+) -> None:
+    """Serialize an optional final frame and close the socket once."""
+    async with conn._send_lock:
+        if final_event is not None and not conn._closed:
+            await _send_to_client_locked(conn, final_event)
+        if not conn._closed:
+            conn._closed = True
+            try:
+                await conn.websocket.close(code=code)
+            except Exception:
+                pass
         conn.shutdown.set()
 
 
@@ -1341,14 +1477,10 @@ async def _heartbeat_loop(conn: _Connection) -> None:
                     "[realtime] heartbeat timeout (user_id=%s); closing socket",
                     conn.user_id,
                 )
-                try:
-                    await conn.websocket.close(code=CLOSE_HEARTBEAT_TIMEOUT)
-                except Exception:
-                    pass
-                conn.shutdown.set()
+                await _close_connection(conn, CLOSE_HEARTBEAT_TIMEOUT)
                 return
 
-            await _send_to_client(conn, {"type": "ping"})
+            await _send_to_client(conn, realtime_events.make_ping())
 
             if now - conn.last_auth_check_at >= AUTH_REVALIDATE_INTERVAL_SECONDS:
                 conn.last_auth_check_at = now
@@ -1402,10 +1534,9 @@ async def _sweep_expired_subscriptions(
             "(user_id=%s, conversation=%s)",
             conn.user_id, conv_id,
         )
-        await _send_to_client(conn, {
-            "type": "subscription_expired",
-            "conversation_id": conv_id,
-        })
+        await _send_to_client(
+            conn, realtime_events.make_subscription_expired(conv_id),
+        )
     return expired
 
 

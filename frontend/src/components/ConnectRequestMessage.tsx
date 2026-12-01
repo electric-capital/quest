@@ -12,7 +12,7 @@ import { ApiClientError } from '../api/request';
 import type { ConnectRequestMessage as ConnectRequestMessageType, ConnectRequestStatus } from '../api/types';
 import { useAuth } from '../contexts/AuthContext';
 import { useNavigationState } from '../contexts/NavigationContext';
-import { persistentWebSocket } from '../services/PersistentWebSocket';
+import { useGlobalRealtimeSync } from '../hooks/useRealtimeSync';
 import { openOAuthPopup } from '../utils/oauthPopup';
 import { AnimatedWidthButton } from './AnimatedWidthButton';
 import { ServiceIcon } from './settings/serviceIcons';
@@ -178,13 +178,29 @@ export const ConnectRequestMessage = React.memo(function ConnectRequestMessage({
       });
   }, [message.status, message.wait_handle_id]);
 
-  // Live flip from any resolver (other tab, stop, timeout).
-  useEffect(() => persistentWebSocket.onGlobalEvent((event) => {
-    if (event.type !== 'wait_handle_resolved') return;
-    if (event.handle_id !== message.wait_handle_id) return;
-    const next = statusFromHandle(event.status as string | undefined);
-    if (next) setStatus(next);
-  }), [message.wait_handle_id]);
+  // Live flip from any resolver (other tab, stop, timeout) + reconnect check.
+  useGlobalRealtimeSync({
+    onEvent: (event) => {
+      if (event.type !== 'wait_handle_resolved') return false;
+      if (event.handle_id !== message.wait_handle_id) return false;
+      const next = statusFromHandle(event.status);
+      if (next) setStatus(next);
+      return false;
+    },
+    onRefresh: () => {
+      if (status !== 'open') return;
+      fetch(endpoints.waitHandle(message.wait_handle_id), { credentials: 'include' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((handle) => {
+          if (!handle) return;
+          const next = statusFromHandle(handle.status as string | undefined);
+          if (next) setStatus(next);
+        })
+        .catch(() => {
+          // Ignore transient reconnect fetch errors
+        });
+    },
+  });
 
   const isBusy = pending !== null;
 

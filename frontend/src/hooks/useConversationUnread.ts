@@ -14,8 +14,8 @@
 
 import { useEffect, useSyncExternalStore } from 'react';
 import type { Conversation, Project } from '../api/types';
-import { persistentWebSocket } from '../services/PersistentWebSocket';
 import { unreadStore } from '../store/unreadStore';
+import { useGlobalRealtimeSync } from './useRealtimeSync';
 
 export function useUnreadTracking(acknowledge: boolean): void {
   // An impersonating admin watches the owner's unread state without
@@ -24,19 +24,25 @@ export function useUnreadTracking(acknowledge: boolean): void {
     unreadStore.setAcknowledging(acknowledge);
   }, [acknowledge]);
 
-  useEffect(() => {
-    const unsubscribe = persistentWebSocket.onGlobalEvent((event) => {
-      if (event.type !== 'conversation_unread_changed') return;
-      if (typeof event.conversation_id !== 'string') return;
+  useGlobalRealtimeSync({
+    onEvent: (event) => {
+      if (event.type !== 'conversation_unread_changed') return false;
+      if (typeof event.conversation_id !== 'string') return false;
       unreadStore.merge(
         event.conversation_id, event.unread_seq, event.read_seq, event.project_id,
       );
-    });
+      return false;
+    },
+    onRefresh: () => {
+      unreadStore.acknowledgeViewed();
+    },
+  });
+
+  useEffect(() => {
     const onFocusChange = () => unreadStore.acknowledgeViewed();
     window.addEventListener('focus', onFocusChange);
     document.addEventListener('visibilitychange', onFocusChange);
     return () => {
-      unsubscribe();
       window.removeEventListener('focus', onFocusChange);
       document.removeEventListener('visibilitychange', onFocusChange);
     };

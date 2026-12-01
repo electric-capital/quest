@@ -60,7 +60,7 @@ import type {
 } from '../api/types';
 import { suggestionCountKind } from '../hooks/usePendingSuggestionCounts';
 import { useSuggestionListFocus } from '../hooks/useSuggestionListFocus';
-import { persistentWebSocket } from '../services/PersistentWebSocket';
+import { useGlobalRealtimeSync } from '../hooks/useRealtimeSync';
 import { formatRelativeTimestamp } from '../utils/formatters';
 import { DOC_NOTE_LABELS, DocTitleLink, MemorySuggestionRow } from './MemorySuggestionRow';
 import type { MemorySuggestionRowStateProps } from './MemorySuggestionRow';
@@ -346,14 +346,14 @@ export function MemoryInbox({ onGoToConversation, onOpenDoc }: MemoryInboxProps)
     void loadMoreResolved(null, true);
   }, [loadPending, loadMoreResolved]);
 
-  // A suggestion registered mid-turn or resolved from another tab: the
-  // per-user globals carry the user's new totals, so re-read the open list.
-  useEffect(() => {
-    return persistentWebSocket.onGlobalEvent((event) => {
-      if (!suggestionCountKind(event.type)) return;
+  // A suggestion registered mid-turn, resolved from another tab, or missed
+  // across a WS disconnect: re-read the open list.
+  useGlobalRealtimeSync({
+    onEvent: (event) => Boolean(suggestionCountKind(event.type)),
+    onRefresh: () => {
       void loadPending();
-    });
-  }, [loadPending]);
+    },
+  });
 
   // Infinite scroll: the sentinel under the reviewed list asks for the next
   // page whenever it scrolls into view (clipped by the inbox's scroll pane,

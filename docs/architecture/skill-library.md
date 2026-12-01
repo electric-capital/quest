@@ -459,7 +459,7 @@ A "+ Skill" button appears under the message input box in `Composer.tsx`. Clicki
 
 ### Backend Flow
 
-1. Frontend sends a `send_message` op on the persistent WS with a `skill_ids` array (see `WebSocketSendMessage` in `frontend/src/api/types.ts`)
+1. Frontend sends a `send_message` op on the persistent WS with a `skill_ids` array (see `SendMessageOp` in `frontend/src/api/wsTypes.ts`)
 2. `chat/realtime/socket.py:_handle_send_message` extracts `skill_ids` from the payload and forwards them to `_run_send_message`, which passes them through to `run_conversation_turn()`
 3. `run_conversation_turn()` in `chat/gemini_api/conversation.py` resolves the skill contents via `get_accessible_skills_by_ids(user_id, skill_ids)` from `db/skill_store.py`
 4. Resolved skill content is built as `### {name}\n{content}` blocks joined by double newlines

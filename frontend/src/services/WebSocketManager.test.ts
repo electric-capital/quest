@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => {
   return {
     handlers,
     send: vi.fn<(payload: Envelope) => boolean>(() => true),
+    retain: vi.fn<(conversationId: string) => void>(),
+    unsubscribe: vi.fn<(conversationId: string) => void>(),
     notify: vi.fn<(title: string) => void>(),
     emit(conversationId: string, event: Envelope) {
       for (const h of Array.from(handlers.get(conversationId) ?? [])) h(event);
@@ -31,6 +33,8 @@ const mocks = vi.hoisted(() => {
 vi.mock('./PersistentWebSocket', () => ({
   persistentWebSocket: {
     send: (payload: Envelope) => mocks.send(payload),
+    retain: (conversationId: string) => mocks.retain(conversationId),
+    unsubscribe: (conversationId: string) => mocks.unsubscribe(conversationId),
     onConversationEvent: (conversationId: string, handler: Handler) => {
       let set = mocks.handlers.get(conversationId);
       if (!set) {
@@ -92,6 +96,8 @@ describe('webSocketManager send receipts', () => {
     vi.useFakeTimers();
     mocks.send.mockReset();
     mocks.send.mockImplementation(() => true);
+    mocks.retain.mockReset();
+    mocks.unsubscribe.mockReset();
     mocks.notify.mockReset();
     mocks.handlers.clear();
   });
@@ -211,7 +217,7 @@ describe('webSocketManager send receipts', () => {
     const { id, sendId } = seed();
     send(id, sendId);
 
-    mocks.emit(id, { type: 'send_message_rejected', conversation_id: id, reason: 'busy' });
+    mocks.emit(id, { type: 'send_message_rejected', conversation_id: id, reason: 'already_running' });
 
     expect(bubble(id, sendId)).toBeUndefined();
     expect(conversationStore.getConversation(id).messages).toEqual([]);
@@ -219,6 +225,25 @@ describe('webSocketManager send receipts', () => {
     expect(conversationStore.getConversation(id).error).toMatch(/already in progress/);
     vi.advanceTimersByTime(ACK_TIMEOUT_MS);
     expect(conversationStore.getConversation(id).messages).toEqual([]);
+  });
+
+  it('surfaces distinct error copy and server message for all send_message_rejected reasons', () => {
+    const cases: Array<[Envelope, RegExp]> = [
+      [{ reason: 'read_only_conversation' }, /read-only/i],
+      [{ reason: 'user_not_found' }, /account could not be found/i],
+      [{ reason: 'autoproject_run_start_failed' }, /AutoProject run/i],
+      [{ reason: 'attachments_unsupported_during_resume' }, /Pasted images/i],
+      [{ reason: 'expensive_resume_unacknowledged' }, /expensive/i],
+      [{ reason: 'autoproject_run_single_message', message: 'An AutoProject run accepts only one prompt.' }, /accepts only one prompt/i],
+      [{ reason: 'custom_unknown_code' }, /custom_unknown_code/],
+    ];
+    for (const [extra, pattern] of cases) {
+      const { id, sendId } = seed();
+      send(id, sendId);
+      mocks.emit(id, { type: 'send_message_rejected', conversation_id: id, ...extra });
+      expect(conversationStore.getConversation(id).error).toMatch(pattern);
+      expect(conversationStore.isStreaming(id)).toBe(false);
+    }
   });
 
   it('finishes the run on send_message_finished and notifies only on a clean completion', () => {
@@ -237,6 +262,17 @@ describe('webSocketManager send receipts', () => {
       ['user', 'hello', undefined],
       ['assistant', 'answer', 6],
     ]);
+
+    // A clean completion with streamed output DOES fire the desktop notification
+    // and releases the retain hold taken when the buffer started.
+    const clean = seed();
+    send(clean.id, clean.sendId);
+    expect(mocks.retain).toHaveBeenCalledWith(clean.id);
+    mocks.emit(clean.id, { type: 'send_message_accepted', conversation_id: clean.id, seq: 1, client_send_id: clean.sendId });
+    mocks.emit(clean.id, { type: 'text_delta', conversation_id: clean.id, content: 'done' });
+    mocks.emit(clean.id, { type: 'send_message_finished', conversation_id: clean.id, interrupted: false, error: false });
+    expect(mocks.notify).toHaveBeenCalledTimes(1);
+    expect(mocks.unsubscribe).toHaveBeenCalledWith(clean.id);
   });
 });
 

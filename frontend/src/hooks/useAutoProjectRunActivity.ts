@@ -58,7 +58,8 @@
 
 import { useEffect, useState } from 'react';
 import { fetchConversationTail } from '../api/client';
-import { persistentWebSocket, type PersistentEvent } from '../services/PersistentWebSocket';
+import type { SubAgentToolUseEvent, WsConversationEvent } from '../api/wsTypes';
+import { persistentWebSocket } from '../services/PersistentWebSocket';
 
 export interface AutoProjectRunActivity {
   /** Short present-tense label of what the run is doing now, e.g. "Starting",
@@ -119,7 +120,7 @@ export function toolUseLabel(row: Row): string {
 }
 
 /** Label of a sub-agent's tool call (a transient `sub_agent_tool_use`). */
-function subAgentLabel(event: PersistentEvent): string {
+function subAgentLabel(event: SubAgentToolUseEvent): string {
   const what = str(event.intent_message) || toolWords(str(event.tool_name)) || 'working';
   return `Sub-agent: ${what}`;
 }
@@ -253,7 +254,7 @@ export function useAutoProjectRunActivity(conversationId: string | null): AutoPr
         });
     };
 
-    const handleEvent = (event: PersistentEvent) => {
+    const handleEvent = (event: WsConversationEvent) => {
       if (!active) return;
       switch (event.type) {
         case 'subscribed': {

@@ -7,6 +7,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { fetchProjects } from '../api/client';
 import type { Project } from '../api/types';
+import { persistentWebSocket } from '../services/PersistentWebSocket';
 import { useAuth } from './AuthContext';
 
 export interface ProjectsContextValue {
@@ -48,11 +49,14 @@ export function ProjectsProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  // Load projects once authenticated
+  // Load projects once authenticated and refresh on WS reconnect so per-project
+  // unread_conversations and project mutations stay current across drops.
   useEffect(() => {
-    if (isAuthenticated) {
-      loadProjects();
-    }
+    if (!isAuthenticated) return;
+    void loadProjects();
+    return persistentWebSocket.onReconnect?.(() => {
+      void loadProjects();
+    });
   }, [isAuthenticated, loadProjects]);
 
   const value = useMemo<ProjectsContextValue>(() => ({

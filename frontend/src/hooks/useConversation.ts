@@ -7,7 +7,7 @@ import { useSyncExternalStore, useCallback, useEffect, useRef, useState } from '
 import { conversationStore, type ConversationState } from '../store/conversationStore';
 import { unreadStore } from '../store/unreadStore';
 import { webSocketManager } from '../services/WebSocketManager';
-import { persistentWebSocket, type PersistentEvent } from '../services/PersistentWebSocket';
+import { persistentWebSocket, type WsConversationEvent } from '../services/PersistentWebSocket';
 import { newClientSendId } from '../services/sendAck';
 import {
   fetchConversation,
@@ -182,7 +182,6 @@ interface UseConversationResult {
   messages: MessageContent[];
   isStreaming: boolean;
   partialResponse: string;
-  streamingMessages: MessageContent[];
   error: string | null;
   stacktrace: string | undefined;
   isLoaded: boolean;
@@ -254,6 +253,16 @@ interface UseConversationResult {
  */
 export function useConversation(conversationId: string, options?: UseConversationOptions): UseConversationResult {
   const prevConversationIdRef = useRef<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const activeConversationIdRef = useRef<string>(conversationId);
+  activeConversationIdRef.current = conversationId;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [origin, setOrigin] = useState<ConversationOrigin>('web');
   const [subagentRun, setSubagentRun] = useState<SubagentRunInfo | null>(null);
   const [slackChannelId, setSlackChannelId] = useState<string | null>(null);
@@ -268,6 +277,16 @@ export function useConversation(conversationId: string, options?: UseConversatio
   // updated optimistically by the header's Rename / Archive actions.
   const [customName, setCustomName] = useState<string | null>(null);
   const [archived, setArchived] = useState(false);
+
+  // Pin this conversation while mounted so store LRU eviction never drops
+  // the currently viewed transcript.
+  useEffect(() => {
+    if (!conversationId) return;
+    conversationStore.pinConversation(conversationId);
+    return () => {
+      conversationStore.unpinConversation(conversationId);
+    };
+  }, [conversationId]);
 
   // Subscribe to the store using useSyncExternalStore
   const subscribe = useCallback(
@@ -313,15 +332,29 @@ export function useConversation(conversationId: string, options?: UseConversatio
     // ``ChatPanel`` doesn't fall back to the "Loading conversation..."
     // placeholder while the safety-net fetch is in flight.
     const alreadySeeded = state.isLoaded && state.messages.length === 0;
+    const targetId = conversationId;
+    const seq = ++loadSeqRef.current;
+    // Stale ONLY if the hook unmounted, switched to a different conversation,
+    // or started a newer load -- NOT when this same load toggles `isLoading`.
+    const isStale = () =>
+      !mountedRef.current
+      || activeConversationIdRef.current !== targetId
+      || seq !== loadSeqRef.current;
 
     async function loadConversation() {
       try {
         if (!alreadySeeded) {
-          conversationStore.setLoading(conversationId, true);
+          conversationStore.setLoading(targetId, true);
         }
-        conversationStore.clearError(conversationId);
+        conversationStore.clearError(targetId);
 
-        const response = await fetchConversation(conversationId);
+        const response = await fetchConversation(targetId);
+        if (isStale()) {
+          if (!conversationStore.getConversationSnapshot(targetId).isLoaded) {
+            conversationStore.setLoading(targetId, false);
+          }
+          return;
+        }
 
         // Convert messages to MessageContent format
         const convertedMessages = response.messages.map((msg) => ({
@@ -329,34 +362,38 @@ export function useConversation(conversationId: string, options?: UseConversatio
           type: (msg as unknown as { type?: string }).type || 'text',
         })) as unknown as MessageContent[];
 
-        conversationStore.setMessages(conversationId, convertedMessages);
+        conversationStore.setMessages(
+          targetId,
+          convertedMessages,
+          response.last_message_seq,
+        );
 
         // Seed pending wait handles before any later WS events can fire so
         // a ``wait_handle_resolved`` race during load still finds the row
         // in the store to remove.
         conversationStore.setPendingWaitHandles(
-          conversationId,
+          targetId,
           response.pending_wait_handles ?? [],
         );
 
         // Seed the expensive-resume verdict so the composer can block
         // behind the warning card on load.
         conversationStore.setExpensiveResume(
-          conversationId,
+          targetId,
           response.expensive_resume ?? null,
         );
 
         // Seed the suggested-memories bubble count.
         conversationStore.setPendingMemorySuggestions(
-          conversationId,
+          targetId,
           response.pending_memory_suggestions ?? 0,
         );
         conversationStore.setPendingProjectMemorySuggestions(
-          conversationId,
+          targetId,
           response.pending_project_memory_suggestions ?? 0,
         );
         conversationStore.setPendingDocNoteSuggestions(
-          conversationId,
+          targetId,
           response.pending_doc_note_suggestions ?? 0,
         );
 
@@ -364,28 +401,28 @@ export function useConversation(conversationId: string, options?: UseConversatio
         // mark so the next subscribe issues an up_to_date / catchup rather
         // than a fresh subscribe-from-zero.
         if (typeof response.last_message_seq === 'number') {
-          persistentWebSocket.setLastSeq(conversationId, response.last_message_seq);
+          persistentWebSocket.setLastSeq(targetId, response.last_message_seq);
         }
 
         // Unread state: once this conversation is on screen in a focused
         // window, the store acknowledges it as read.
-        unreadStore.merge(conversationId, response.unread_seq, response.read_seq);
+        unreadStore.merge(targetId, response.unread_seq, response.read_seq);
 
         // Hydrate sub-agent tool call data from persisted messages.
         // tool_result messages for agent_task / agent_task_parallel may carry
         // a sub_agent_tool_calls array that was saved alongside them.
-        hydrateSubAgentToolCalls(conversationId, convertedMessages);
+        hydrateSubAgentToolCalls(targetId, convertedMessages);
 
         // Hydrate context usage from the last stats message so the
         // context indicator works for previously loaded conversations.
-        hydrateContextUsage(conversationId, convertedMessages);
+        hydrateContextUsage(targetId, convertedMessages);
 
         // Hydrate the per-conversation model from the server response.
         // `response.model` is absent/null for conversations created with no
         // explicit model (e.g. Slack DMs where the user never set a default).
         setConversationModel(response.model ?? null);
         if (options?.onModelLoaded && response.model) {
-          options.onModelLoaded(conversationId, response.model, response.thinking_effort ?? null);
+          options.onModelLoaded(targetId, response.model, response.thinking_effort ?? null);
         }
 
         // Hydrate persisted per-conversation flags so the composer can render
@@ -396,7 +433,7 @@ export function useConversation(conversationId: string, options?: UseConversatio
 
         // Report the project_id back to the caller (for URL correction)
         if (options?.onProjectIdLoaded && response.project_id) {
-          options.onProjectIdLoaded(conversationId, response.project_id);
+          options.onProjectIdLoaded(targetId, response.project_id);
         }
 
         // Track origin so the composer can be locked for Slack-driven,
@@ -414,225 +451,227 @@ export function useConversation(conversationId: string, options?: UseConversatio
         setSlackChannelId(response.slack_channel_id ?? null);
         setSlackThreadTs(response.slack_thread_ts ?? null);
         setSlackTeamId(response.slack_team_id ?? null);
-        setLoadedAutoProject({ conversationId, autoprojectId: response.autoproject_id ?? null });
+        setLoadedAutoProject({ conversationId: targetId, autoprojectId: response.autoproject_id ?? null });
         if (options?.onOriginLoaded) {
-          options.onOriginLoaded(conversationId, nextOrigin);
+          options.onOriginLoaded(targetId, nextOrigin);
         }
 
         // Hydrate loaded skills from the server
         if (options?.onLoadedSkills) {
           try {
-            const loadedSkillsResp = await fetchConversationLoadedSkills(conversationId);
-            options.onLoadedSkills(conversationId, loadedSkillsResp.skill_ids);
+            const loadedSkillsResp = await fetchConversationLoadedSkills(targetId);
+            if (!isStale()) {
+              options.onLoadedSkills(targetId, loadedSkillsResp.skill_ids);
+            }
           } catch {
             // Non-fatal: loaded skills state will just be empty
           }
         }
       } catch (err) {
-        if (err instanceof ApiClientError) {
-          conversationStore.setError(conversationId, err.message);
-        } else {
-          conversationStore.setError(conversationId, 'Failed to load conversation');
+        if (isStale()) {
+          if (!conversationStore.getConversationSnapshot(targetId).isLoaded) {
+            conversationStore.setLoading(targetId, false);
+          }
+          return;
         }
-        conversationStore.setLoading(conversationId, false);
+        if (err instanceof ApiClientError) {
+          conversationStore.setError(targetId, err.message);
+        } else {
+          conversationStore.setError(targetId, 'Failed to load conversation');
+        }
+        conversationStore.setLoading(targetId, false);
       }
     }
 
-    loadConversation();
+    void loadConversation();
   }, [conversationId, state.isLoaded, state.isLoading]);
 
-  // Persistent WS: subscribe for the active conversation lifetime, watch
-  // for ``message_appended`` events, and incrementally fetch the new tail
-  // (or full refetch on ``resync``). The subscribe -> server -> bus path
-  // handles dedup; the persistent socket forwards events at most once per
-  // connection. The singleton owns the periodic refresh timer that keeps
-  // the server-side TTL alive while this hook holds a subscription, so we
-  // do not unsubscribe on cleanup -- a quick tab switch back finds the
-  // server-side channel still live and any in-flight ``text_delta`` events
-  // already buffered in WebSocketManager.
+  // Persistent WS: subscribe for the mounted conversation lifetime, watch
+  // for `message_appended` events with coalesced tail-fetching anchored on
+  // `lastAppliedSeq` (so batched/skipped seqs are never lost), unify both
+  // `resync` paths, reconcile on WS reconnect, and release the subscription
+  // on cleanup (while streaming, WebSocketManager holds its own `retain` so
+  // switching away mid-stream keeps receiving live deltas until completion).
   useEffect(() => {
     if (!conversationId) return;
-    persistentWebSocket.subscribe(conversationId);
 
+    let active = true;
+    let tailFetching = false;
+    let tailDirty = false;
+    let resyncFetching = false;
+    let resyncDirty = false;
+
+    const applyIncomingRows = (rows: MessageContent[]) => {
+      if (rows.length === 0) return;
+      const toInsert: MessageContent[] = [];
+      for (const m of rows) {
+        const role = (m as unknown as { role?: string }).role;
+        if (role === 'user' && conversationStore.reconcileOptimisticUserMessage(conversationId, m)) {
+          continue;
+        }
+        toInsert.push(m);
+      }
+      conversationStore.insertMessagesBySeq(conversationId, toInsert);
+      hydrateSubAgentToolCalls(conversationId, rows);
+      hydrateContextUsage(conversationId, rows);
+      mergePendingWaits(conversationId, deriveActionRequestPendingWaits(rows));
+    };
+
+    const pumpTail = () => {
+      if (!active) return;
+      if (tailFetching) {
+        tailDirty = true;
+        return;
+      }
+      tailFetching = true;
+      const afterSeq = conversationStore.getLastAppliedSeq(conversationId);
+      fetchConversationTail(conversationId, afterSeq)
+        .then((resp) => {
+          if (!active) return;
+          const newMessages = (resp.messages || []).map((m) => ({
+            ...(m as Record<string, unknown>),
+            type: ((m as Record<string, unknown>).type as string | undefined) || 'text',
+          })) as unknown as MessageContent[];
+          applyIncomingRows(newMessages);
+          if (typeof resp.last_message_seq === 'number') {
+            conversationStore.advanceLastAppliedSeq(conversationId, resp.last_message_seq);
+            persistentWebSocket.setLastSeq(conversationId, resp.last_message_seq);
+          }
+        })
+        .catch(() => {
+          // Silently ignore tail-fetch errors; the next event or a
+          // reconnect / reload recovers the missing tail.
+        })
+        .finally(() => {
+          tailFetching = false;
+          if (active && tailDirty) {
+            tailDirty = false;
+            pumpTail();
+          }
+        });
+    };
+
+    const resyncConversation = () => {
+      if (!active) return;
+      if (resyncFetching) {
+        resyncDirty = true;
+        return;
+      }
+      resyncFetching = true;
+      fetchConversation(conversationId)
+        .then((full) => {
+          if (!active) return;
+          const converted = full.messages.map((msg) => ({
+            ...msg,
+            type: (msg as unknown as { type?: string }).type || 'text',
+          })) as unknown as MessageContent[];
+          conversationStore.setMessages(
+            conversationId,
+            converted,
+            full.last_message_seq,
+          );
+          if (typeof full.last_message_seq === 'number') {
+            persistentWebSocket.setLastSeq(conversationId, full.last_message_seq);
+          }
+          unreadStore.merge(conversationId, full.unread_seq, full.read_seq);
+          hydrateSubAgentToolCalls(conversationId, converted);
+          hydrateContextUsage(conversationId, converted);
+          conversationStore.setPendingWaitHandles(
+            conversationId,
+            full.pending_wait_handles ?? [],
+          );
+          conversationStore.setExpensiveResume(
+            conversationId,
+            full.expensive_resume ?? null,
+          );
+          // Suggestion counts ride on non-durable globals that a dropped
+          // socket loses, so a resync re-reads all three too.
+          conversationStore.setPendingMemorySuggestions(
+            conversationId,
+            full.pending_memory_suggestions ?? 0,
+          );
+          conversationStore.setPendingProjectMemorySuggestions(
+            conversationId,
+            full.pending_project_memory_suggestions ?? 0,
+          );
+          conversationStore.setPendingDocNoteSuggestions(
+            conversationId,
+            full.pending_doc_note_suggestions ?? 0,
+          );
+        })
+        .catch(() => {
+          // Silently ignore; next event or reload recovers.
+        })
+        .finally(() => {
+          resyncFetching = false;
+          if (active && resyncDirty) {
+            resyncDirty = false;
+            resyncConversation();
+          }
+        });
+    };
+
+    // Attach the handler BEFORE subscribing so a synchronous/fast ack is
+    // never missed.
     const unsubscribe = persistentWebSocket.onConversationEvent(
       conversationId,
-      (event: PersistentEvent) => {
-        const type = event.type as string | undefined;
-        if (type === 'message_appended') {
-          // Fire-and-forget tail fetch. The server-side seq is already
-          // tracked in the singleton so a follow-up subscribe (e.g. after
-          // a tab refresh) starts in catchup mode.
-          const lastKnown = persistentWebSocket.getLastSeq(conversationId);
-          fetchConversationTail(conversationId, lastKnown - 1)
-            .then((resp) => {
-              const newMessages = (resp.messages || []).map((m) => ({
-                ...(m as Record<string, unknown>),
-                type: ((m as Record<string, unknown>).type as string | undefined) || 'text',
-              })) as unknown as MessageContent[];
-              if (newMessages.length === 0) return;
-
-              // Two tail-fetches racing (seq=N and seq=N+1) can resolve in
-              // either order; insert by seq so the rendered list stays in
-              // disk order regardless of which fetch lands first.
-              const toInsert: MessageContent[] = [];
-              for (const m of newMessages) {
-                const role = (m as unknown as { role?: string }).role;
-                if (role === 'user' && conversationStore.reconcileOptimisticUserMessage(conversationId, m)) {
-                  continue;
-                }
-                toInsert.push(m);
-              }
-              conversationStore.insertMessagesBySeq(conversationId, toInsert);
-
-              if (typeof resp.last_message_seq === 'number') {
-                persistentWebSocket.setLastSeq(conversationId, resp.last_message_seq);
-              }
-
-              // Sub-agent tree may have grown; re-hydrate from the
-              // freshly-fetched messages.
-              hydrateSubAgentToolCalls(conversationId, newMessages);
-              hydrateContextUsage(conversationId, newMessages);
-              mergePendingWaits(
-                conversationId,
-                deriveActionRequestPendingWaits(newMessages),
-              );
-            })
-            .catch(() => {
-              // Silently ignore tail-fetch errors; the next event or a
-              // page reload recovers the missing tail.
-            });
-        } else if (type === 'subscribed') {
+      (event: WsConversationEvent) => {
+        if (!active) return;
+        if (event.type === 'message_appended') {
+          if (
+            typeof event.seq === 'number'
+            && event.seq <= conversationStore.getLastAppliedSeq(conversationId)
+          ) {
+            return;
+          }
+          pumpTail();
+        } else if (event.type === 'subscribed') {
           // Reconcile the streaming/stop state with the server's
-          // ``run_active`` verdict first: a run that ended (or started)
+          // `run_active` verdict first: a run that ended (or started)
           // while this tab's socket was down never delivered its
           // transient lifecycle envelope, and this ack is the only
           // signal that replaces it.
           webSocketManager.syncRunState(conversationId, event.run_active);
 
           // The ack also carries the unread seqs, covering a
-          // ``conversation_unread_changed`` published while the socket
+          // `conversation_unread_changed` published while the socket
           // was down.
           unreadStore.merge(conversationId, event.unread_seq, event.read_seq);
 
-          // Server may answer ``catchup`` with embedded message bodies.
-          // Apply them directly without a refetch.
-          const mode = event.mode as string | undefined;
-          if (mode === 'catchup' && Array.isArray(event.messages)) {
-            const fresh = (event.messages as Array<Record<string, unknown>>).map((m) => ({
+          if (event.mode === 'catchup' && Array.isArray(event.messages)) {
+            const fresh = event.messages.map((m) => ({
               ...m,
               type: (m.type as string | undefined) || 'text',
             })) as unknown as MessageContent[];
-            const toInsert: MessageContent[] = [];
-            for (const m of fresh) {
-              // Same optimistic-reconcile path as the message_appended branch
-              // -- a catchup after reconnect can deliver the user message
-              // right alongside the still-unstamped optimistic bubble.
-              const role = (m as unknown as { role?: string }).role;
-              if (role === 'user' && conversationStore.reconcileOptimisticUserMessage(conversationId, m)) {
-                continue;
-              }
-              toInsert.push(m);
+            applyIncomingRows(fresh);
+            if (typeof event.current_seq === 'number') {
+              conversationStore.advanceLastAppliedSeq(conversationId, event.current_seq);
             }
-            conversationStore.insertMessagesBySeq(conversationId, toInsert);
-            hydrateSubAgentToolCalls(conversationId, fresh);
-            hydrateContextUsage(conversationId, fresh);
-            mergePendingWaits(
-              conversationId,
-              deriveActionRequestPendingWaits(fresh),
-            );
-          } else if (mode === 'resync') {
-            // Force a fresh hydrate of the conversation -- the server
-            // can't serve a catchup window from the buffer.
-            void (async () => {
-              try {
-                const full = await fetchConversation(conversationId);
-                const converted = full.messages.map((msg) => ({
-                  ...msg,
-                  type: (msg as unknown as { type?: string }).type || 'text',
-                })) as unknown as MessageContent[];
-                conversationStore.setMessages(conversationId, converted);
-                if (typeof full.last_message_seq === 'number') {
-                  persistentWebSocket.setLastSeq(conversationId, full.last_message_seq);
-                }
-                hydrateSubAgentToolCalls(conversationId, converted);
-                hydrateContextUsage(conversationId, converted);
-                conversationStore.setPendingWaitHandles(
-                  conversationId,
-                  full.pending_wait_handles ?? [],
-                );
-                conversationStore.setExpensiveResume(
-                  conversationId,
-                  full.expensive_resume ?? null,
-                );
-                // The suggestion count rides on non-durable globals that a
-                // dropped socket loses, so a resync re-reads it too.
-                conversationStore.setPendingMemorySuggestions(
-                  conversationId,
-                  full.pending_memory_suggestions ?? 0,
-                );
-                conversationStore.setPendingProjectMemorySuggestions(
-                  conversationId,
-                  full.pending_project_memory_suggestions ?? 0,
-                );
-                conversationStore.setPendingDocNoteSuggestions(
-                  conversationId,
-                  full.pending_doc_note_suggestions ?? 0,
-                );
-              } catch {
-                // Silently ignore; next event or reload recovers.
-              }
-            })();
+          } else if (event.mode === 'resync') {
+            resyncConversation();
           }
-        } else if (type === 'resume_started') {
-          // A headless wait-handle resume (the continuation after an
-          // action-request Approve / Revise / Deny) started streaming on
-          // this conversation. Enter the same streaming state as a local
-          // send so the composer shows the stop button instead of
-          // accepting a doomed second send; the resume's
-          // ``send_message_finished`` ends it through the normal path.
+        } else if (event.type === 'resume_started') {
           webSocketManager.attachToResumeStream(conversationId);
-        } else if (type === 'resync') {
-          // Server-emitted forced resync (post-subscribe overflow). Same
-          // recovery path as ``subscribed`` with mode=resync.
-          void (async () => {
-            try {
-              const full = await fetchConversation(conversationId);
-              const converted = full.messages.map((msg) => ({
-                ...msg,
-                type: (msg as unknown as { type?: string }).type || 'text',
-              })) as unknown as MessageContent[];
-              conversationStore.setMessages(conversationId, converted);
-              if (typeof full.last_message_seq === 'number') {
-                persistentWebSocket.setLastSeq(conversationId, full.last_message_seq);
-              }
-              hydrateSubAgentToolCalls(conversationId, converted);
-              hydrateContextUsage(conversationId, converted);
-              conversationStore.setPendingWaitHandles(
-                conversationId,
-                full.pending_wait_handles ?? [],
-              );
-              conversationStore.setPendingMemorySuggestions(
-                conversationId,
-                full.pending_memory_suggestions ?? 0,
-              );
-              conversationStore.setPendingProjectMemorySuggestions(
-                conversationId,
-                full.pending_project_memory_suggestions ?? 0,
-              );
-              conversationStore.setPendingDocNoteSuggestions(
-                conversationId,
-                full.pending_doc_note_suggestions ?? 0,
-              );
-            } catch {
-              // ignore
-            }
-          })();
+        } else if (event.type === 'resync') {
+          resyncConversation();
         }
       },
     );
 
+    persistentWebSocket.subscribe(conversationId);
+
+    // Non-seq state (pending wait handles, in-place resolved cards, and
+    // suggestion counts) rides on global events that are not replayed across
+    // disconnects; reconcile on reconnect (coalesced with any `resync` ack).
+    const unsubscribeReconnect = persistentWebSocket.onReconnect?.(() => {
+      resyncConversation();
+    });
+
     return () => {
+      active = false;
       unsubscribe();
+      unsubscribeReconnect?.();
+      persistentWebSocket.unsubscribe?.(conversationId);
     };
   }, [conversationId]);
 
@@ -781,7 +820,6 @@ export function useConversation(conversationId: string, options?: UseConversatio
     messages: state.messages,
     isStreaming: state.isStreaming,
     partialResponse: state.partialResponse,
-    streamingMessages: state.streamingMessages,
     error: state.error,
     stacktrace: state.stacktrace,
     isLoaded: state.isLoaded,

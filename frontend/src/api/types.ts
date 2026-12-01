@@ -15,7 +15,7 @@ export interface Conversation {
   thinking_effort?: string | null;
   archived?: boolean;
   custom_name?: string | null;
-  origin?: 'web' | 'slack' | 'user_subagent' | 'inference_api';
+  origin?: ConversationOrigin;
   slack_channel_id?: string;
   slack_thread_ts?: string;
   slack_team_id?: string;
@@ -26,8 +26,8 @@ export interface Conversation {
 }
 
 /** A composer attachment ref returned by the upload-composer-attachments
- *  endpoint. Carried on ``WebSocketSendMessage.attachments`` and persisted
- *  on the user-message row so the transcript can render thumbnails. */
+ *  endpoint. Carried on ``SendMessageOp.attachments`` (`api/wsTypes.ts`) and
+ *  persisted on the user-message row so the transcript can render thumbnails. */
 export interface ComposerAttachmentRef {
   attachment_id: string;
   filename: string;
@@ -636,59 +636,11 @@ export interface CreateConversationResponse {
    *  prime its persistent-WS subscribe with a usable last_seq. */
   last_message_seq?: number;
   /** Always "web" for the FE-driven create endpoints. */
-  origin?: 'web' | 'slack' | 'user_subagent' | 'inference_api';
+  origin?: ConversationOrigin;
   /** Set on the project-conversation create endpoint; null otherwise. */
   project_id?: string | null;
   /** Always null for a fresh conversation -- model is locked at first message. */
   model?: string | null;
-}
-
-export interface StreamEvent {
-  // Type can be various values from the backend
-  type?: 'text' | 'tool_use' | 'tool_result' | 'message' | 'init' | 'result'
-       | 'stats' | 'action_request' | 'connect_request'
-       | 'sub_agent_tool_use' | 'sub_agent_tool_result' | 'sub_agent_finished'
-       | 'conversation_updated';
-  content?: string;
-  // Stats fields (for type: 'stats')
-  stats?: UsageStats;
-  text?: string;
-  error?: string;
-  stacktrace?: string;
-  // For message type
-  role?: 'user' | 'assistant';
-  delta?: boolean;
-  // Tool use fields
-  tool_name?: string;
-  tool_input?: Record<string, unknown>;
-  parameters?: Record<string, unknown>;  // Backend sends 'parameters' not 'tool_input'
-  tool_id?: string;
-  // Tool result fields
-  tool_output?: string;
-  output?: string;  // Backend sometimes sends 'output' not 'tool_output'
-  status?: string;
-  // Intent message for tool calls
-  intent_message?: string;
-  // Confirm action fields
-  action_type?: string;
-  payload?: Record<string, unknown>;
-  // Action request fields
-  request_id?: number;
-  request_type?: string;
-  params?: Record<string, unknown>;
-  reasoning?: string;
-  display_name?: string;
-  preview_fields?: PreviewField[];
-  approve_label?: string;
-  resolved_label?: string;
-  summary_snippet?: string;
-  wait_handle_id?: string;
-  // Sub-agent tool call fields
-  parent_tool_id?: string;
-  agent_name?: string;
-  // Conversation updated fields
-  conversation_id?: string;
-  custom_name?: string;
 }
 
 export interface ListConversationsResponse {
@@ -703,24 +655,6 @@ export interface ApiError {
   error: string;
   message: string;
   stacktrace?: string;
-}
-
-export interface WebSocketSendMessage {
-  message: string;
-  timezone?: string;
-  model?: string;
-  /** Thinking level picked for ``model`` (one of its thinking_efforts);
-   *  omitted = the model's default. */
-  thinking_effort?: string;
-  skill_ids?: string[];
-  /** Per-conversation flags selected via the composer Flags popover.
-   *  Honored on the first message only (out-of-band of the %%flags line). */
-  flags?: string[];
-  attachments?: ComposerAttachmentRef[];
-  /** Workspace-relative names of generic files attached to THIS message
-   *  (uploaded out-of-band to /files/upload before the send). Surfaced in the
-   *  triggering turn's <message_metadata> block; bytes do not ride the frame. */
-  attached_filenames?: string[];
 }
 
 /** Response shape for ``POST /conversations/:id/composer-attachments``. */

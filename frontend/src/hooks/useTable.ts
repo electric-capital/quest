@@ -21,7 +21,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getTable } from '../api/tablesApi';
 import { ApiClientError, describeRequestError } from '../api/request';
 import type { TableDetail, TableListRow } from '../api/types';
-import { persistentWebSocket } from '../services/PersistentWebSocket';
+import { useGlobalRealtimeSync } from './useRealtimeSync';
 
 /** The payload of one `table_changed` event for the open table. */
 export interface TableChangedEvent {
@@ -203,10 +203,10 @@ export function useTable(tableId: string | null): TableView {
     [tableId, commit, refresh],
   );
 
-  useEffect(() => {
-    if (tableId === null) return;
-    return persistentWebSocket.onGlobalEvent((event) => {
-      if (event.type !== 'table_changed' || event.table_id !== tableId) return;
+  useGlobalRealtimeSync({
+    enabled: tableId !== null,
+    onEvent: (event) => {
+      if (event.type !== 'table_changed' || event.table_id !== tableId) return false;
       const change: TableChangedEvent = {
         table_id: tableId,
         updated_at: typeof event.updated_at === 'string' ? event.updated_at : null,
@@ -228,8 +228,21 @@ export function useTable(tableId: string | null): TableView {
         if (pendingSeqRef.current !== null) dirtyRef.current = true;
         else void refresh();
       }
-    });
-  }, [tableId, refresh]);
+      return false;
+    },
+    onRefresh: () => {
+      if (tableId === null) return;
+      // On WS reconnect, refresh table metadata AND bump changeSeq so
+      // `useTableRows` re-queries rows that may have changed while offline.
+      setChanges((prev) =>
+        prev.id === tableId
+          ? { id: tableId, seq: prev.seq + 1, last: prev.last }
+          : { id: tableId, seq: 1, last: null },
+      );
+      if (pendingSeqRef.current !== null) dirtyRef.current = true;
+      else void refresh();
+    },
+  });
 
   const current = tableId !== null && state.id === tableId ? state : EMPTY;
   const currentChanges = tableId !== null && changes.id === tableId ? changes : NO_CHANGES;

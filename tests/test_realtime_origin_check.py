@@ -134,7 +134,7 @@ def test_real_handshake_same_origin_connects_and_cross_origin_is_closed(
     # TestClient's Host is "testserver".
     with client.websocket_connect(path, headers={"Origin": "http://testserver"}) as ws:
         ws.send_json({"op": "ping"})
-        assert ws.receive_json() == {"type": "pong"}
+        assert ws.receive_json() == {"channel": "global", "type": "pong"}
 
     with client.websocket_connect(
         path, headers={"Origin": "http://evil.testserver"},

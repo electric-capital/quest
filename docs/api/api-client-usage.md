@@ -12,7 +12,8 @@ The browser authenticates only with the session cookie (`COOKIE_NAME` in `auth/c
 |------|-------------|
 | `frontend/src/api/client.ts` | One function per backend REST endpoint |
 | `frontend/src/api/request.ts` | Shared JSON request wrapper (`apiGet` / `apiPost` / `apiPut` / `apiDelete`, `withQuery`, `handleErrorResponse`) and the `ApiClientError` class every `client.ts` function is built on |
-| `frontend/src/api/types.ts` | Request and response types, including the socket envelopes (`StreamEvent`, `WebSocketSendMessage`) and message content (`MessageContent`) |
+| `frontend/src/api/types.ts` | REST request/response types and message content (`MessageContent`) |
+| `frontend/src/api/wsTypes.ts` | Typed WebSocket client ops (`WsClientOp`, `SendMessageOp`) and discriminated server event unions (`WsGlobalEvent`, `WsConversationEvent`) mirroring `chat/realtime/protocol.py` |
 | `frontend/src/api/config.ts` | The `endpoints` URL builders, including the `ws://` / `wss://` socket URL |
 | `frontend/src/api/fileApi.ts`, `frontend/src/api/docsApi.ts`, `frontend/src/api/projectDbApi.ts` | Clients for the workspace file routes, Quest Docs (doc notes and their suggestion review included) and project tables (see [Frontend Architecture -- Right Panel](../architecture/frontend.md#right-panel-file-browser-and-project-tables)) |
 | `frontend/src/services/PersistentWebSocket.ts`, `frontend/src/services/WebSocketManager.ts` | The single multiplexed socket and the shim that routes its events into the conversation store |

@@ -382,18 +382,181 @@ def make_wait_handle_resolved(
 
 
 # ---------------------------------------------------------------------------
-# Per-conversation durable events (Phase 2)
+# Per-conversation events (bus.publish_to_conversation stamps channel="conversation")
 # ---------------------------------------------------------------------------
 
 
 def make_message_appended(conversation_id: str, seq: int) -> dict[str, Any]:
     """Envelope for ``message_appended``.
 
-    Carries only ``{seq, conversation_id}`` -- clients REST-fetch the new
-    tail. Phase 3 may switch to pushing full bodies.
+    Carries ``{type, conversation_id, seq}`` -- clients REST-fetch the new
+    tail; ``bus.publish_to_conversation`` stamps ``channel="conversation"``.
     """
     return {
         "type": "message_appended",
         "conversation_id": conversation_id,
         "seq": seq,
     }
+
+
+def make_subscribed(
+    conversation_id: str,
+    *,
+    current_seq: int,
+    run_active: bool,
+    unread_seq: int,
+    read_seq: int,
+    mode: str,
+    reason: Optional[str] = None,
+    messages: Optional[list[dict[str, Any]]] = None,
+) -> dict[str, Any]:
+    envelope: dict[str, Any] = {
+        "channel": "conversation",
+        "type": "subscribed",
+        "conversation_id": conversation_id,
+        "current_seq": current_seq,
+        "run_active": run_active,
+        "unread_seq": unread_seq,
+        "read_seq": read_seq,
+        "mode": mode,
+    }
+    if reason is not None:
+        envelope["reason"] = reason
+    if messages is not None:
+        envelope["messages"] = messages
+    return envelope
+
+
+def make_unsubscribed(conversation_id: str) -> dict[str, Any]:
+    return {
+        "channel": "conversation",
+        "type": "unsubscribed",
+        "conversation_id": conversation_id,
+    }
+
+
+def make_subscription_expired(conversation_id: str) -> dict[str, Any]:
+    return {
+        "channel": "conversation",
+        "type": "subscription_expired",
+        "conversation_id": conversation_id,
+    }
+
+
+def make_resync(conversation_id: str, reason: str) -> dict[str, Any]:
+    return {
+        "channel": "conversation",
+        "type": "resync",
+        "conversation_id": conversation_id,
+        "reason": reason,
+    }
+
+
+def make_resume_started(conversation_id: str) -> dict[str, Any]:
+    return {
+        "channel": "conversation",
+        "type": "resume_started",
+        "conversation_id": conversation_id,
+    }
+
+
+def make_send_message_accepted(
+    conversation_id: str,
+    seq: int,
+    *,
+    client_send_id: Optional[str] = None,
+) -> dict[str, Any]:
+    envelope: dict[str, Any] = {
+        "channel": "conversation",
+        "type": "send_message_accepted",
+        "conversation_id": conversation_id,
+        "seq": seq,
+    }
+    if client_send_id:
+        envelope["client_send_id"] = client_send_id
+    return envelope
+
+
+def make_send_message_rejected(
+    conversation_id: str,
+    reason: str,
+    *,
+    message: Optional[str] = None,
+    active_run: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    envelope: dict[str, Any] = {
+        "channel": "conversation",
+        "type": "send_message_rejected",
+        "conversation_id": conversation_id,
+        "reason": reason,
+    }
+    if message is not None:
+        envelope["message"] = message
+    if active_run is not None:
+        envelope["active_run"] = active_run
+    return envelope
+
+
+def make_send_message_finished(
+    conversation_id: str,
+    *,
+    interrupted: bool = False,
+    error: bool = False,
+) -> dict[str, Any]:
+    return {
+        "channel": "conversation",
+        "type": "send_message_finished",
+        "conversation_id": conversation_id,
+        "interrupted": interrupted,
+        "error": error,
+    }
+
+
+def make_stop_acknowledged(conversation_id: str) -> dict[str, Any]:
+    return {
+        "channel": "conversation",
+        "type": "stop_acknowledged",
+        "conversation_id": conversation_id,
+    }
+
+
+def make_text_delta(conversation_id: str, content: str) -> dict[str, Any]:
+    return {
+        "channel": "conversation",
+        "type": "text_delta",
+        "conversation_id": conversation_id,
+        "content": content,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Connection control frames (channel = "global" or "conversation")
+# ---------------------------------------------------------------------------
+
+
+def make_ping() -> dict[str, Any]:
+    return {"channel": "global", "type": "ping"}
+
+
+def make_pong() -> dict[str, Any]:
+    return {"channel": "global", "type": "pong"}
+
+
+def make_ws_error(
+    *,
+    code: int,
+    error: str,
+    message: Optional[str] = None,
+    conversation_id: Optional[str] = None,
+) -> dict[str, Any]:
+    envelope: dict[str, Any] = {
+        "channel": "conversation" if conversation_id else "global",
+        "type": "error",
+        "code": code,
+        "error": error,
+    }
+    if message is not None:
+        envelope["message"] = message
+    if conversation_id is not None:
+        envelope["conversation_id"] = conversation_id
+    return envelope

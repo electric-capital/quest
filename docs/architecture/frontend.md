@@ -53,7 +53,7 @@ If the user switches away mid-run, the server-side subscription stays live and `
 
 A Map of `ConversationState` by conversation id, created on demand so readers never null-check. `getConversationSnapshot(id)` returns that conversation's own state object, which changes only when that conversation does; `useConversation` hands it to `useSyncExternalStore`, so a component watching one conversation skips the re-renders other conversations' deltas would cause. The merge rules (`insertMessagesBySeq`, `finalizeStreamingTextInPlace`) are in [Realtime -- Optimistic Reconciliation](realtime.md#optimistic-reconciliation) and [Realtime -- Streaming-to-Finalized Swap](realtime.md#streaming-to-finalized-swap).
 
-Live run state is `partialResponse` plus the sub-agent maps (`subAgentToolCalls`, and `subAgentReturned` for `sub_agent_finished`). Durable rows -- tool calls, action requests, stats, finalized text -- enter `messages` only through the tail fetch or a catchup; `streamingMessages` is only ever cleared, never filled.
+Live run state is `partialResponse` plus the sub-agent maps (`subAgentToolCalls`, and `subAgentReturned` for `sub_agent_finished`). Durable rows -- tool calls, action requests, stats, finalized text -- enter `messages` only through the tail fetch or a catchup. The store LRU-bounds inactive non-streaming entries (`MAX_CACHED_CONVERSATIONS`) while keeping streaming and pinned conversations resident.
 
 ### WebSocket Manager (`src/services/WebSocketManager.ts`)
 
@@ -139,7 +139,7 @@ The browser authenticates with the session cookie alone ([Frontend API Client](.
 
 The composer is styled by `ChatPanel.css`, its phone rules in the one `@media (max-width: ...)` block at the end of that file. The model trigger is the only shrinkable item in the controls row, so a long model name ellipsizes and Send never leaves the bubble; a new control must stay non-shrinking.
 
-**Two attachment paths.** Clipboard images upload before the send and ride `WebSocketSendMessage.attachments` as refs ([Realtime -- Message Attachments](realtime.md#message-attachments)). Generic files queue client-side under `maxUploadBytes` (`AppConfigContext.tsx`, the admin upload cap; [File Browser API](../api/file-browser-api.md)) and `MAX_PENDING_FILES`, and reach the host as raw `File[]` through `onSend`, because the home screen has no workspace until it creates the conversation. The host uploads them through `POST /files/upload` and sends the names as `attached_filenames` ([Gemini API -- Message Metadata Wrapping](gemini-api.md#message-metadata-wrapping)).
+**Two attachment paths.** Clipboard images upload before the send and ride `SendMessageOp.attachments` (`frontend/src/api/wsTypes.ts`; [Realtime -- Message Attachments](realtime.md#message-attachments)). Generic files queue client-side under `maxUploadBytes` (`AppConfigContext.tsx`, the admin upload cap; [File Browser API](../api/file-browser-api.md)) and `MAX_PENDING_FILES`, and reach the host as raw `File[]` through `onSend`, because the home screen has no workspace until it creates the conversation. The host uploads them through `POST /files/upload` and sends the names as `attached_filenames` ([Gemini API -- Message Metadata Wrapping](gemini-api.md#message-metadata-wrapping)).
 
 The Flags popover is described in [Conversation Flags -- Composer UI](conversation-flags.md#composer-ui-out-of-band-selection), the skill picker in [Skill Library](skill-library.md).
 

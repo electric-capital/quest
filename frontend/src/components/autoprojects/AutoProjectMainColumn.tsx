@@ -17,7 +17,7 @@ import { useConversationSkills } from '../../contexts/ConversationSkillsContext'
 import { useAutoProjectRunActivity } from '../../hooks/useAutoProjectRunActivity'
 import type { AutoProjectRunsView } from '../../hooks/useAutoProjectRuns'
 import { useAutoProjectUnread } from '../../hooks/useAutoProjectUnread'
-import { persistentWebSocket } from '../../services/PersistentWebSocket'
+import { useGlobalRealtimeSync } from '../../hooks/useRealtimeSync'
 import { stopAutoProjectRun, autoprojectRunStartErrorMessage, AutoProjectRunStartError } from '../../services/autoprojectRuns'
 import { errorMessage } from '../../utils/errorMessage'
 import { DocConfirmDialog } from '../docs/DocConfirmDialog'
@@ -297,17 +297,17 @@ export function AutoProjectMainColumn({
     })
   }, [runList])
 
-  // A card of the active run was resolved (approved, denied, connected...):
-  // refresh so the run's status and cards follow.
-  useEffect(() => {
-    return persistentWebSocket.onGlobalEvent((event) => {
-      if (event.type !== 'wait_handle_resolved') return
-      const conversationId = event.conversation_id
-      if (typeof conversationId === 'string' && conversationId === activeConversationRef.current) {
-        void refresh()
-      }
-    })
-  }, [refresh])
+  // A card of the active run was resolved (approved, denied, connected...), or
+  // the WS reconnected after a drop: refresh so the run's status and cards follow.
+  useGlobalRealtimeSync({
+    onEvent: (event) =>
+      event.type === 'wait_handle_resolved'
+      && typeof event.conversation_id === 'string'
+      && event.conversation_id === activeConversationRef.current,
+    onRefresh: () => {
+      void refresh()
+    },
+  })
 
   // --- Scrolling ------------------------------------------------------------
 

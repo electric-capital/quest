@@ -13,9 +13,9 @@
  * overwrites that kind.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchMemoryInboxCounts } from '../api/client';
-import { persistentWebSocket } from '../services/PersistentWebSocket';
+import { useGlobalRealtimeSync } from './useRealtimeSync';
 
 export type SuggestionCountKind = 'user' | 'project' | 'doc';
 
@@ -47,46 +47,51 @@ export function usePendingSuggestionCounts(): PendingSuggestionCounts {
   const clockRef = useRef(0);
   // The tick each kind's current value came from.
   const ticksRef = useRef<PendingSuggestionCounts>({ user: 0, project: 0, doc: 0 });
+  const activeRef = useRef(true);
+
+  const load = useCallback(async () => {
+    const startedAt = ++clockRef.current;
+    try {
+      const resp = await fetchMemoryInboxCounts();
+      if (!activeRef.current) return;
+      const ticks = ticksRef.current;
+      const fresh = KINDS.filter((kind) => ticks[kind] < startedAt);
+      if (fresh.length === 0) return;
+      for (const kind of fresh) ticks[kind] = startedAt;
+      setCounts((prev) => {
+        const next = { ...prev };
+        for (const kind of fresh) next[kind] = resp[kind];
+        return next;
+      });
+    } catch {
+      // The counts keep their last values.
+    }
+  }, []);
 
   useEffect(() => {
-    let active = true;
-
-    const load = async () => {
-      const startedAt = ++clockRef.current;
-      try {
-        const resp = await fetchMemoryInboxCounts();
-        if (!active) return;
-        const ticks = ticksRef.current;
-        const fresh = KINDS.filter((kind) => ticks[kind] < startedAt);
-        if (fresh.length === 0) return;
-        for (const kind of fresh) ticks[kind] = startedAt;
-        setCounts((prev) => {
-          const next = { ...prev };
-          for (const kind of fresh) next[kind] = resp[kind];
-          return next;
-        });
-      } catch {
-        // The counts keep their last values.
-      }
-    };
-
+    activeRef.current = true;
     void load();
-    const unsubscribe = persistentWebSocket.onGlobalEvent((event) => {
+    return () => {
+      activeRef.current = false;
+    };
+  }, [load]);
+
+  useGlobalRealtimeSync({
+    onEvent: (event) => {
       const kind = suggestionCountKind(event.type);
-      if (!kind) return;
-      const total = event.total_pending;
+      if (!kind) return false;
+      const total = 'total_pending' in event ? event.total_pending : undefined;
       if (typeof total !== 'number') {
-        void load();
-        return;
+        return true;
       }
       ticksRef.current[kind] = ++clockRef.current;
       setCounts((prev) => ({ ...prev, [kind]: total }));
-    });
-    return () => {
-      active = false;
-      unsubscribe();
-    };
-  }, []);
+      return false;
+    },
+    onRefresh: () => {
+      void load();
+    },
+  });
 
   return counts;
 }
