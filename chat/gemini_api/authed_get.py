@@ -430,11 +430,44 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
             "message": "Airtable Personal Access Token not configured. Please add your token in Settings > Data Connections.",
         },
         "allowed_endpoints": [
-            r"^/v0/meta/bases$",                     # list bases
-            r"^/v0/meta/bases/[^/]+/tables$",        # get base schema
-            r"^/v0/[^/]+/[^/]+$",                    # list records from a table
-            r"^/v0/[^/]+/[^/]+/[^/]+$",              # get a single record
-            r"^/v0/[^/]+/[^/]+/[^/]+/comments$",     # list comments on a record
+            # Identity & token introspection
+            r"^/v0/meta/whoami$",                                              # get user ID & token scopes
+            # Bases, schema, views, shares & extensions metadata
+            r"^/v0/meta/bases$",                                               # list bases
+            r"^/v0/meta/bases/[^/]+$",                                         # get base collaborators & metadata
+            r"^/v0/meta/bases/[^/]+/tables$",                                  # get base schema (tables, fields, views)
+            r"^/v0/meta/bases/[^/]+/views$",                                   # list views in a base (Enterprise)
+            r"^/v0/meta/bases/[^/]+/views/[^/]+$",                             # get view metadata (Enterprise)
+            r"^/v0/meta/bases/[^/]+/shares$",                                  # list share links on a base (Enterprise)
+            r"^/v0/meta/bases/[^/]+/blockInstallations$",                      # list installed extensions/blocks (Enterprise)
+            # Records & comments (baseId always starts with 'app', keeping
+            # /v0/meta/* and /v0/bases/* strictly on the explicit allow-list)
+            r"^/v0/app[^/]+/[^/]+$",                                           # list records from a table
+            r"^/v0/app[^/]+/[^/]+/[^/]+$",                                     # get a single record
+            r"^/v0/app[^/]+/[^/]+/[^/]+/comments$",                            # list comments on a record
+            # Webhooks (read-only inspection)
+            r"^/v0/bases/[^/]+/webhooks$",                                     # list webhooks on a base
+            r"^/v0/bases/[^/]+/webhooks/[^/]+/payloads$",                      # list webhook payloads
+            # Workspaces & user groups (Enterprise)
+            r"^/v0/meta/workspaces/[^/]+$",                                    # get workspace collaborators & restrictions
+            r"^/v0/meta/groups/[^/]+$",                                        # get user group details & members
+            # Enterprise account management, governance, audit logs & eDiscovery (Enterprise Scale)
+            r"^/v0/meta/enterpriseAccounts/[^/]+$",                            # get enterprise account info
+            r"^/v0/meta/enterpriseAccounts/[^/]+/users$",                      # get enterprise users by id or email
+            # User IDs start with 'usr'; excludes POST action segments such as
+            # /users/grantAdminAccess, /users/remove, and /users/logout.
+            r"^/v0/meta/enterpriseAccounts/[^/]+/users/usr[^/]+$",             # get a single enterprise user
+            r"^/v0/meta/enterpriseAccounts/[^/]+/auditLogEvents$",             # list enterprise audit log events
+            r"^/v0/meta/enterpriseAccounts/[^/]+/auditLogs$",                  # list audit log export requests
+            r"^/v0/meta/enterpriseAccounts/[^/]+/auditLogs/[^/]+$",            # get an audit log export request
+            r"^/v0/meta/enterpriseAccounts/[^/]+/changeEvents$",               # list enterprise DLP change events
+            r"^/v0/meta/enterpriseAccounts/[^/]+/exports$",                    # list eDiscovery exports
+            r"^/v0/meta/enterpriseAccounts/[^/]+/exports/[^/]+$",              # get an eDiscovery export
+            r"^/v0/meta/enterpriseAccounts/[^/]+/packages$",                   # list enterprise packages
+            r"^/v0/meta/enterpriseAccounts/[^/]+/personalAccessTokens$",       # list enterprise PAT metadata (no secrets)
+            r"^/v0/meta/enterpriseAccounts/[^/]+/oauthIntegrations$",          # list enterprise OAuth integrations
+            r"^/v0/meta/enterpriseAccounts/[^/]+/descendants$",                # list descendant enterprise accounts
+            r"^/v0/meta/enterpriseAccounts/[^/]+/workspaceAiAllowlist$",       # get workspace AI allowlist
         ],
     },
     # The GitHub entry ("api.github.com") is plugin-registered
