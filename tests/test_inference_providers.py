@@ -721,9 +721,8 @@ def health_store(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def admin_routes(store, health_store, monkeypatch):
+def admin_routes(store, health_store):
     import chat.routes.admin as admin
-    monkeypatch.setattr(admin, "is_admin", lambda email: email == ADMIN_USER["email"])
     return admin
 
 
@@ -758,22 +757,19 @@ def fake_catalog(monkeypatch):
     return models
 
 
-def test_admin_endpoints_require_admin(admin_routes):
-    admin = admin_routes
-    with pytest.raises(HTTPException) as exc_info:
-        _run(admin.admin_list_inference_providers(user=NOBODY))
-    assert exc_info.value.status_code == 403
-    for coro in (
-        admin.admin_update_vertex_models(admin.VertexModelsUpdate(disabled_models=[]), user=NOBODY),
-        admin.admin_create_inference_instance(admin.InstanceCreate(), user=NOBODY),
-        admin.admin_update_inference_instance("openrouter", admin.InstanceUpdate(), user=NOBODY),
-        admin.admin_delete_inference_instance("openrouter", user=NOBODY),
-        admin.admin_openrouter_catalog(user=NOBODY),
-        admin.admin_test_inference_model(admin.InferenceModelTestRequest(model="claude-sonnet-5"), user=NOBODY),
+def test_admin_endpoints_require_admin(admin_client_for, store, health_store):
+    client = admin_client_for(NOBODY, admin_emails={ADMIN_USER["email"]})
+    for method, path, body in (
+        ("GET", "/app/api/admin/inference-providers", None),
+        ("PUT", "/app/api/admin/inference-providers/vertex", {"disabled_models": []}),
+        ("POST", "/app/api/admin/inference-providers/instances", {}),
+        ("PUT", "/app/api/admin/inference-providers/instances/openrouter", {}),
+        ("DELETE", "/app/api/admin/inference-providers/instances/openrouter", None),
+        ("GET", "/app/api/admin/inference-providers/openrouter/catalog", None),
+        ("POST", "/app/api/admin/inference-providers/test-model", {"model": "claude-sonnet-5"}),
     ):
-        with pytest.raises(HTTPException) as exc_info:
-            _run(coro)
-        assert exc_info.value.status_code == 403
+        resp = client.request(method, path, json=body)
+        assert resp.status_code == 403, (method, path, resp.status_code)
 
 
 def test_admin_list_shape(admin_routes, health_store):

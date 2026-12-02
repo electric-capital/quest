@@ -6,7 +6,7 @@ Admin-only operator dashboard at `/admin/system-reports` (titled "System Reports
 
 System Reports gives admins a global view of activity and spend across all users. Unlike [Admin Impersonation](admin-impersonation.md), nothing here switches identity -- it is read-only observation. The page is a thin frame: a header, a left-hand section nav (`SECTIONS` in `AdminSystemReportsPage.tsx` -- adding a report is one entry plus its component), and the selected section. Each section owns its own data fetching, error state, and styling. Section choice is local component state, not a URL segment.
 
-Admin gating is enforced on the backend via the admin check (inline `is_admin(user["email"])` or `_require_admin(user)`) used by every other endpoint in `chat/routes/admin.py` (returns 403 for non-admins, including admins who are currently impersonating another user). The frontend menu-item hide and page-level guard are UX niceties, not security boundaries.
+Admin gating is enforced on the backend by `admin_router` (`chat/routes/__init__.py`), which attaches `forbid_impersonation` (`auth/session.py`) and `require_admin` (`chat/auth.py`) to every admin route (returning 403 for impersonation sessions and non-admins). The frontend menu-item hide and page-level guard are UX niceties, not security boundaries.
 
 ## Key Files
 

@@ -117,9 +117,8 @@ ADMIN_USER = {"id": 1, "email": "admin@example.com"}
 
 
 @pytest.fixture
-def admin_routes(store, monkeypatch):
+def admin_routes(store):
     import chat.routes.admin as admin
-    monkeypatch.setattr(admin, "is_admin", lambda email: email == ADMIN_USER["email"])
     return admin
 
 

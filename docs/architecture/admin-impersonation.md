@@ -12,8 +12,9 @@ Admins (users whose email is in the `admin_emails` list in `server_config.json`)
 - `auth/session.py` -- `set_impersonation_cookie()` issues the cookie; cookie deserialization with `imp` field handling annotates the user dict with `_impersonator_uid`, `_impersonator_email`, `_impersonator_name`. Also holds the `forbid_impersonation` dependency and the audit line (`ImpersonationAuditMiddleware` plus the hook in `get_user_from_cookie()`)
 - `quest.py` -- Installs `ImpersonationAuditMiddleware` on the app
 - `config/plugins.py` -- `mount_plugin_oauth_routers()` adds `forbid_impersonation` to every plugin connection router
-- `chat/auth.py` -- `is_admin()` function used to validate impersonator privileges
-- `chat/routes/admin.py` -- Impersonation endpoints (`admin_list_users`, `admin_impersonate`, `admin_stop_impersonation`)
+- `chat/auth.py` -- `is_admin()` and `require_admin()` dependency
+- `chat/routes/__init__.py` -- `admin_router` with router-level `forbid_impersonation` and `require_admin`
+- `chat/routes/admin.py` -- Impersonation endpoints (`admin_list_users`, `admin_impersonate` on `admin_router`; `admin_stop_impersonation` on `router`)
 - `chat/routes/user.py` -- `GET /app/api/me` exposes impersonation state fields
 - `db/user_store.py` -- `list_all_users()` returns all users with safe fields (id, email, name)
 
@@ -28,7 +29,7 @@ Admins (users whose email is in the `admin_emails` list in `server_config.json`)
 1. Admin opens the admin menu and chooses to impersonate -- `frontend/src/components/AdminOpsMenu.tsx`
 2. Frontend fetches user list via `GET /app/api/admin/users` -- `chat/routes/admin.py` (`admin_list_users`). Returns all users except the requesting admin
 3. Admin selects a target user. Frontend sends `POST /app/api/admin/impersonate` with `{user_id}` -- `chat/routes/admin.py` (`admin_impersonate`)
-4. Backend validates admin status, prevents nested impersonation, creates a signed cookie `{v, uid: target, e: target epoch, imp: admin, ie: admin epoch}` that expires one hour after issue -- `auth/session.py` (`set_impersonation_cookie()`)
+4. Backend validates admin status (via `admin_router`'s `forbid_impersonation` and `require_admin`) and creates a signed cookie `{v, uid: target, e: target epoch, imp: admin, ie: admin epoch}` that expires one hour after issue -- `auth/session.py` (`set_impersonation_cookie()`)
 5. Frontend reloads; `GET /app/api/me` returns the target user's identity plus `is_impersonating: true`, `impersonator_email`, `impersonator_name` -- `chat/routes/user.py`
 6. AuthContext stores the impersonation state, and AdminOpsMenu shows it and hides the admin-only items while it lasts -- `frontend/src/contexts/AuthContext.tsx`, `frontend/src/components/AdminOpsMenu.tsx`
 
@@ -59,6 +60,7 @@ Routes that issue, reveal, rotate or revoke credentials, change the password or 
 - every inference API key route (`chat/routes/inference_api_keys.py`)
 - password change (`auth/password_login.py`), logout-and-disconnect and delete-account (`chat/routes/user.py`)
 - every credential-connection route: the core routers declare the dependency on the router itself (`auth/connections.py`, `auth/service_key.py`, `auth/airtable.py`, `auth/ramp.py`, `auth/google_services.py`), and `mount_plugin_oauth_routers()` adds it to each plugin's `/auth/<id>` router
+- every admin route (`admin_router` in `chat/routes/__init__.py`, covering `chat/routes/admin.py` and `chat/routes/dreaming.py`): the router declares `forbid_impersonation` and `require_admin`, refusing impersonation sessions even when an admin impersonates another admin. Only `POST /app/api/admin/stop-impersonation` stays on `router` outside those dependencies so the admin can always exit impersonation
 
 The dependency reads only the signed cookie's `imp` claim, with no database lookup, so it runs before the route's own user resolution. Any correctly signed cookie with an `imp` field counts, including one whose impersonation no longer validates.
 
@@ -74,11 +76,10 @@ Every request served under impersonation writes one INFO line on the `auth.sessi
 
 ## Constraints
 
-- Credential and account routes return 403 `impersonation_forbidden` while impersonating (see [Forbidden Routes](#forbidden-routes))
-- Nested impersonation is blocked: if the current session already has `_impersonator_uid`, `POST /admin/impersonate` returns 400
+- Credential, account and admin routes return 403 `impersonation_forbidden` while impersonating (including nested `POST /admin/impersonate`; see [Forbidden Routes](#forbidden-routes))
 - Impersonation cookies expire 1 hour after issue (vs. 30 days for normal sessions), enforced by the signature timestamp on the server, not only by the browser
 - The user list endpoint (`GET /admin/users`) excludes the requesting admin from results
-- All three admin impersonation endpoints require admin status; non-admins receive 403
+- Admin routes on `admin_router` enforce `forbid_impersonation` and `require_admin` (403 for non-admins); `POST /admin/stop-impersonation` validates the impersonator cookie directly so it stays reachable when impersonating any user (admin, non-admin, or offboarded)
 
 ## Design Decisions
 

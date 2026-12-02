@@ -38,6 +38,8 @@ from auth.session import (
     session_impersonation_claim,
 )
 from tests.route_table_support import (
+    ADMIN_ROUTE_EXEMPT,
+    ADMIN_ROUTE_PREFIX,
     IMPERSONATION_EXPLICIT_GUARDED,
     IMPERSONATION_GUARDED_PREFIXES,
 )
@@ -45,8 +47,12 @@ from tests.route_table_support import (
 SECRET = "test-secret"
 ADMIN = {"id": 1, "email": "admin@example.test", "name": "Admin", "api_key": "admin-key",
          "session_epoch": 0}
+ADMIN_B = {"id": 3, "email": "admin-b@example.test", "name": "Admin B", "api_key": "admin-b-key",
+           "session_epoch": 0}
 TARGET = {"id": 2, "email": "target@example.test", "name": "Target", "api_key": "target-key",
           "session_epoch": 0}
+OFFBOARDED = {"id": 4, "email": "ex@outsider.test", "name": "Former", "api_key": "ex-key",
+              "session_epoch": 0}
 
 
 def _run(coro):
@@ -438,6 +444,102 @@ class TestCredentialConnectionRouters:
         assert resp.json()["detail"]["error"] == "not_authenticated"
 
 
+class TestAdminRoutes:
+    """Router-level ``forbid_impersonation`` + ``require_admin`` on ``admin_router``,
+    and ``POST /app/api/admin/stop-impersonation`` staying reachable outside it."""
+
+    @staticmethod
+    def _app(*, current_user: dict | None = None) -> FastAPI:
+        from chat.routes import router as chat_router
+
+        app = FastAPI()
+        app.state.shutdown_event = asyncio.Event()
+        app.include_router(chat_router)
+        if current_user is not None:
+            app.dependency_overrides[chat_auth.get_current_user_cookie_or_apikey_checked] = (
+                lambda: dict(current_user)
+            )
+        return app
+
+    @staticmethod
+    def _admin_route_calls() -> list[tuple[str, str]]:
+        from chat.routes import admin_router
+
+        calls = [(m, "/app/api" + p) for m, p in _route_calls(admin_router)]
+        assert len(calls) >= 39
+        return calls
+
+    def test_admin_impersonating_admin_forbidden_on_every_admin_route(self, monkeypatch):
+        """Even when Admin A impersonates Admin B (both pass is_admin), every
+        admin route refuses with 403 impersonation_forbidden."""
+        admin_emails = {ADMIN["email"], ADMIN_B["email"]}
+        monkeypatch.setattr(chat_auth, "is_admin", lambda email: email in admin_emails)
+        imp_user = {**ADMIN_B, "_impersonator_uid": ADMIN["id"], "_impersonator_email": ADMIN["email"]}
+        app = self._app(current_user=imp_user)
+        client = _client(app, _imp_cookie(uid=ADMIN_B["id"], imp=ADMIN["id"]))
+        for method, path in self._admin_route_calls():
+            resp = client.request(method, _fill(path))
+            assert _is_forbidden(resp), (method, path, resp.status_code, resp.text)
+        assert not app.state.shutdown_event.is_set()
+
+    def test_non_admin_forbidden_on_every_admin_route(self, monkeypatch):
+        monkeypatch.setattr(chat_auth, "is_admin", lambda email: email == ADMIN["email"])
+        app = self._app(current_user=TARGET)
+        client = _client(app, _normal_cookie(uid=TARGET["id"]))
+        for method, path in self._admin_route_calls():
+            resp = client.request(method, _fill(path))
+            assert resp.status_code == 403, (method, path, resp.status_code, resp.text)
+            assert resp.json()["detail"] == {
+                "error": "forbidden",
+                "message": "Admin access required.",
+            }, (method, path, resp.json())
+        assert not app.state.shutdown_event.is_set()
+
+    def test_unauthenticated_gets_401_on_admin_route(self):
+        app = self._app()
+        resp = _client(app).get("/app/api/admin/limits")
+        assert resp.status_code == 401
+        assert resp.json()["detail"]["error"] == "not_authenticated"
+
+    def test_normal_admin_session_reaches_admin_route(self, monkeypatch):
+        monkeypatch.setattr(chat_auth, "is_admin", lambda email: email == ADMIN["email"])
+        app = self._app(current_user=ADMIN)
+        resp = _client(app, _normal_cookie(uid=ADMIN["id"])).post("/app/api/admin/shutdown")
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "shutting_down"
+        assert app.state.shutdown_event.is_set()
+
+    @pytest.mark.parametrize("target", [ADMIN_B, TARGET, OFFBOARDED], ids=["admin", "non_admin", "offboarded"])
+    def test_stop_impersonation_works_for_any_target(self, monkeypatch, target):
+        import chat.routes.admin as admin_routes
+
+        users = {u["id"]: u for u in (ADMIN, ADMIN_B, TARGET, OFFBOARDED)}
+
+        async def _by_id(uid):
+            u = users.get(uid)
+            return dict(u) if u else None
+
+        monkeypatch.setattr(session_mod, "get_user_by_id", _by_id)
+        monkeypatch.setattr(admin_routes, "get_user_by_id", _by_id)
+        monkeypatch.setattr(admin_routes, "is_password_login", lambda: False)
+        monkeypatch.setattr(
+            chat_auth, "is_admin", lambda email: email in {ADMIN["email"], ADMIN_B["email"]},
+        )
+        # Ensure admission policy is enforced so OFFBOARDED genuinely fails it.
+        monkeypatch.setattr("config.environment.enforce_domain", lambda: True)
+
+        app = self._app()
+        client = _client(app, _imp_cookie(uid=target["id"], imp=ADMIN["id"]))
+        resp = client.post("/app/api/admin/stop-impersonation")
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {"success": True}
+        restored = resp.cookies.get(COOKIE_NAME)
+        assert restored
+        resolved = _run(get_user_from_cookie(restored))
+        assert resolved["id"] == ADMIN["id"]
+        assert "_impersonator_uid" not in resolved
+
+
 class TestPluginConnectionRouters:
     def test_mount_guards_every_plugin_route(self, monkeypatch):
         from config import plugins as plugins_mod
@@ -514,6 +616,28 @@ class TestRealApp:
         responses = real_app["responses"]
         assert len(responses) > len(EXPLICIT_GUARDED)
         wrong = [r for r in responses if (r[2], r[3]) != (403, "impersonation_forbidden")]
+        assert wrong == []
+
+    def test_admin_namespace_fully_guarded_and_requires_admin(self, real_app):
+        imp_table = {(m, p): g for m, p, g in real_app["table"]}
+        admin_table = {(m, p): g for m, p, g in real_app["admin_table"]}
+        exempt = set(ADMIN_ROUTE_EXEMPT)
+        admin_routes = [
+            k for k in imp_table
+            if (k[1] == ADMIN_ROUTE_PREFIX or k[1].startswith(ADMIN_ROUTE_PREFIX + "/"))
+            and k not in exempt
+        ]
+        assert len(admin_routes) >= 39
+        assert all(imp_table[k] for k in admin_routes), [k for k in admin_routes if not imp_table[k]]
+        assert all(admin_table[k] for k in admin_routes), [k for k in admin_routes if not admin_table[k]]
+        for key in exempt:
+            assert imp_table.get(key) is False, key
+            assert admin_table.get(key) is False, key
+
+    def test_admin_routes_answer_403_forbidden_to_non_admin(self, real_app):
+        responses = real_app["admin_non_admin_responses"]
+        assert len(responses) >= 39
+        wrong = [r for r in responses if (r[2], r[3]) != (403, "forbidden")]
         assert wrong == []
 
     def test_support_routes_stay_usable(self, real_app):

@@ -852,7 +852,6 @@ def admin(monkeypatch):
     import chat.llm.health as health
     import chat.routes.admin as admin_mod
 
-    monkeypatch.setattr(admin_mod, "is_admin", lambda email: email == ADMIN_USER["email"])
     monkeypatch.setattr(llm_config, "_provider_instances", {})
     monkeypatch.setattr(health, "_store", health.ModelHealthStore(ip.INFERENCE_PROVIDERS_FILE.parent / "h.json"))
     monkeypatch.setattr(health, "schedule_model_rechecks", lambda ids: None)

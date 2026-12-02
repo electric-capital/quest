@@ -319,7 +319,6 @@ ADMIN = {"id": 99, "email": "admin@" + ALLOWED_DOMAIN}
 @pytest.fixture
 def admin_routes(monkeypatch):
     import chat.routes.admin as admin_routes
-    monkeypatch.setattr(admin_routes, "is_admin", lambda email: email == ADMIN["email"])
     writes = []
     monkeypatch.setattr("config.server_config.update_server_config", writes.append)
     monkeypatch.setattr(
@@ -363,11 +362,9 @@ class TestAdminSignIn:
                 admin_routes.LoginMethodUpdate(login_method="password"), user=ADMIN))
         assert exc.value.status_code == 400
 
-    def test_non_admin_forbidden(self, method, admin_routes):
-        from fastapi import HTTPException
-        with pytest.raises(HTTPException) as exc:
-            _run(admin_routes.admin_get_sign_in(user={"id": 1, "email": ALICE}))
-        assert exc.value.status_code == 403
+    def test_non_admin_forbidden(self, method, admin_client_for):
+        client = admin_client_for({"id": 1, "email": ALICE}, admin_emails={ADMIN["email"]})
+        assert client.get("/app/api/admin/sign-in").status_code == 403
 
     def test_invite_link_for_new_user(self, method, admin_routes):
         result = _run(admin_routes.admin_create_password_link(

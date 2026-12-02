@@ -46,28 +46,20 @@ class TestLimitsStore:
 
 
 @pytest.fixture
-def admin_routes(monkeypatch):
+def admin_routes():
     from chat.routes import admin
 
-    monkeypatch.setattr(
-        admin, "is_admin", lambda email: email == ADMIN_USER["email"]
-    )
     return admin
 
 
 class TestLimitsEndpoints:
-    def test_get_requires_admin(self, admin_routes):
-        with pytest.raises(HTTPException) as exc:
-            _run(admin_routes.admin_get_limits(user=NON_ADMIN_USER))
-        assert exc.value.status_code == 403
+    def test_get_requires_admin(self, admin_client_for):
+        client = admin_client_for(NON_ADMIN_USER, admin_emails={ADMIN_USER["email"]})
+        assert client.get("/app/api/admin/limits").status_code == 403
 
-    def test_put_requires_admin(self, admin_routes):
-        with pytest.raises(HTTPException) as exc:
-            _run(admin_routes.admin_update_limits(
-                body=admin_routes.LimitsUpdate(max_upload_mb=10),
-                user=NON_ADMIN_USER,
-            ))
-        assert exc.value.status_code == 403
+    def test_put_requires_admin(self, admin_client_for):
+        client = admin_client_for(NON_ADMIN_USER, admin_emails={ADMIN_USER["email"]})
+        assert client.put("/app/api/admin/limits", json={"max_upload_mb": 10}).status_code == 403
         assert not limits.LIMITS_FILE.exists()
 
     def test_get_reports_value_default_and_bounds(self, admin_routes):

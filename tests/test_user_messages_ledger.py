@@ -436,7 +436,6 @@ def test_admin_reports_thread_user_message_counts(isolated_db, mem_store, monkey
     import db.project_store as project_store
     import db.user_store as user_store
 
-    monkeypatch.setattr(admin_mod, "is_admin", lambda email: email == ADMIN["email"])
     monkeypatch.setattr(store_mod, "_current", mem_store)
 
     alice = _run(user_store.create_user("alice@example.com", "Alice", "key-a"))

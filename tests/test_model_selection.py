@@ -55,10 +55,8 @@ def health_store(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def admin_routes(store, health_store, monkeypatch):
+def admin_routes(store, health_store):
     import chat.routes.admin as admin
-
-    monkeypatch.setattr(admin, "is_admin", lambda email: email == ADMIN_USER["email"])
     return admin
 
 
@@ -287,15 +285,10 @@ def test_public_model_catalog_carries_thinking_levels_and_slot_effort(store):
 # Admin endpoints
 # ---------------------------------------------------------------------------
 
-def test_admin_endpoints_require_admin(admin_routes):
-    with pytest.raises(HTTPException) as exc_info:
-        _run(admin_routes.admin_get_model_selection(user=NOBODY))
-    assert exc_info.value.status_code == 403
-    with pytest.raises(HTTPException) as exc_info:
-        _run(admin_routes.admin_update_model_selection(
-            admin_routes.ModelSelectionUpdate(models=[]), user=NOBODY,
-        ))
-    assert exc_info.value.status_code == 403
+def test_admin_endpoints_require_admin(admin_client_for, store, health_store):
+    client = admin_client_for(NOBODY, admin_emails={ADMIN_USER["email"]})
+    assert client.get("/app/api/admin/model-selection").status_code == 403
+    assert client.put("/app/api/admin/model-selection", json={"models": []}).status_code == 403
 
 
 def test_admin_get_rows_and_availability(admin_routes, health_store):

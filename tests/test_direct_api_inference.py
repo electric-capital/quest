@@ -502,7 +502,6 @@ def admin(tmp_path, monkeypatch, health_store):
     monkeypatch.setattr(server_config, "SERVER_CONFIG_FILE", tmp_path / "server_config.json")
     monkeypatch.delenv("ANTHROPIC_VERTEX_PROJECT_ID", raising=False)
     monkeypatch.delenv("GEMINI_VERTEX_PROJECT_ID", raising=False)
-    monkeypatch.setattr(admin, "is_admin", lambda email: email == ADMIN_USER["email"])
     return admin
 
 
@@ -633,7 +632,7 @@ def _run_store_keys():
     return set(get_model_health_store().get_all())
 
 
-def test_quick_setup_validates_its_input(admin):
+def test_quick_setup_validates_its_input(admin, admin_client_for):
     for body in (
         admin.QuickSetupRequest(kind="nope", api_key="x"),
         admin.QuickSetupRequest(kind="openai", api_key="  "),
@@ -644,12 +643,14 @@ def test_quick_setup_validates_its_input(admin):
         with pytest.raises(HTTPException) as exc_info:
             _run(admin.admin_quick_setup_inference(body, user=ADMIN_USER))
         assert exc_info.value.status_code == 400
-    with pytest.raises(HTTPException) as exc_info:
-        _run(admin.admin_quick_setup_inference(
-            admin.QuickSetupRequest(kind="openai", api_key="sk"),
-            user={"id": 2, "email": "nobody@example.com", "is_admin": False},
-        ))
-    assert exc_info.value.status_code == 403
+    client = admin_client_for(
+        {"id": 2, "email": "nobody@example.com"}, admin_emails={ADMIN_USER["email"]},
+    )
+    resp = client.post(
+        "/app/api/admin/inference-providers/quick-setup",
+        json={"kind": "openai", "api_key": "sk"},
+    )
+    assert resp.status_code == 403
 
 
 def test_quick_setup_for_a_self_hosted_server_adds_every_reported_model(admin, checks, scheduled, monkeypatch):

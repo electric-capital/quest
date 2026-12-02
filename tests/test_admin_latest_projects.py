@@ -30,7 +30,6 @@ def env(isolated_db, monkeypatch):
     import chat.routes.admin as admin_mod
     import db.user_store as user_store
 
-    monkeypatch.setattr(admin_mod, "is_admin", lambda email: email == ADMIN["email"])
     # Active days come from chat_history.json; tests supply them per conversation.
     days: dict[str, set] = {}
     monkeypatch.setattr(
@@ -79,14 +78,13 @@ def _at(day: int) -> datetime:
     return datetime(2026, 3, day, 12, 0, tzinfo=timezone.utc)
 
 
-def test_endpoints_require_admin(env):
-    for handler in (
-        env["admin"].admin_latest_active_projects,
-        env["admin"].admin_latest_active_autoprojects,
+def test_endpoints_require_admin(env, admin_client_for):
+    client = admin_client_for({"id": 2, "email": "alice@example.com"}, admin_emails={ADMIN["email"]})
+    for path in (
+        "/app/api/admin/system-monitor/latest-active-projects",
+        "/app/api/admin/system-monitor/latest-active-autoprojects",
     ):
-        with pytest.raises(HTTPException) as exc:
-            _run(handler(limit=20, user={"id": 2, "email": "alice@example.com"}))
-        assert exc.value.status_code == 403
+        assert client.get(path, params={"limit": 20}).status_code == 403
 
 
 def test_projects_aggregate_their_conversations(env):

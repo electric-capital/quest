@@ -311,10 +311,9 @@ class TestTranscribeRoute:
 
 class TestAdminGateAvailability:
     @pytest.fixture
-    def admin_routes(self, monkeypatch, gates_file):
+    def admin_routes(self, gates_file):
         from chat.routes import admin
 
-        monkeypatch.setattr(admin, "is_admin", lambda email: email == ADMIN_USER["email"])
         return admin
 
     def test_list_reports_availability(self, admin_routes, monkeypatch):
