@@ -2185,6 +2185,7 @@ async def admin_update_inference_instance(
 
     removed_ids: list[str] = []
     added_ids: list[str] = []
+    models_recheck_needed = False
     if body.models is not None:
         existing = {m["id"]: m for m in instance["models"]}
         wanted: list[dict] = []
@@ -2224,6 +2225,16 @@ async def admin_update_inference_instance(
                         },
                     )
                 entry["context_length"] = item.context_length
+            if wire_id not in existing:
+                if entry["enabled"]:
+                    models_recheck_needed = True
+            else:
+                was_enabled = existing[wire_id].get("enabled", True)
+                prev_context = existing[wire_id].get("context_length")
+                if (not was_enabled and entry["enabled"]) or (
+                    entry["enabled"] and entry.get("context_length") != prev_context
+                ):
+                    models_recheck_needed = True
             wanted.append(entry)
         removed_ids = [
             qualify_model_id(instance_id, wire_id)
@@ -2249,7 +2260,7 @@ async def admin_update_inference_instance(
         reset_provider_client_caches()
     if endpoint_changed:
         drop_provider_instance(kind["provider"], instance_id)
-    if key_changed or endpoint_changed or body.models is not None:
+    if key_changed or endpoint_changed or models_recheck_needed:
         from chat.llm.config import get_configured_models
 
         prefix = f"{instance_id}:"

@@ -617,6 +617,13 @@ def test_bedrock_catalog_merges_profiles_and_foundation_models(monkeypatch):
                         "type": "SYSTEM_DEFINED",
                         "models": [{"modelArn": "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-pro-v1:0"}],
                     },
+                    {
+                        "inferenceProfileId": "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/app1",
+                        "inferenceProfileName": "Team Custom Nova",
+                        "status": "ACTIVE",
+                        "type": "APPLICATION",
+                        "models": [{"modelArn": "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-pro-v1:0"}],
+                    },
                 ]}
             return {
                 "inferenceProfileSummaries": [
@@ -660,18 +667,29 @@ def test_bedrock_catalog_merges_profiles_and_foundation_models(monkeypatch):
     assert "us.inactive.profile" not in ids
 
     by_id = {m["id"]: m for m in models}
-    # Registry-enriched Claude profile gets 1M context, thinking levels, and pricing
+    # Registry-enriched Claude profile gets clean modelName, geo detail, 1M context, thinking levels, and pricing
     sonnet = by_id["us.anthropic.claude-sonnet-5-5-20260928-v1:0"]
+    assert sonnet["name"] == "Claude Sonnet 5.5"
+    assert "US inference profile" in sonnet["detail"] and "Anthropic" in sonnet["detail"]
     assert sonnet["registry_id"] == "claude-sonnet-5-5"
     assert sonnet["context_length"] == 1_000_000
     assert sonnet["pricing"]["prompt"] == 2.0
     assert sonnet["reasoning"]["default_effort"] == "high"
     assert "vision" in sonnet["capabilities"]
 
-    # KNOWN_MODELS-enriched Nova Pro (both profile and ON_DEMAND bare id)
+    global_sonnet = by_id["global.anthropic.claude-sonnet-5-5-20260928-v1:0"]
+    assert global_sonnet["name"] == "Claude Sonnet 5.5"
+    assert "Global inference profile" in global_sonnet["detail"]
+
+    # KNOWN_MODELS-enriched Nova Pro (both profile and ON_DEMAND bare id use clean modelName)
     nova = by_id["us.amazon.nova-pro-v1:0"]
+    assert nova["name"] == "Nova Pro"
     assert nova["context_length"] == 300_000 and nova["pricing"]["prompt"] == 0.80
-    assert "amazon.nova-pro-v1:0" in by_id
+    assert by_id["amazon.nova-pro-v1:0"]["name"] == "Nova Pro"
+
+    # Custom APPLICATION inference profiles keep their user-chosen inferenceProfileName
+    app_profile = by_id["arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/app1"]
+    assert app_profile["name"] == "Team Custom Nova"
 
     # KNOWN_MODELS-enriched Amazon Ergo 1.0 (1M context, 128K output, mandatory reasoning)
     ergo = bc._enrich_metadata(
@@ -719,17 +737,17 @@ def test_bedrock_catalog_partial_iam_and_per_region_cache(monkeypatch):
     calls = _stub_urllib(monkeypatch, handler)
     us = bc.get_catalog("ABSK-key", region="us-east-1")
     assert us["error"] is None and us["stale"] is False
-    assert us["models"][0]["name"] == "Amazon Nova Lite (us-east-1)"
+    assert us["models"][0]["name"] == "Nova Lite (us-east-1)"
 
     # Second call in us-east-1 hits cache (no new HTTP requests)
     count_after_us = len(calls)
     us2 = bc.get_catalog("ABSK-key", region="us-east-1")
-    assert len(calls) == count_after_us and us2["models"][0]["name"] == "Amazon Nova Lite (us-east-1)"
+    assert len(calls) == count_after_us and us2["models"][0]["name"] == "Nova Lite (us-east-1)"
 
     # Separate region fetches and caches independently without clobbering us-east-1
     eu = bc.get_catalog("ABSK-key", region="eu-west-1")
-    assert eu["error"] is None and eu["models"][0]["name"] == "Amazon Nova Lite (eu-west-1)"
-    assert bc.get_catalog("ABSK-key", region="us-east-1")["models"][0]["name"] == "Amazon Nova Lite (us-east-1)"
+    assert eu["error"] is None and eu["models"][0]["name"] == "Nova Lite (eu-west-1)"
+    assert bc.get_catalog("ABSK-key", region="us-east-1")["models"][0]["name"] == "Nova Lite (us-east-1)"
 
     # Refresh failure degrades to stale cache for that region
     def fail_all(url, headers):
@@ -743,6 +761,25 @@ def test_bedrock_catalog_partial_iam_and_per_region_cache(monkeypatch):
     # Uncached region with failure returns empty list + error
     empty = bc.get_catalog("ABSK-bad", region="ap-northeast-1")
     assert empty["stale"] is True and empty["models"] == [] and "HTTP 401" in empty["error"]
+
+    # Reverse partial IAM: /foundation-models returns 403, /inference-profiles falls back to inferenceProfileName
+    def profiles_only(url, headers):
+        parsed = urllib.parse.urlparse(url)
+        if parsed.path == "/foundation-models":
+            raise _http_error(403, "AccessDeniedException")
+        return {"inferenceProfileSummaries": [{
+            "inferenceProfileId": "global.moonshotai.kimi-k3.1",
+            "inferenceProfileName": "Global Moonshot AI Kimi K3.1",
+            "status": "ACTIVE",
+            "type": "SYSTEM_DEFINED",
+            "models": [{"modelArn": "arn:aws:bedrock:us-east-1::foundation-model/moonshotai.kimi-k3.1"}],
+        }]}
+
+    _stub_urllib(monkeypatch, profiles_only)
+    ip_only = bc.get_catalog("ABSK-key", region="ap-southeast-1")
+    assert ip_only["error"] is None
+    assert ip_only["models"][0]["name"] == "Global Moonshot AI Kimi K3.1"
+    assert "Global inference profile" in ip_only["models"][0]["detail"]
 
 
 def test_bedrock_catalog_re_enriches_cached_entries_and_app_profiles(monkeypatch):

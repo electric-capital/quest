@@ -22,6 +22,7 @@ import type {
   VertexSectionInfo,
 } from '../../api/types';
 import { BEDROCK_REGIONS, KEY_FETCHED_CATALOGS } from '../../api/types';
+import { useAppConfig } from '../../contexts/AppConfigContext';
 import { CredentialCard } from './ServiceCredentialsSection';
 import { SaveActions } from './SaveActions';
 import { CredentialField, secretPlaceholder } from './SchemaForm';
@@ -181,68 +182,114 @@ function LivenessDot({ state }: { state: ModelCheckState }) {
   );
 }
 
-/** A per-model override the admin typed on a self-hosted model row. */
+/** A per-model override the admin typed on an instance model row. */
 export interface ModelEdit {
   name?: string;
   context_length?: number;
 }
 
 /**
- * Inline editor under a self-hosted model row: the friendly name (local
- * servers publish none, so the default is derived from the id) and the
- * context window in tokens (what the app assumes for the model; for Ollama
- * also the ``num_ctx`` requested on every call). Each field saves on blur
- * or Enter when its value changed.
+ * Inline display-name input rendered in the middle column of every instance
+ * model row (Bedrock, OpenRouter, self-hosted, etc.). Saves on blur or Enter
+ * when changed; Escape or an empty value reverts to the stored name.
  */
-function ModelEditFields({
+function ModelNameInput({
   model,
   busy,
-  onEdit,
+  onSave,
 }: {
   model: InferenceModelInfo;
   busy: boolean;
-  onEdit: (edit: ModelEdit) => void;
+  onSave: (name: string) => void;
 }) {
-  // Initial values only: ModelRow keys this editor by the stored values, so
-  // a save that changes them remounts it with fresh state.
+  // Initial value only: ModelRow keys this input by model.display_name, so a
+  // save that changes it remounts with fresh state.
   const [name, setName] = useState(model.display_name);
-  const [context, setContext] = useState(String(model.max_input_tokens));
+  const cancelledRef = useRef(false);
 
-  const commitName = () => {
+  const commit = () => {
+    if (cancelledRef.current) {
+      cancelledRef.current = false;
+      return;
+    }
     const trimmed = name.trim();
     if (!trimmed) {
       setName(model.display_name);
       return;
     }
-    if (trimmed !== model.display_name) onEdit({ name: trimmed });
+    if (trimmed !== model.display_name) onSave(trimmed);
   };
-  const commitContext = () => {
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter') {
+      (event.target as HTMLInputElement).blur();
+    } else if (event.key === 'Escape') {
+      event.stopPropagation();
+      cancelledRef.current = true;
+      setName(model.display_name);
+      (event.target as HTMLInputElement).blur();
+    }
+  };
+
+  return (
+    <input
+      type="text"
+      className="inf-prov-model-display-input"
+      value={name}
+      placeholder={model.wire_id}
+      disabled={busy}
+      onChange={(e) => setName(e.target.value)}
+      onBlur={commit}
+      onKeyDown={handleKeyDown}
+      aria-label={`Display name for ${model.wire_id}`}
+      title="Display name shown in the model picker — press Enter or click away to save"
+    />
+  );
+}
+
+/**
+ * Context-window editor below a self-hosted model row (what the app assumes
+ * for the model; for Ollama also the ``num_ctx`` requested on every call).
+ * Saves on blur or Enter when changed; Escape or invalid input reverts.
+ */
+function ModelContextField({
+  model,
+  busy,
+  onSave,
+}: {
+  model: InferenceModelInfo;
+  busy: boolean;
+  onSave: (contextLength: number) => void;
+}) {
+  const [context, setContext] = useState(String(model.max_input_tokens));
+  const cancelledRef = useRef(false);
+
+  const commit = () => {
+    if (cancelledRef.current) {
+      cancelledRef.current = false;
+      return;
+    }
     const parsed = Number.parseInt(context, 10);
     if (!Number.isFinite(parsed) || parsed <= 0) {
       setContext(String(model.max_input_tokens));
       return;
     }
-    if (parsed !== model.max_input_tokens) onEdit({ context_length: parsed });
+    if (parsed !== model.max_input_tokens) onSave(parsed);
   };
-  const blurOnEnter = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter') (event.target as HTMLInputElement).blur();
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter') {
+      (event.target as HTMLInputElement).blur();
+    } else if (event.key === 'Escape') {
+      event.stopPropagation();
+      cancelledRef.current = true;
+      setContext(String(model.max_input_tokens));
+      (event.target as HTMLInputElement).blur();
+    }
   };
 
   return (
     <div className="inf-prov-model-edit">
-      <label className="inf-prov-model-edit-field">
-        <span>Name</span>
-        <input
-          type="text"
-          className="inf-prov-model-edit-input"
-          value={name}
-          disabled={busy}
-          onChange={(e) => setName(e.target.value)}
-          onBlur={commitName}
-          onKeyDown={blurOnEnter}
-          aria-label={`Display name for ${model.wire_id}`}
-        />
-      </label>
       <label className="inf-prov-model-edit-field">
         <span>Context</span>
         <input
@@ -253,8 +300,8 @@ function ModelEditFields({
           value={context}
           disabled={busy}
           onChange={(e) => setContext(e.target.value)}
-          onBlur={commitContext}
-          onKeyDown={blurOnEnter}
+          onBlur={commit}
+          onKeyDown={handleKeyDown}
           aria-label={`Context window in tokens for ${model.wire_id}`}
         />
         <span>tokens</span>
@@ -265,11 +312,11 @@ function ModelEditFields({
 
 /**
  * One model row: enabled checkbox, the wire id (what the API call sends) as
- * the primary label with the friendly name muted beside it, the liveness
- * dot + Recheck (only while the model is enabled and its provider is
- * credentialed -- disabled models are never checked), an optional remove
- * button for instance models, and -- for self-hosted models -- the inline
- * name / context editor.
+ * the primary label with the friendly name beside it (editable inline for
+ * provider instances, read-only for Vertex), the liveness dot + Recheck (only
+ * while the model is enabled and its provider is credentialed -- disabled
+ * models are never checked), an optional remove button for instance models,
+ * and -- for self-hosted models -- the context window editor below the row.
  */
 function ModelRow({
   model,
@@ -280,6 +327,7 @@ function ModelRow({
   onToggle,
   onRemove,
   onEdit,
+  editContext,
 }: {
   model: InferenceModelInfo;
   state: ModelCheckState;
@@ -289,6 +337,7 @@ function ModelRow({
   onToggle: (enabled: boolean) => void;
   onRemove?: () => void;
   onEdit?: (edit: ModelEdit) => void;
+  editContext?: boolean;
 }) {
   const showLiveness = model.enabled && checkable;
   const showName = model.display_name && model.display_name !== model.wire_id;
@@ -308,10 +357,22 @@ function ModelRow({
           {model.wire_id}
         </span>
         {/* Always rendered (possibly empty) so the grid columns stay put */}
-        <span className="inf-prov-model-display" title={showName ? model.display_name : undefined}>
-          {model.tee && <TeeBadge tee={model.tee} />}
-          {showName ? model.display_name : ''}
-        </span>
+        {onEdit ? (
+          <span className="inf-prov-model-display inf-prov-model-display-editable">
+            {model.tee && <TeeBadge tee={model.tee} />}
+            <ModelNameInput
+              key={model.display_name}
+              model={model}
+              busy={busy}
+              onSave={(name) => onEdit({ name })}
+            />
+          </span>
+        ) : (
+          <span className="inf-prov-model-display" title={showName ? model.display_name : undefined}>
+            {model.tee && <TeeBadge tee={model.tee} />}
+            {showName ? model.display_name : ''}
+          </span>
+        )}
         <span className="inf-prov-model-controls">
           {showLiveness ? (
             <>
@@ -353,12 +414,12 @@ function ModelRow({
           Discontinued on {formatCalendarDate(model.discontinued_on)} &mdash; then hidden from pickers
         </p>
       )}
-      {onEdit && (
-        <ModelEditFields
-          key={`${model.display_name}\u0000${model.max_input_tokens}`}
+      {onEdit && editContext && (
+        <ModelContextField
+          key={model.max_input_tokens}
           model={model}
           busy={busy}
-          onEdit={onEdit}
+          onSave={(context_length) => onEdit({ context_length })}
         />
       )}
     </div>
@@ -399,6 +460,7 @@ function ModelsPanel({
   onToggle,
   onRemove,
   onEdit,
+  editContext,
   children,
 }: {
   groups: ModelGroup[];
@@ -409,6 +471,7 @@ function ModelsPanel({
   onToggle: (model: InferenceModelInfo, enabled: boolean) => void;
   onRemove?: (model: InferenceModelInfo) => void;
   onEdit?: (model: InferenceModelInfo, edit: ModelEdit) => void;
+  editContext?: boolean;
   children?: React.ReactNode;
 }) {
   const { stateFor, runCheck, runAll, anyChecking } = useModelChecks();
@@ -449,6 +512,7 @@ function ModelsPanel({
               onToggle={(enabled) => onToggle(model, enabled)}
               onRemove={onRemove ? () => onRemove(model) : undefined}
               onEdit={onEdit ? (edit) => onEdit(model, edit) : undefined}
+              editContext={editContext}
             />
           ))}
           {!group.configured && (
@@ -878,6 +942,7 @@ function InstanceCard({
   onDeleted: (instanceId: string) => void;
   onNavigateToModelSelection?: () => void;
 }) {
+  const { refreshAppConfig } = useAppConfig();
   const isRegional = catalog === 'bedrock';
   const [status, setStatus] = useState(initial);
   const [label, setLabel] = useState(initial.label);
@@ -944,13 +1009,14 @@ function InstanceCard({
     setModelsError('');
     try {
       setStatus(await updateInferenceInstance(status.id, { models }));
+      void refreshAppConfig();
     } catch (error) {
       console.error(`Failed to update models for ${status.id}:`, error);
       setModelsError(errorMessage(error, 'Failed to save'));
     } finally {
       setModelsBusy(false);
     }
-  }, [status.id]);
+  }, [status.id, refreshAppConfig]);
 
   const currentModels = useCallback(
     (): ModelListEntry[] => status.models.map((m) => ({ id: m.wire_id, enabled: m.enabled })),
@@ -1002,7 +1068,7 @@ function InstanceCard({
   const catalogNeedsConfig = catalog === 'server' || KEY_FETCHED_CATALOGS.has(catalog);
   const addModel = addModelCopy(catalog, status.configured);
   const modelsNote = endpoint
-    ? 'Self-hosted models are priced at $0. Rename a model or set its context window below each row' +
+    ? 'Self-hosted models are priced at $0. Set a model\u2019s context window below each row' +
       (apiType === 'ollama' ? ' — for Ollama the context window is requested on every call.' : '.') +
       ' The system prompt alone is roughly 17K tokens, so the server must allow at least a 32K context' +
       (apiType === 'ollama' ? '.' : ' (llama.cpp: -c 32768).')
@@ -1156,7 +1222,8 @@ function InstanceCard({
           note={modelsNote}
           onToggle={handleToggle}
           onRemove={handleRemove}
-          onEdit={endpoint ? handleEdit : undefined}
+          onEdit={handleEdit}
+          editContext={endpoint}
         >
           <AddModelCombobox
             existing={existing}
