@@ -275,14 +275,59 @@ def rate_set_at(entry, at: Optional[datetime]) -> dict:
     return chosen
 
 
+def _bedrock_entry(wire_id: str, at: Optional[datetime] = None) -> Optional[dict]:
+    """Rate set in force at ``at`` for an Amazon Bedrock wire id whose
+    instance entry has no pricing snapshot (e.g. a model added before its
+    family joined ``KNOWN_MODELS``, a custom id, or a model removed from its
+    instance).
+
+    Mirrors ``chat/llm/bedrock_catalog.py``: Anthropic Claude Bedrock ids
+    resolve against ``_ANTHROPIC_PRICING`` via ``MODEL_REGISTRY`` first (so
+    dated price changes apply at ``at``), then ``KNOWN_MODELS`` keyed by
+    undated, unversioned family (``us.amazon.ergo-1.0`` -> ``amazon.ergo-1.0``).
+    Returns None for non-Bedrock wire ids.
+    """
+    from chat.llm.bedrock_catalog import (
+        KNOWN_MODELS,
+        _VERSION_SUFFIX_RE,
+        canonical_bedrock_model_id,
+        family_of,
+    )
+
+    canonical = canonical_bedrock_model_id(wire_id)
+    if canonical.startswith("anthropic."):
+        claude_wire = _VERSION_SUFFIX_RE.sub("", canonical.removeprefix("anthropic."))
+        static = _vendor_registry_entry("anthropic", claude_wire)
+        if static is not None:
+            rates = rate_set_at(static, at)
+            return {
+                "input": float(rates["input"]),
+                "output": float(rates["output"]),
+                "cache_read": float(rates["input"]) * rates.get(
+                    "cache_read_mult", _ANTHROPIC_CACHE_READ_MULT,
+                ),
+            }
+    known = KNOWN_MODELS.get(family_of(wire_id))
+    pricing = known.get("pricing") if known else None
+    if pricing is None:
+        return None
+    entry = {"input": float(pricing["prompt"]), "output": float(pricing["completion"])}
+    if "cache_read" in pricing:
+        entry["cache_read"] = float(pricing["cache_read"])
+    return entry
+
+
 def _openrouter_entry(model: str, at: Optional[datetime] = None) -> Optional[dict]:
     """Rate set in force at ``at`` for a row of the shared
-    ``llm_calls_openrouter`` table (every OpenAI-compatible instance kind):
-    the instance snapshot (or the retired snapshot that covered ``at``),
-    then the static OpenRouter table, then the static Fireworks table --
-    the wire-id namespaces (``vendor/model`` vs ``accounts/fireworks/...``)
-    never collide. ``model`` may be qualified (``openrouter:vendor/x``,
-    ``fireworks:accounts/fireworks/models/x``) or a bare legacy id."""
+    ``llm_calls_openrouter`` table (every OpenAI-compatible instance kind and
+    Amazon Bedrock): the instance snapshot (or the retired snapshot that
+    covered ``at``), then the static OpenRouter / Fireworks tables, then the
+    Amazon Bedrock fallback (``MODEL_REGISTRY`` for Bedrock Claude ids and
+    ``KNOWN_MODELS`` in ``chat/llm/bedrock_catalog.py``) -- the wire-id
+    namespaces (``vendor/model`` vs ``accounts/fireworks/...`` vs
+    ``[geo.]vendor.model``) never collide. ``model`` may be qualified
+    (``openrouter:vendor/x``, ``fireworks:accounts/fireworks/models/x``,
+    ``bedrock:us.amazon.ergo-1.0``) or a bare legacy id."""
     from config.inference_providers import instance_model_pricing, split_model_id
 
     wire_id = split_model_id(model)[1]
@@ -293,7 +338,9 @@ def _openrouter_entry(model: str, at: Optional[datetime] = None) -> Optional[dic
             entry["cache_read"] = snapshot["cache_read"]
         return entry
     static = _OPENROUTER_PRICING.get(wire_id) or _FIREWORKS_PRICING.get(wire_id)
-    return rate_set_at(static, at) if static is not None else None
+    if static is not None:
+        return rate_set_at(static, at)
+    return _bedrock_entry(wire_id, at)
 
 
 _STATIC_PRICING: dict[str, dict[str, dict]] = {

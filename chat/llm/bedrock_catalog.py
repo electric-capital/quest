@@ -28,7 +28,10 @@ reports).
 
 Cached per region inside ``data/bedrock_catalog.json``
 (:data:`BEDROCK_CATALOG_FILE`) for 24 hours, with stale-on-failure
-degradation mirroring :mod:`chat.llm.catalog_cache`.
+degradation mirroring :mod:`chat.llm.catalog_cache`. Cached rows are
+re-enriched against ``MODEL_REGISTRY`` and :data:`KNOWN_MODELS` on read so
+newly added families or price updates take effect without waiting for the
+cache TTL.
 """
 
 from __future__ import annotations
@@ -166,8 +169,12 @@ _SUGGESTIONS_LIMIT = 4
 
 
 def canonical_bedrock_model_id(wire_id: str) -> str:
-    """Strip a geo inference-profile prefix (``us.`` / ``global.`` / ``eu.``)."""
-    return _GEO_PREFIX_RE.sub("", wire_id.strip())
+    """Strip a foundation-model ARN prefix and/or geo inference-profile
+    prefix (``us.`` / ``global.`` / ``eu.``)."""
+    stripped = wire_id.strip()
+    if "foundation-model/" in stripped:
+        stripped = _foundation_model_id_from_arn(stripped) or stripped
+    return _GEO_PREFIX_RE.sub("", stripped)
 
 
 def family_of(wire_id: str) -> str:
@@ -190,25 +197,64 @@ def _foundation_model_id_from_arn(arn: str) -> str:
     return arn[idx + len(marker):].strip() if idx != -1 else ""
 
 
+def _lookup_known_metadata(wire_id: str) -> dict | None:
+    """Match ``wire_id`` against ``MODEL_REGISTRY`` (Anthropic Claude) or
+    :data:`KNOWN_MODELS`. Returns a partial metadata dict when matched, else
+    None."""
+    from chat.llm.config import reasoning_from_registry_entry, registry_entry_for_wire_id
+    from db.llm_pricing import static_pricing_snapshot
+
+    canonical = canonical_bedrock_model_id(wire_id)
+    if canonical.startswith("anthropic."):
+        claude_wire = _VERSION_SUFFIX_RE.sub("", canonical.removeprefix("anthropic."))
+        match = registry_entry_for_wire_id("anthropic", claude_wire)
+        if match is not None:
+            registry_id, registry = match
+            reasoning = reasoning_from_registry_entry(registry)
+            return {
+                "registry_id": registry_id,
+                "context_length": registry.get("max_input_tokens"),
+                "max_completion_tokens": registry.get("max_output_tokens"),
+                "pricing": static_pricing_snapshot("anthropic", registry_id),
+                "reasoning": reasoning,
+                "vision": True,
+                "detail_tag": "thinking" if reasoning else None,
+            }
+
+    known = KNOWN_MODELS.get(family_of(wire_id))
+    if known is None:
+        return None
+    reasoning = dict(known["reasoning"]) if known.get("reasoning") else None
+    return {
+        "context_length": known.get("context_length"),
+        "max_completion_tokens": known.get("max_completion_tokens"),
+        "pricing": dict(known["pricing"]) if known.get("pricing") else None,
+        "reasoning": reasoning,
+        "vision": False,
+        "detail_tag": "reasoning" if reasoning else None,
+    }
+
+
 def _enrich_metadata(
     wire_id: str,
     name: str,
     *,
     input_modalities: list[str] | None,
     detail_bits: list[str],
+    metadata_id: str | None = None,
 ) -> dict:
     """Build one OpenRouter-shaped catalog row enriched from MODEL_REGISTRY
-    (for Claude models) or :data:`KNOWN_MODELS`."""
-    from chat.llm.config import reasoning_from_registry_entry, registry_entry_for_wire_id
-    from db.llm_pricing import static_pricing_snapshot
+    (for Claude models) or :data:`KNOWN_MODELS`.
 
-    canonical = canonical_bedrock_model_id(wire_id)
-    family = family_of(wire_id)
-
+    When ``wire_id`` itself does not match (for example a custom application
+    inference profile ARN/id), falls back to ``metadata_id`` (the profile's
+    underlying foundation model id).
+    """
     capabilities = ["tools"]
     if input_modalities and "IMAGE" in input_modalities:
         capabilities.append("vision")
 
+    bits = list(detail_bits)
     entry: dict = {
         "id": wire_id,
         "name": name or wire_id,
@@ -220,36 +266,58 @@ def _enrich_metadata(
         "capabilities": capabilities,
     }
 
-    # 1. Try matching against Vertex MODEL_REGISTRY for Anthropic Claude models
-    if canonical.startswith("anthropic."):
-        claude_wire = _VERSION_SUFFIX_RE.sub("", canonical.removeprefix("anthropic."))
-        match = registry_entry_for_wire_id("anthropic", claude_wire)
-        if match is not None:
-            registry_id, registry = match
-            entry["registry_id"] = registry_id
-            entry["context_length"] = registry.get("max_input_tokens")
-            entry["max_completion_tokens"] = registry.get("max_output_tokens")
-            entry["pricing"] = static_pricing_snapshot("anthropic", registry_id)
-            entry["reasoning"] = reasoning_from_registry_entry(registry)
-            if "vision" not in capabilities:
-                capabilities.append("vision")
-            if entry["reasoning"]:
-                detail_bits.append("thinking")
-            entry["detail"] = " · ".join(b for b in detail_bits if b)
-            return entry
+    meta = _lookup_known_metadata(wire_id)
+    if meta is None and metadata_id:
+        meta = _lookup_known_metadata(metadata_id)
 
-    # 2. Fall back to hand-maintained KNOWN_MODELS
-    known = KNOWN_MODELS.get(family)
-    if known is not None:
-        entry["context_length"] = known.get("context_length")
-        entry["max_completion_tokens"] = known.get("max_completion_tokens")
-        if known.get("pricing"):
-            entry["pricing"] = dict(known["pricing"])
-        if known.get("reasoning"):
-            entry["reasoning"] = dict(known["reasoning"])
-            detail_bits.append("reasoning")
-    entry["detail"] = " · ".join(b for b in detail_bits if b)
+    if meta is not None:
+        if meta.get("registry_id"):
+            entry["registry_id"] = meta["registry_id"]
+        entry["context_length"] = meta["context_length"]
+        entry["max_completion_tokens"] = meta["max_completion_tokens"]
+        if meta["pricing"] is not None:
+            entry["pricing"] = dict(meta["pricing"])
+        if meta["reasoning"] is not None:
+            entry["reasoning"] = dict(meta["reasoning"])
+        if meta["vision"] and "vision" not in capabilities:
+            capabilities.append("vision")
+        if meta["detail_tag"]:
+            bits.append(meta["detail_tag"])
+
+    entry["detail"] = " · ".join(b for b in bits if b)
     return entry
+
+
+def _re_enrich_cached_entry(entry: dict) -> dict:
+    """Overlay current ``MODEL_REGISTRY`` / :data:`KNOWN_MODELS` metadata onto
+    a cached catalog row so newly added model families or updated prices take
+    effect immediately without waiting for the 24h cache TTL."""
+    meta = _lookup_known_metadata(entry["id"])
+    if meta is None:
+        return entry
+    updated = dict(entry)
+    if meta.get("registry_id"):
+        updated["registry_id"] = meta["registry_id"]
+    if meta["context_length"] is not None:
+        updated["context_length"] = meta["context_length"]
+    if meta["max_completion_tokens"] is not None:
+        updated["max_completion_tokens"] = meta["max_completion_tokens"]
+    if meta["pricing"] is not None:
+        updated["pricing"] = dict(meta["pricing"])
+    if meta["reasoning"] is not None:
+        updated["reasoning"] = dict(meta["reasoning"])
+    if meta["vision"]:
+        caps = list(updated.get("capabilities") or [])
+        if "vision" not in caps:
+            caps.append("vision")
+        updated["capabilities"] = caps
+    tag = meta["detail_tag"]
+    if tag:
+        bits = [b for b in (updated.get("detail") or "").split(" · ") if b]
+        if tag not in bits:
+            bits.append(tag)
+        updated["detail"] = " · ".join(bits)
+    return updated
 
 
 def _is_chat_foundation_model(summary: dict) -> bool:
@@ -387,6 +455,7 @@ def fetch_catalog(
             name,
             input_modalities=(underlying or {}).get("inputModalities"),
             detail_bits=detail_bits,
+            metadata_id=underlying_id or None,
         ))
 
     # 2. Directly callable ON_DEMAND foundation models
@@ -461,7 +530,11 @@ def _read_regions_cache() -> dict[str, dict]:
         raw_models = bucket.get("models")
         if not isinstance(fetched_at, (int, float)) or not isinstance(raw_models, list):
             continue
-        models = [m for m in (validate_cached_entry(x) for x in raw_models) if m]
+        models = [
+            _re_enrich_cached_entry(m)
+            for m in (validate_cached_entry(x) for x in raw_models)
+            if m
+        ]
         cleaned[region] = {"fetched_at": float(fetched_at), "models": models}
     return cleaned
 

@@ -745,6 +745,66 @@ def test_bedrock_catalog_partial_iam_and_per_region_cache(monkeypatch):
     assert empty["stale"] is True and empty["models"] == [] and "HTTP 401" in empty["error"]
 
 
+def test_bedrock_catalog_re_enriches_cached_entries_and_app_profiles(monkeypatch):
+    import time
+
+    # 1. Pre-existing fresh cache row with pricing/limits/reasoning=None (e.g.
+    #    cached before Amazon Ergo 1.0 was added to KNOWN_MODELS) gets enriched
+    #    on read without making any network call.
+    bc.BEDROCK_CATALOG_FILE.write_text(json.dumps({
+        "regions": {
+            "us-east-2": {
+                "fetched_at": time.time(),
+                "models": [{
+                    "id": "us.amazon.ergo-1.0",
+                    "name": "US Amazon Ergo 1.0",
+                    "context_length": None,
+                    "max_completion_tokens": None,
+                    "pricing": None,
+                    "reasoning": None,
+                    "detail": "inference profile · Amazon",
+                    "capabilities": ["tools"],
+                }],
+            },
+        },
+    }))
+    calls = _stub_urllib(monkeypatch, lambda url, headers: (_ for _ in ()).throw(AssertionError("unexpected fetch")))
+    cached = bc.get_catalog("ABSK-key", region="us-east-2", refresh=False)
+    assert calls == []
+    assert cached["stale"] is False and cached["error"] is None
+    ergo = cached["models"][0]
+    assert ergo["context_length"] == 1_000_000
+    assert ergo["max_completion_tokens"] == 131_072
+    assert ergo["pricing"] == {"prompt": 1.00, "completion": 3.00, "cache_read": 0.03}
+    assert ergo["reasoning"]["mandatory"] is True
+    assert ergo["detail"] == "inference profile · Amazon · reasoning"
+
+    # 2. Custom application inference profile whose profile id is opaque still
+    #    inherits metadata from its underlying foundation model ARN.
+    app_arn = "arn:aws:bedrock:us-east-2:123456789012:application-inference-profile/ergo-team"
+
+    def handler(url, headers):
+        parsed = urllib.parse.urlparse(url)
+        if parsed.path == "/foundation-models":
+            return {"modelSummaries": []}
+        return {"inferenceProfileSummaries": [{
+            "inferenceProfileId": app_arn,
+            "inferenceProfileName": "Team Ergo",
+            "status": "ACTIVE",
+            "type": "APPLICATION",
+            "models": [{"modelArn": "arn:aws:bedrock:us-east-2::foundation-model/amazon.ergo-1.0"}],
+        }]}
+
+    _stub_urllib(monkeypatch, handler)
+    models = bc.fetch_catalog("ABSK-key", region="us-east-2")
+    assert len(models) == 1
+    app_ergo = models[0]
+    assert app_ergo["id"] == app_arn
+    assert app_ergo["pricing"] == {"prompt": 1.00, "completion": 3.00, "cache_read": 0.03}
+    assert app_ergo["context_length"] == 1_000_000
+    assert app_ergo["reasoning"]["default_effort"] == "medium"
+
+
 # ---------------------------------------------------------------------------
 # Admin API & first-run setup routes
 # ---------------------------------------------------------------------------
