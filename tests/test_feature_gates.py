@@ -209,29 +209,24 @@ class TestFilterGatedFlags:
 
 
 @pytest.fixture
-def admin_routes(monkeypatch, gates_file):
+def admin_routes(gates_file):
     from chat.routes import admin
 
-    monkeypatch.setattr(
-        admin, "is_admin", lambda email: email == ADMIN_USER["email"]
-    )
     return admin
 
 
 class TestFeatureGateEndpoints:
-    def test_list_requires_admin(self, admin_routes):
-        with pytest.raises(HTTPException) as exc:
-            _run(admin_routes.admin_list_feature_gates(user=NON_ADMIN_USER))
-        assert exc.value.status_code == 403
+    def test_list_requires_admin(self, admin_client_for, gates_file):
+        client = admin_client_for(NON_ADMIN_USER, admin_emails={ADMIN_USER["email"]})
+        assert client.get("/app/api/admin/feature-gates").status_code == 403
 
-    def test_update_requires_admin(self, admin_routes):
-        with pytest.raises(HTTPException) as exc:
-            _run(admin_routes.admin_update_feature_gate(
-                fg.FEATURE_USER_SUBAGENTS,
-                admin_routes.FeatureGateUpdate(enabled=True),
-                user=NON_ADMIN_USER,
-            ))
-        assert exc.value.status_code == 403
+    def test_update_requires_admin(self, admin_client_for, gates_file):
+        client = admin_client_for(NON_ADMIN_USER, admin_emails={ADMIN_USER["email"]})
+        resp = client.put(
+            f"/app/api/admin/feature-gates/{fg.FEATURE_USER_SUBAGENTS}",
+            json={"enabled": True},
+        )
+        assert resp.status_code == 403
         assert not fg.is_feature_enabled(fg.FEATURE_USER_SUBAGENTS)
 
     def test_list_shape_and_defaults(self, admin_routes):

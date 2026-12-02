@@ -86,6 +86,13 @@ IMPERSONATION_GUARDED_PREFIXES: tuple[str, ...] = (
     "/auth/google-services",
 )
 
+# Admin API namespace: every route under it declares both ``forbid_impersonation``
+# and ``require_admin``, except ``POST /app/api/admin/stop-impersonation``.
+ADMIN_ROUTE_PREFIX = "/app/api/admin"
+ADMIN_ROUTE_EXEMPT: tuple[tuple[str, str], ...] = (
+    ("POST", "/app/api/admin/stop-impersonation"),
+)
+
 _SCRIPT = r"""
 import json, re, sys
 import quest
@@ -93,6 +100,8 @@ from starlette.testclient import TestClient
 from auth.config import COOKIE_NAME, COOKIE_VERSION
 import auth.session as session_mod
 from auth.session import ImpersonationAuditMiddleware, forbid_impersonation
+import chat.auth as chat_auth_mod
+from chat.auth import require_admin
 from chat.route_table import iter_app_routes
 from config.plugins import get_loaded_plugins, plugin_auth_prefix
 
@@ -127,22 +136,27 @@ health_resp = clean_client.get("/health")
 health_headers = dict(health_resp.headers)
 
 # 3. Admin impersonation guard & middleware inspection
-def guarded(dependant):
+def has_dep(dependant, target):
     return any(
-        d.call is forbid_impersonation or guarded(d)
+        d.call is target or has_dep(d, target)
         for d in dependant.dependencies
     )
 
 imp_table = {}
+admin_table = {}
 # r.dependant is the effective one: a dependency passed to include_router
-# (how plugin OAuth routers get forbid_impersonation) is merged in there,
-# not on the APIRoute the plugin declared.
+# (how plugin OAuth routers get forbid_impersonation and how admin_router
+# attaches forbid_impersonation + require_admin) is merged in there, not on
+# the APIRoute as declared.
 for r in iter_app_routes(app):
     if r.methods and hasattr(r, "dependant"):
         for m in r.methods:
-            imp_table[(m, r.path)] = guarded(r.dependant)
+            imp_table[(m, r.path)] = has_dep(r.dependant, forbid_impersonation)
+            admin_table[(m, r.path)] = has_dep(r.dependant, require_admin)
 
 prefixes = list(spec["impersonation_prefixes"])
+admin_prefix = spec["admin_prefix"]
+admin_exempt = set(map(tuple, spec["admin_exempt"]))
 plugin_prefixes = [
     plugin_auth_prefix(p.id)
     for p in get_loaded_plugins()
@@ -155,7 +169,15 @@ in_namespace = sorted(
     for k in imp_table
     if any(k[1] == p or k[1].startswith(p + "/") for p in prefixes + plugin_prefixes)
 )
-to_check = sorted(set(map(tuple, spec["impersonation_explicit"])) | set(in_namespace))
+admin_routes = sorted(
+    k
+    for k in imp_table
+    if (k[1] == admin_prefix or k[1].startswith(admin_prefix + "/"))
+    and k not in admin_exempt
+)
+to_check = sorted(
+    set(map(tuple, spec["impersonation_explicit"])) | set(in_namespace) | set(admin_routes)
+)
 
 session_mod.get_secret_key = lambda: "test-secret"
 imp_cookie = session_mod.get_session_serializer().dumps(
@@ -173,8 +195,9 @@ for method, path in to_check:
     error = detail.get("error") if isinstance(detail, dict) else None
     imp_responses.append([method, path, resp.status_code, error])
 
-# The two root endpoints keep working for a normal session (mutates quest/app
-# at the very end, after all read-only probes have completed).
+# Non-admin requests to every admin route answer 403 forbidden via the shared
+# require_admin dependency, and the two root endpoints keep working for a normal
+# session (mutates quest/app at the very end, after all read-only probes).
 quest.get_instructions_content = lambda base_url, api_key: "key=" + api_key
 
 async def _update(email, **fields):
@@ -182,14 +205,26 @@ async def _update(email, **fields):
 
 quest.update_user_field = _update
 quest.generate_api_key = lambda: "fresh-key"
-app.dependency_overrides[quest.get_current_user_cookie_or_apikey] = (
-    lambda: {"id": 2, "email": "target@example.test", "api_key": "target-key"}
+target_user = {"id": 2, "email": "target@example.test", "api_key": "target-key"}
+app.dependency_overrides[quest.get_current_user_cookie_or_apikey] = lambda: target_user
+app.dependency_overrides[chat_auth_mod.get_current_user_cookie_or_apikey_checked] = (
+    lambda: target_user
 )
+chat_auth_mod.is_admin = lambda email: False
 normal_client = TestClient(app, raise_server_exceptions=False, follow_redirects=False)
 normal_client.cookies.set(
     COOKIE_NAME,
     session_mod.get_session_serializer().dumps({"v": COOKIE_VERSION, "uid": 2, "e": 0}),
 )
+admin_non_admin_responses = []
+for method, path in admin_routes:
+    resp = normal_client.request(method, re.sub(r"\{[^}]+\}", "x", path))
+    try:
+        detail = resp.json().get("detail")
+    except Exception:
+        detail = None
+    error = detail.get("error") if isinstance(detail, dict) else None
+    admin_non_admin_responses.append([method, path, resp.status_code, error])
 instructions = normal_client.get("/api/instructions")
 reset = normal_client.post("/api/reset-api-key")
 imp_root = {
@@ -203,8 +238,10 @@ print(json.dumps({
     "health_headers": health_headers,
     "impersonation": {
         "table": [[m, p, g] for (m, p), g in imp_table.items()],
+        "admin_table": [[m, p, g] for (m, p), g in admin_table.items()],
         "plugin_prefixes": plugin_prefixes,
         "responses": imp_responses,
+        "admin_non_admin_responses": admin_non_admin_responses,
         "middleware": any(
             m.cls is ImpersonationAuditMiddleware for m in app.user_middleware
         ),
@@ -243,6 +280,8 @@ def _run_probe_subprocess() -> dict:
         "chat_redirect_paths": list(CHAT_REDIRECT_PATHS),
         "impersonation_explicit": [list(pair) for pair in IMPERSONATION_EXPLICIT_GUARDED],
         "impersonation_prefixes": list(IMPERSONATION_GUARDED_PREFIXES),
+        "admin_prefix": ADMIN_ROUTE_PREFIX,
+        "admin_exempt": [list(pair) for pair in ADMIN_ROUTE_EXEMPT],
     }
     proc = subprocess.run(
         [sys.executable, "-c", _SCRIPT, json.dumps(spec)],

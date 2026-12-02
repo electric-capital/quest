@@ -327,9 +327,8 @@ ADMIN_USER = {"id": 1, "email": "admin@example.com"}
 
 
 @pytest.fixture
-def admin_routes(store, monkeypatch):
+def admin_routes(store):
     import chat.routes.admin as admin
-    monkeypatch.setattr(admin, "is_admin", lambda email: email == ADMIN_USER["email"])
     return admin
 
 
@@ -341,18 +340,15 @@ def _put(admin, service, body, user=ADMIN_USER):
     return _run(admin.admin_update_service_credentials(service, body, user=user))
 
 
-def test_admin_endpoints_require_admin(admin_routes):
-    admin = admin_routes
+def test_admin_endpoints_require_admin(admin_client_for, store):
     nobody = {"id": 2, "email": "user@example.com"}
-    with pytest.raises(HTTPException) as exc_info:
-        _run(admin.admin_get_service_credentials("google_oauth", user=nobody))
-    assert exc_info.value.status_code == 403
-    with pytest.raises(HTTPException) as exc_info:
-        _put(admin, "google_oauth", {"client_id": "x", "client_secret": "y"}, user=nobody)
-    assert exc_info.value.status_code == 403
-    with pytest.raises(HTTPException) as exc_info:
-        _run(admin.admin_list_service_credentials(user=nobody))
-    assert exc_info.value.status_code == 403
+    client = admin_client_for(nobody, admin_emails={ADMIN_USER["email"]})
+    assert client.get("/app/api/admin/service-credentials/google_oauth").status_code == 403
+    assert client.put(
+        "/app/api/admin/service-credentials/google_oauth",
+        json={"client_id": "x", "client_secret": "y"},
+    ).status_code == 403
+    assert client.get("/app/api/admin/service-credentials").status_code == 403
 
 
 def test_admin_get_unknown_service_404(admin_routes):

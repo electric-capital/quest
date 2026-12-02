@@ -22,14 +22,14 @@ REST endpoints powering the admin-only `/admin/system-reports` page (UI title "S
 | `db/llm_pricing.py` | Per-model USD list-price tables (Vertex Gemini + Claude, plus the OpenRouter, Fireworks, and Bedrock fallbacks behind the instance pricing snapshots; cache read/write rates incl. the Anthropic 5m/1h TTL split, Gemini long-context tier; date-ranged rate sets priced at each call's `created_at`) and `estimate_cost_usd()` -- used only for calls without a provider-reported amount |
 | `chat/storage.py` | `ChatStorage._resolve_list_title` (title precedence), `count_user_message_active_days()` (distinct user-message days, whole lifetime), and `user_message_active_days()` (the range-clipped day-set variant) |
 | `chat/compaction.py` | `compaction_count()` -- lifetime compaction count from the `compaction_meta.json` sidecar |
-| `chat/auth.py` | `is_admin()` -- admin-email check used by all admin endpoints |
+| `chat/auth.py` | `is_admin()` / `require_admin()` -- admin-email check and FastAPI dependency shared by `admin_router` |
 | `frontend/src/api/client.ts` | `fetchLatestActiveConversations()`, `fetchLatestActiveProjects()`, `fetchLatestActiveAutoProjects()`, `fetchAdminUsageReport()`, `fetchMostExpensiveConversations()`, `fetchAdminUserReport()`, `fetchAdminModelReport()`, `fetchAdminDocsReport()`, `fetchAdminTablesReport()`, `fetchAdminMemoriesReport()`, `fetchAdminSkillsReport()`, `fetchAdminToolCallsReport()` client functions |
 | `frontend/src/api/config.ts` | `adminLatestActiveConversations`, `adminLatestActiveProjects`, `adminLatestActiveAutoProjects`, `adminUsageReport`, `adminMostExpensiveConversations`, `adminUserReport`, `adminModelReport`, `adminDocsReport`, `adminTablesReport`, `adminMemoriesReport`, `adminSkillsReport`, `adminToolCallsReport` URL builders |
 | `frontend/src/api/types.ts` | `AdminActiveConversation`, `AdminActiveProject`, `AdminActiveAutoProject`, `AdminConversationModelUsage`, `AdminConversationUsageTotal`, `AdminUsageReport` / `AdminUsageWindow` / `AdminUsageBucket` / `AdminUsageGranularity`, `AdminUserReportRow`, `AdminModelReportRow`, `AdminModelTopUser`, `AdminDocsReportRow`, `AdminTablesReportRow`, `AdminMemoriesReportRow`, `AdminSkillsReportRow` / `AdminSkillsReportResponse`, `AdminToolCallsReportRow` / `AdminToolCallsReportResponse`, response types |
 
 ## Authentication
 
-Dual auth (session cookie OR API key Bearer) like the rest of `/app/api/*`, plus an admin check at the top of every handler (inline `is_admin(user["email"])` or the `_require_admin(user)` helper). Non-admins receive HTTP 403 `forbidden`. The admin check runs against the *effective* user, so an admin who is currently impersonating someone else is treated as non-admin and gets 403 -- matching the other admin endpoints in `chat/routes/admin.py`.
+Mounted on `admin_router` (`chat/routes/__init__.py`), which enforces `forbid_impersonation` (403 `impersonation_forbidden` for any impersonation session, even admin-as-admin) and `require_admin` (dual auth via session cookie or API key Bearer, then `is_admin()`, returning HTTP 403 `forbidden` for non-admins).
 
 ## Shared Conversation Row Shape
 
@@ -126,7 +126,8 @@ All endpoints are defined in `chat/routes/admin.py`. See that file for parameter
 
 ## Error Responses
 
-- `403 forbidden` -- caller is not an admin (or is an admin currently impersonating another user)
+- `403 impersonation_forbidden` -- caller is in an admin impersonation session
+- `403 forbidden` -- caller is not an admin
 - `401` -- no/invalid session and no valid API key (dual-auth dependency)
 - `400 invalid_params` -- malformed `start`/`end` date, or `start` after `end` (ranged endpoints only)
 - `503 analytics_unavailable` -- the analytics store is not open (skills and tool-calls reports only)

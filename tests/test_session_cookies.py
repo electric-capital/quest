@@ -341,7 +341,6 @@ class TestRoutes:
 
     def test_impersonate_and_stop_issue_cookies_under_current_epochs(self, monkeypatch):
         import chat.routes.admin as admin_routes
-        monkeypatch.setattr(admin_routes, "is_admin", lambda email: email == ADMIN_EMAIL)
         monkeypatch.setattr(admin_routes, "is_password_login", lambda: False)
         alice, admin = _user(), _user(ADMIN_EMAIL)
         _run(user_store.bump_session_epoch(alice["id"]))

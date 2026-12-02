@@ -589,17 +589,17 @@ class TestArchiveOnlySuggestions:
 
 
 def _admin_client(env, who="alice", monkeypatch=None):
-    from chat.routes import admin as admin_routes
-    from chat.routes import dreaming as dreaming_routes
+    import chat.auth as chat_auth
+    from chat.routes import router as chat_router
 
-    monkeypatch.setattr(admin_routes, "is_admin", lambda email: email == "alice@example.com")
+    monkeypatch.setattr(chat_auth, "is_admin", lambda email: email == "alice@example.com")
     app = FastAPI()
-    app.include_router(dreaming_routes.router)
+    app.include_router(chat_router)
     user = env.users[who]
 
     async def _current():
         return user
-    app.dependency_overrides[dreaming_routes.get_current_user_cookie_or_apikey_checked] = _current
+    app.dependency_overrides[chat_auth.get_current_user_cookie_or_apikey_checked] = _current
     return TestClient(app)
 
 

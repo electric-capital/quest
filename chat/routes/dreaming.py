@@ -15,9 +15,8 @@ from typing import Optional
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel
 
-from chat.auth import get_current_user_cookie_or_apikey_checked
-from chat.routes import router
-from chat.routes.admin import _require_admin
+from chat.auth import require_admin
+from chat.routes import admin_router
 
 logger = logging.getLogger(__name__)
 
@@ -84,13 +83,12 @@ async def _dreaming_view(user: dict) -> dict:
     }
 
 
-@router.get("/admin/dreaming")
+@admin_router.get("/dreaming")
 async def admin_get_dreaming(
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """The dreaming settings, the model the next dream would run on, every
     enabled model with whether a dream may use it, and the recent runs."""
-    _require_admin(user)
     return await _dreaming_view(user)
 
 
@@ -101,10 +99,10 @@ class DreamingSettingsUpdate(BaseModel):
     thinking_effort: Optional[str] = None
 
 
-@router.put("/admin/dreaming")
+@admin_router.put("/dreaming")
 async def admin_update_dreaming(
     body: DreamingSettingsUpdate,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Replace the dreaming settings (persisted in data/dreaming.json).
 
@@ -115,7 +113,6 @@ async def admin_update_dreaming(
     accepted: the dream falls back to the automatic choice until it is
     back. Returns the GET shape.
     """
-    _require_admin(user)
     from chat.llm.config import resolve_model, resolve_thinking_effort
     from config.dreaming import normalize_settings, save_dreaming_settings
     from config.model_selection import is_model_allowed, is_model_retired
@@ -164,9 +161,9 @@ async def admin_update_dreaming(
     return await _dreaming_view(user)
 
 
-@router.post("/admin/dreaming/run")
+@admin_router.post("/dreaming/run")
 async def admin_run_dream(
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Dream for the requesting admin now, skipping the scheduler's pacing.
 
@@ -175,7 +172,6 @@ async def admin_run_dream(
     memories, a dream running or dream suggestions still unreviewed, else
     ``{"status": "completed" | "failed", "run": {...}}``.
     """
-    _require_admin(user)
     from chat.dreaming import TRIGGER_MANUAL, run_dream, skip_reason
     from config.feature_gates import dreaming_enabled_for
 

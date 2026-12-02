@@ -155,16 +155,15 @@ def test_build_report_empty():
 # Endpoint
 # ---------------------------------------------------------------------------
 
-def test_endpoint_rejects_non_admin_bad_ranges_and_missing_store(monkeypatch, isolated_db):
+def test_endpoint_rejects_non_admin_bad_ranges_and_missing_store(
+    monkeypatch, isolated_db, admin_client_for,
+):
     from fastapi import HTTPException
     import chat.routes.admin as admin_mod
 
-    monkeypatch.setattr(admin_mod, "is_admin", lambda email: False)
-    with pytest.raises(HTTPException) as exc:
-        _run(admin_mod.admin_tool_calls_report(user={"email": "nobody@example.com"}))
-    assert exc.value.status_code == 403
+    client = admin_client_for({"id": 2, "email": "nobody@example.com"})
+    assert client.get("/app/api/admin/system-monitor/tool-calls-report").status_code == 403
 
-    monkeypatch.setattr(admin_mod, "is_admin", lambda email: True)
     with pytest.raises(HTTPException) as exc:
         _run(admin_mod.admin_tool_calls_report(
             start="2026-10-09", end="2026-10-01", user={"email": "admin@example.com"},
@@ -184,8 +183,6 @@ def test_endpoint_attributes_routine_conversations_from_quest_db(isolated_db, me
     from db.models import User
     from db.project_store import create_project
     from db.routine_store import create_routine
-
-    monkeypatch.setattr(admin_mod, "is_admin", lambda email: True)
 
     async def _seed():
         async with isolated_db.AsyncSessionLocal() as db:

@@ -736,9 +736,8 @@ def test_doc_memory_projection_attributes_owner_and_hides_text(_isolated_db):
 # ---------------------------------------------------------------------------
 
 @pytest.fixture()
-def _admin(monkeypatch):
+def _admin():
     import chat.routes.admin as admin_mod
-    monkeypatch.setattr(admin_mod, "is_admin", lambda email: True)
     return admin_mod
 
 
@@ -860,20 +859,20 @@ def test_memories_endpoint_includes_doc_notes(_isolated_db, _admin):
     assert all(set(r) == MEMORY_ROW_KEYS for r in report["users"])
 
 
-@pytest.mark.parametrize("handler", ["admin_docs_report", "admin_tables_report",
-                                     "admin_memories_report"])
+@pytest.mark.parametrize("handler,path", [
+    ("admin_docs_report", "/app/api/admin/system-monitor/docs-report"),
+    ("admin_tables_report", "/app/api/admin/system-monitor/tables-report"),
+    ("admin_memories_report", "/app/api/admin/system-monitor/memories-report"),
+])
 def test_feature_usage_endpoints_reject_non_admin_and_bad_ranges(
-    _isolated_db, monkeypatch, handler,
+    _isolated_db, admin_client_for, handler, path,
 ):
     from fastapi import HTTPException
     import chat.routes.admin as admin_mod
 
-    monkeypatch.setattr(admin_mod, "is_admin", lambda email: False)
-    with pytest.raises(HTTPException) as exc:
-        _run(getattr(admin_mod, handler)(user={"email": "nobody@example.com"}))
-    assert exc.value.status_code == 403
+    client = admin_client_for({"id": 2, "email": "nobody@example.com"})
+    assert client.get(path).status_code == 403
 
-    monkeypatch.setattr(admin_mod, "is_admin", lambda email: True)
     with pytest.raises(HTTPException) as exc:
         _run(getattr(admin_mod, handler)(
             start="2026-10-09", end="2026-10-01", user={"email": "admin@example.com"},

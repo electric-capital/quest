@@ -36,7 +36,7 @@ Unlike the Inference Providers enable checkbox -- which only hides a model from 
 
 ## Admin API
 
-`chat/routes/admin.py`, admin-gated via `_require_admin` (403 otherwise):
+`chat/routes/admin.py`, mounted on `admin_router` (`require_admin` + `forbid_impersonation`):
 
 - `GET /admin/model-selection` -- `{max_slots, max_descriptor_length, models: [row], retired: [retired_row]}` via `_model_selection_view()`: active rows cover enabled, non-deprecated, non-retired models in `list_model_specs()` order with `id`, `wire_id`, `display_name`, `provider_label`, `instance_id`, `session_compat_group`, the model's `thinking_efforts` / `default_thinking_effort`, the stored selection fields, and `available` / `unavailable_reason`. Retired rows combine persisted `"retired"` entries with any discontinued, deprecated, disabled, or removed model referenced in the DB (`list_referenced_model_ids()`), each carrying `session_compat_group`, `replacement`, `reason` (`retired` / `discontinued` / `deprecated` / `disabled` / `removed`), `can_unretire`, and `in_use`.
 - `PUT /admin/model-selection` -- full replacement (`ModelSelectionUpdate`: `models: [{id, slot, public_slot, descriptor, slot_effort, allow_private, allow_public}]`, `retired: [{id, replacement}]`); unlisted active models are reset to unset. 400 `unknown_model` for an id `resolve_model()` cannot resolve, 400 `invalid_params` for duplicates, a model listed in both `models` and `retired`, a slot outside `1..max_slots`, an over-long descriptor, a `slot_effort` the model does not list, duplicate slots within a menu, or an inactive, retired, self-referential, or session-incompatible replacement; a slot for a disallowed visibility is cleared, not rejected; nothing is written on rejection. Returns the GET shape.

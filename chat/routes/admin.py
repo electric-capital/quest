@@ -9,7 +9,7 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from chat.auth import get_current_user_cookie_or_apikey_checked, is_admin
+from chat.auth import require_admin
 from auth.config import COOKIE_NAME, is_password_login
 from auth.session import get_user_from_cookie, set_impersonation_cookie, set_session_cookie
 from chat.compaction import compaction_count
@@ -71,7 +71,7 @@ from analytics.reports import (
 )
 from analytics.store import get_store as get_analytics_store
 
-from chat.routes import router
+from chat.routes import admin_router, router
 
 logger = logging.getLogger(__name__)
 
@@ -80,22 +80,10 @@ class ImpersonateRequest(BaseModel):
     user_id: int
 
 
-def _require_admin(user: dict) -> None:
-    """Raise 403 unless the requesting user is an admin."""
-    if not is_admin(user["email"]):
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error": "forbidden",
-                "message": "Admin access required.",
-            }
-        )
-
-
-@router.post("/admin/shutdown")
+@admin_router.post("/shutdown")
 async def admin_shutdown(
     request: Request,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Trigger a graceful server shutdown.
 
@@ -103,24 +91,15 @@ async def admin_shutdown(
     Sets the shutdown event which triggers SIGTERM after a brief delay to allow
     the HTTP response to be delivered.
     """
-    if not is_admin(user["email"]):
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error": "forbidden",
-                "message": "Admin access required.",
-            }
-        )
-
     logger.info("[admin] Shutdown requested by %s", user["email"])
     request.app.state.shutdown_event.set()
     return {"status": "shutting_down", "message": "Server shutdown initiated"}
 
 
-@router.get("/admin/users")
+@admin_router.get("/users")
 async def admin_list_users(
     include_self: bool = False,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """List all users for admin pickers.
 
@@ -129,50 +108,23 @@ async def admin_list_users(
     passes ``include_self=true`` so admins can grant themselves access.
     Only accessible to admin users.
     """
-    if not is_admin(user["email"]):
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error": "forbidden",
-                "message": "Admin access required.",
-            }
-        )
-
     users = await list_all_users()
     if not include_self:
         users = [u for u in users if u["id"] != user["id"]]
     return {"users": users}
 
 
-@router.post("/admin/impersonate")
+@admin_router.post("/impersonate")
 async def admin_impersonate(
     body: ImpersonateRequest,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Start impersonating another user.
 
-    Only accessible to admin users. Sets a new session cookie with both
-    the target user's ID and the admin's ID.
+    Only accessible to admin users (and refused while impersonating via
+    ``admin_router``'s ``forbid_impersonation`` dependency). Sets a new
+    session cookie with both the target user's ID and the admin's ID.
     """
-    if not is_admin(user["email"]):
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error": "forbidden",
-                "message": "Admin access required.",
-            }
-        )
-
-    # Prevent nested impersonation
-    if user.get("_impersonator_uid"):
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "error": "already_impersonating",
-                "message": "Already impersonating. Stop current impersonation first.",
-            }
-        )
-
     # Validate target user exists
     target_user = await get_user_by_id(body.user_id)
     if not target_user:
@@ -198,11 +150,11 @@ async def admin_impersonate(
     return set_impersonation_cookie(response, target_user, user)
 
 
-@router.get("/admin/system-monitor/latest-active-conversations")
+@admin_router.get("/system-monitor/latest-active-conversations")
 async def admin_latest_active_conversations(
     limit: int = 20,
     include_routines: bool = True,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Return the most recently active conversations across all users.
 
@@ -212,15 +164,6 @@ async def admin_latest_active_conversations(
     ``include_routines=false`` filters out routine-created conversations
     (``routine_id`` set) server-side so the list stays full-length.
     """
-    if not is_admin(user["email"]):
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error": "forbidden",
-                "message": "Admin access required.",
-            }
-        )
-
     # Cap at 100 so a crafted query string can't fan out into a giant scan.
     if limit < 1:
         limit = 1
@@ -379,10 +322,10 @@ def _clamp_latest_limit(limit: int) -> int:
     return max(1, min(limit, 100))
 
 
-@router.get("/admin/system-monitor/latest-active-projects")
+@admin_router.get("/system-monitor/latest-active-projects")
 async def admin_latest_active_projects(
     limit: int = 20,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Return the most recently active projects across all users.
 
@@ -393,7 +336,6 @@ async def admin_latest_active_projects(
     per model. ``active_days`` is the union of distinct UTC user-message
     days across the project's non-routine conversations.
     """
-    _require_admin(user)
     rows = await list_latest_active_projects(limit=_clamp_latest_limit(limit))
     project_ids = [row["id"] for row in rows]
     conv_rows = await list_group_conversation_rows(project_ids=project_ids)
@@ -444,10 +386,10 @@ async def admin_latest_active_projects(
     return {"projects": projects}
 
 
-@router.get("/admin/system-monitor/latest-active-autoprojects")
+@admin_router.get("/system-monitor/latest-active-autoprojects")
 async def admin_latest_active_autoprojects(
     limit: int = 20,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Return the most recently active AutoProjects across all users.
 
@@ -457,7 +399,6 @@ async def admin_latest_active_autoprojects(
     ``list_latest_active_autoprojects`` (runs, failed runs, distinct UTC days
     with a run started).
     """
-    _require_admin(user)
     rows = await list_latest_active_autoprojects(limit=_clamp_latest_limit(limit))
     autoproject_ids = [row["id"] for row in rows]
     conv_rows = await list_group_conversation_rows(autoproject_ids=autoproject_ids)
@@ -529,12 +470,12 @@ def _resolve_range_window(
     return start_date, end_date, start_dt, end_dt
 
 
-@router.get("/admin/system-monitor/most-expensive-conversations")
+@admin_router.get("/system-monitor/most-expensive-conversations")
 async def admin_most_expensive_conversations(
     start: Optional[str] = None,
     end: Optional[str] = None,
     limit: int = 30,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Return the conversations with the highest estimated cost in a date range.
 
@@ -545,15 +486,6 @@ async def admin_most_expensive_conversations(
     (db/llm_call_store.py get_most_expensive_conversations); conversations
     deleted since are still listed, attributed via the call rows' user_id.
     """
-    if not is_admin(user["email"]):
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error": "forbidden",
-                "message": "Admin access required.",
-            }
-        )
-
     _start_date, _end_date, start_dt, end_dt = _resolve_range_window(start, end)
 
     # Cap at 100, same guard as the latest-active endpoint.
@@ -652,11 +584,11 @@ def _routine_cost_view(routine_usage: dict, label: Optional[dict]) -> dict:
     }
 
 
-@router.get("/admin/system-monitor/user-report")
+@admin_router.get("/system-monitor/user-report")
 async def admin_user_report(
     start: Optional[str] = None,
     end: Optional[str] = None,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Return per-user activity and cost aggregates for a date range.
 
@@ -673,15 +605,6 @@ async def admin_user_report(
     clipped to the range (read from chat_history.json, so deleted
     conversations contribute none).
     """
-    if not is_admin(user["email"]):
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error": "forbidden",
-                "message": "Admin access required.",
-            }
-        )
-
     start_date, end_date, start_dt, end_dt = _resolve_range_window(start, end)
 
     conv_rows = await list_conversation_activity_rows()
@@ -828,11 +751,11 @@ def _model_user_view(user_usage: dict, info: Optional[dict]) -> dict:
     }
 
 
-@router.get("/admin/system-monitor/model-report")
+@admin_router.get("/system-monitor/model-report")
 async def admin_model_report(
     start: Optional[str] = None,
     end: Optional[str] = None,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Return per-model usage, cost and audience aggregates for a date range.
 
@@ -844,15 +767,6 @@ async def admin_model_report(
     share from the call rows' own ``call_type``. ``top_users`` lists the ten
     most expensive users of each model.
     """
-    if not is_admin(user["email"]):
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error": "forbidden",
-                "message": "Admin access required.",
-            }
-        )
-
     _start_date, _end_date, start_dt, end_dt = _resolve_range_window(start, end)
 
     conv_rows = await list_conversation_activity_rows()
@@ -893,9 +807,9 @@ async def admin_model_report(
     return {"models": rows}
 
 
-@router.get("/admin/system-monitor/usage-report")
+@admin_router.get("/system-monitor/usage-report")
 async def admin_usage_report(
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Return instance-wide usage totals, period comparisons and time series.
 
@@ -907,15 +821,6 @@ async def admin_usage_report(
     chat/usage_report.py; the per-day buckets come from
     ``get_daily_usage_buckets()`` over every recorded call.
     """
-    if not is_admin(user["email"]):
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error": "forbidden",
-                "message": "Admin access required.",
-            }
-        )
-
     buckets = await get_daily_usage_buckets()
     conv_rows = await list_conversation_activity_rows()
     routine_conversation_ids = {row["id"] for row in conv_rows if row["routine_id"]}
@@ -943,11 +848,11 @@ async def admin_usage_report(
     return await asyncio.to_thread(_build_usage)
 
 
-@router.get("/admin/system-monitor/docs-report")
+@admin_router.get("/system-monitor/docs-report")
 async def admin_docs_report(
     start: Optional[str] = None,
     end: Optional[str] = None,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Return per-user Quest Docs adoption and activity for a date range.
 
@@ -961,18 +866,17 @@ async def admin_docs_report(
     or description leaves the store. Row shape and sort order are on
     ``build_docs_report`` in chat/feature_usage_report.py.
     """
-    _require_admin(user)
     start_date, end_date, _, _ = _resolve_range_window(start, end)
     rows = await list_all_doc_rows()
     users = await list_all_users()
     return await asyncio.to_thread(build_docs_report, rows, users, start_date, end_date)
 
 
-@router.get("/admin/system-monitor/tables-report")
+@admin_router.get("/system-monitor/tables-report")
 async def admin_tables_report(
     start: Optional[str] = None,
     end: Optional[str] = None,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Return per-user Quest Tables adoption and activity for a date range.
 
@@ -984,18 +888,17 @@ async def admin_tables_report(
     and sort order are on ``build_tables_report`` in
     chat/feature_usage_report.py.
     """
-    _require_admin(user)
     start_date, end_date, _, _ = _resolve_range_window(start, end)
     rows = await list_all_table_rows()
     users = await list_all_users()
     return await asyncio.to_thread(build_tables_report, rows, users, start_date, end_date)
 
 
-@router.get("/admin/system-monitor/memories-report")
+@admin_router.get("/system-monitor/memories-report")
 async def admin_memories_report(
     start: Optional[str] = None,
     end: Optional[str] = None,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Return per-user memory adoption and the suggestion funnel for a date
     range.
@@ -1014,7 +917,6 @@ async def admin_memories_report(
     and sort order are on ``build_memories_report`` in
     chat/feature_usage_report.py.
     """
-    _require_admin(user)
     start_date, end_date, _, _ = _resolve_range_window(start, end)
     memory_rows = await list_all_memory_rows()
     suggestion_rows = await list_all_suggestion_rows()
@@ -1033,11 +935,11 @@ async def admin_memories_report(
     )
 
 
-@router.get("/admin/system-monitor/skills-report")
+@admin_router.get("/system-monitor/skills-report")
 async def admin_skills_report(
     start: Optional[str] = None,
     end: Optional[str] = None,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Return per-skill usage for a date range, from the ``skill_loads`` ledger.
 
@@ -1054,7 +956,6 @@ async def admin_skills_report(
     shape and sort order are on ``build_skills_report`` in
     analytics/reports.py.
     """
-    _require_admin(user)
     _, _, start_dt, end_dt = _resolve_range_window(start, end)
     store = _analytics_store_or_503()
 
@@ -1097,11 +998,11 @@ def _analytics_store_or_503():
     return store
 
 
-@router.get("/admin/system-monitor/tool-calls-report")
+@admin_router.get("/system-monitor/tool-calls-report")
 async def admin_tool_calls_report(
     start: Optional[str] = None,
     end: Optional[str] = None,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Return per-tool call counts for a date range, from the ``tool_calls``
     ledger.
@@ -1116,7 +1017,6 @@ async def admin_tool_calls_report(
     and sort order are on ``build_tool_calls_report`` in
     analytics/reports.py.
     """
-    _require_admin(user)
     _, _, start_dt, end_dt = _resolve_range_window(start, end)
     store = _analytics_store_or_503()
 
@@ -1186,16 +1086,15 @@ def _service_credential_detail(service: str) -> dict:
     }
 
 
-@router.get("/admin/service-credentials")
+@admin_router.get("/service-credentials")
 async def admin_list_service_credentials(
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """List every credential service (core + plugins) with schema and form view.
 
     The frontend renders one generic card per entry from this single
     response; there are no per-service endpoints or components.
     """
-    _require_admin(user)
     from config.service_specs import all_service_specs
 
     return {
@@ -1205,21 +1104,20 @@ async def admin_list_service_credentials(
     }
 
 
-@router.get("/admin/service-credentials/{service}")
+@admin_router.get("/service-credentials/{service}")
 async def admin_get_service_credentials(
     service: str,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Return one service's credential schema and form values (secrets masked)."""
-    _require_admin(user)
     return _service_credential_detail(service)
 
 
-@router.put("/admin/service-credentials/{service}")
+@admin_router.put("/service-credentials/{service}")
 async def admin_update_service_credentials(
     service: str,
     body: dict,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Generic schema-validated save for any credential service.
 
@@ -1233,7 +1131,6 @@ async def admin_update_service_credentials(
     secrets from the stored config; it is not a credential field and is
     split off the body before validation.
     """
-    _require_admin(user)
     from config.service_credentials import write_service_credentials
     from config.service_specs import get_service_spec, resolve_update
 
@@ -1319,12 +1216,11 @@ def _feature_gate_view(feature: str, gates: dict[str, dict]) -> dict:
     }
 
 
-@router.get("/admin/feature-gates")
+@admin_router.get("/feature-gates")
 async def admin_list_feature_gates(
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """List all gateable features with their server-global on/off state."""
-    _require_admin(user)
     from config.feature_gates import KNOWN_FEATURES, read_feature_gates
 
     gates = read_feature_gates()
@@ -1335,11 +1231,11 @@ async def admin_list_feature_gates(
     }
 
 
-@router.put("/admin/feature-gates/{feature}")
+@admin_router.put("/feature-gates/{feature}")
 async def admin_update_feature_gate(
     feature: str,
     body: FeatureGateUpdate,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Update one feature gate (persisted in data/feature_gates.json).
 
@@ -1348,7 +1244,6 @@ async def admin_update_feature_gate(
     explicit null meaning all users and an omitted field keeping the stored
     list unchanged.
     """
-    _require_admin(user)
     from config.feature_gates import (
         KNOWN_FEATURES,
         PER_USER_ACCESS_FEATURES,
@@ -1424,12 +1319,11 @@ def _limits_view(limits: dict) -> dict:
     }
 
 
-@router.get("/admin/limits")
+@admin_router.get("/limits")
 async def admin_get_limits(
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """The admin-configurable server limits with their defaults and bounds."""
-    _require_admin(user)
     from config.limits import read_limits
 
     return _limits_view(read_limits())
@@ -1439,10 +1333,10 @@ class LimitsUpdate(BaseModel):
     max_upload_mb: int
 
 
-@router.put("/admin/limits")
+@admin_router.put("/limits")
 async def admin_update_limits(
     body: LimitsUpdate,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Update the server limits (persisted in data/limits.json).
 
@@ -1450,7 +1344,6 @@ async def admin_update_limits(
     Takes effect on the next upload; clients pick the new cap up from the
     next GET /app/api/config fetch.
     """
-    _require_admin(user)
     from config.limits import set_max_upload_mb
 
     try:
@@ -1608,13 +1501,12 @@ async def _model_selection_view() -> dict:
     }
 
 
-@router.get("/admin/model-selection")
+@admin_router.get("/model-selection")
 async def admin_get_model_selection(
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """The per-model selection settings (private/public top-level slots,
     descriptor, private/public usage flags) and retired models."""
-    _require_admin(user)
     return await _model_selection_view()
 
 
@@ -1642,10 +1534,10 @@ class ModelSelectionUpdate(BaseModel):
     retired: list[RetiredModelEntry] = []
 
 
-@router.put("/admin/model-selection")
+@admin_router.put("/model-selection")
 async def admin_update_model_selection(
     body: ModelSelectionUpdate,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Replace the whole model selection (persisted in data/model_selection.json).
 
@@ -1656,7 +1548,6 @@ async def admin_update_model_selection(
     is cleared, not rejected. Takes effect on the next GET /app/api/config
     fetch and the next conversation turn.
     """
-    _require_admin(user)
     from chat.llm.config import (
         are_models_session_compatible,
         resolve_model,
@@ -1884,9 +1775,9 @@ def _instance_or_404(instance_id: str) -> dict:
     return instance
 
 
-@router.get("/admin/inference-providers")
+@admin_router.get("/inference-providers")
 async def admin_list_inference_providers(
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """List inference providers: the detected Vertex environment with its
     fixed model catalog, plus every configured provider instance.
@@ -1896,7 +1787,6 @@ async def admin_list_inference_providers(
     editable via PUT /admin/inference-providers/vertex. Instance entries
     never include the key itself.
     """
-    _require_admin(user)
     from chat.llm.model_setup import provider_kind_views
     from config.inference_providers import list_instances
 
@@ -1917,10 +1807,10 @@ class VertexModelsUpdate(BaseModel):
     disabled_models: list[str]
 
 
-@router.put("/admin/inference-providers/vertex")
+@admin_router.put("/inference-providers/vertex")
 async def admin_update_vertex_models(
     body: VertexModelsUpdate,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Replace the set of Vertex models an admin has disabled.
 
@@ -1929,7 +1819,6 @@ async def admin_update_vertex_models(
     became enabled are rechecked in the background so a stale failing
     verdict cannot keep them hidden.
     """
-    _require_admin(user)
     from chat.llm.config import MODEL_REGISTRY
     from chat.llm.health import schedule_model_rechecks
     from config.inference_providers import (
@@ -1965,10 +1854,10 @@ class InstanceCreate(BaseModel):
     label: str = ""
 
 
-@router.post("/admin/inference-providers/instances")
+@admin_router.post("/inference-providers/instances")
 async def admin_create_inference_instance(
     body: InstanceCreate,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Add an empty provider instance (no key/endpoint, no models yet).
 
@@ -1976,7 +1865,6 @@ async def admin_create_inference_instance(
     ``local``, ``local-2``, ...); the admin then saves a key or server URL
     and picks models via the PUT endpoint.
     """
-    _require_admin(user)
     from config.inference_providers import INSTANCE_KINDS, new_instance_id, upsert_instance
 
     if body.kind not in INSTANCE_KINDS:
@@ -2022,11 +1910,11 @@ class InstanceUpdate(BaseModel):
     models: Optional[list[InstanceModelUpdate]] = None
 
 
-@router.put("/admin/inference-providers/instances/{instance_id}")
+@admin_router.put("/inference-providers/instances/{instance_id}")
 async def admin_update_inference_instance(
     instance_id: str,
     body: InstanceUpdate,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Update an instance's label, API key, endpoint and/or model list.
 
@@ -2056,7 +1944,6 @@ async def admin_update_inference_instance(
     for public-project use cannot receive private conversations' data
     until an admin allows the model in Settings > Model Selection.
     """
-    _require_admin(user)
     from chat.llm.config import drop_provider_instance, reset_provider_client_caches
     from chat.llm.health import get_model_health_store, schedule_model_rechecks
     from config.inference_providers import (
@@ -2303,13 +2190,13 @@ async def _catalog_snapshots(instance: dict, wire_ids: list[str]) -> dict[str, d
     }
 
 
-@router.get("/admin/inference-providers/instances/{instance_id}/catalog")
+@admin_router.get("/inference-providers/instances/{instance_id}/catalog")
 async def admin_instance_catalog(
     instance_id: str,
     q: str = "",
     limit: int = 20,
     refresh: bool = False,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Typeahead candidates from an instance's OWN model catalog, filtered
     like the OpenRouter catalog search: ``{models, error}``.
@@ -2333,7 +2220,6 @@ async def admin_instance_catalog(
     (``GET /admin/inference-providers/openrouter/catalog``). Dispatch:
     ``chat.llm.model_setup.fetch_instance_catalog``.
     """
-    _require_admin(user)
     from chat.llm.model_setup import fetch_instance_catalog
     from chat.llm.openrouter_catalog import search_catalog
     from config.inference_providers import INSTANCE_KINDS
@@ -2355,10 +2241,10 @@ async def admin_instance_catalog(
     }
 
 
-@router.delete("/admin/inference-providers/instances/{instance_id}")
+@admin_router.delete("/inference-providers/instances/{instance_id}")
 async def admin_delete_inference_instance(
     instance_id: str,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Remove an instance: its config entry, its credential file, its
     cached provider object and its models' health verdicts.
@@ -2367,7 +2253,6 @@ async def admin_delete_inference_instance(
     their ids; a new turn on one fails at send time with a clear
     "not configured" error, the same as after a revoked key.
     """
-    _require_admin(user)
     from chat.llm.config import drop_provider_instance
     from chat.llm.health import get_model_health_store
     from config.inference_providers import (
@@ -2386,12 +2271,12 @@ async def admin_delete_inference_instance(
     return {"success": True}
 
 
-@router.get("/admin/inference-providers/openrouter/catalog")
+@admin_router.get("/inference-providers/openrouter/catalog")
 async def admin_openrouter_catalog(
     q: str = "",
     limit: int = 20,
     refresh: bool = False,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Typeahead candidates from the cached OpenRouter model catalog.
 
@@ -2400,7 +2285,6 @@ async def admin_openrouter_catalog(
     cannot be fetched and nothing is cached, ``models`` is empty and
     ``error`` explains why -- the UI then offers custom-id entry only.
     """
-    _require_admin(user)
     import asyncio
 
     from chat.llm.openrouter_catalog import get_catalog, search_catalog
@@ -2427,10 +2311,10 @@ class QuickSetupRequest(BaseModel):
     project_id: Optional[str] = None
 
 
-@router.post("/admin/inference-providers/quick-setup")
+@admin_router.post("/inference-providers/quick-setup")
 async def admin_quick_setup_inference(
     body: QuickSetupRequest,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Connect a provider from one credential and make its models usable --
     the composer's first-run model setup card (shown to admins while no
@@ -2442,7 +2326,6 @@ async def admin_quick_setup_inference(
     (None when the kind had nothing to suggest -- the card then sends the
     admin to Settings to pick models) and the catalog fetch error, if any.
     """
-    _require_admin(user)
     from chat.llm.model_setup import QuickSetupError, quick_setup_provider
 
     try:
@@ -2466,10 +2349,10 @@ class InferenceModelTestRequest(BaseModel):
     model: str
 
 
-@router.post("/admin/inference-providers/test-model")
+@admin_router.post("/inference-providers/test-model")
 async def admin_test_inference_model(
     body: InferenceModelTestRequest,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Re-run the live health check for one model and update the store.
 
@@ -2482,7 +2365,6 @@ async def admin_test_inference_model(
     provider's explanation extracted, not as an HTTP error. Disabled models
     are never checked (400).
     """
-    _require_admin(user)
     from chat.llm.config import resolve_model
     from chat.llm.health import get_model_health_store
 
@@ -2511,6 +2393,9 @@ async def admin_test_inference_model(
     return result
 
 
+# Intentionally mounted on ``router`` (outside ``admin_router``): must stay
+# outside both ``forbid_impersonation`` and ``require_admin`` so an admin can
+# always exit impersonation regardless of the target user's role or admission.
 @router.post("/admin/stop-impersonation")
 async def admin_stop_impersonation(
     request: Request,
@@ -2580,12 +2465,11 @@ async def admin_stop_impersonation(
 # Sign-in method + email/password account management
 # ---------------------------------------------------------------------------
 
-@router.get("/admin/sign-in")
+@admin_router.get("/sign-in")
 async def admin_get_sign_in(
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Sign-in method status for the admin Settings > Sign-in section."""
-    _require_admin(user)
     from auth.config import google_login_configured, login_method
     from auth.mailer import smtp_configured
     return {
@@ -2599,10 +2483,10 @@ class LoginMethodUpdate(BaseModel):
     login_method: str
 
 
-@router.put("/admin/sign-in/login-method")
+@admin_router.put("/sign-in/login-method")
 async def admin_set_login_method(
     body: LoginMethodUpdate,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Switch the deployment from password sign-in to Google sign-in.
 
@@ -2613,7 +2497,6 @@ async def admin_set_login_method(
     everyone out; going back to password sign-in is a deliberate
     server_config.json edit (``"login_method": "password"``).
     """
-    _require_admin(user)
     from auth.config import LOGIN_METHOD_GOOGLE, google_login_configured, login_method
     from config.server_config import update_server_config
 
@@ -2647,11 +2530,11 @@ class PasswordLinkRequest(BaseModel):
     send_email: bool = False
 
 
-@router.post("/admin/sign-in/password-links")
+@admin_router.post("/sign-in/password-links")
 async def admin_create_password_link(
     body: PasswordLinkRequest,
     request: Request,
-    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+    user: dict = Depends(require_admin),
 ):
     """Issue a set-password link: invites a new user or resets an existing
     user's password. The link is returned for the admin to hand over and,
@@ -2661,7 +2544,6 @@ async def admin_create_password_link(
     ``allowed_login_emails`` in server_config.json: inviting someone is how
     an admin grants them access on a password deployment.
     """
-    _require_admin(user)
     from auth.config import allowed_login_emails
     from auth.mailer import MailerError, send_email, smtp_configured
     from auth.password_login import (

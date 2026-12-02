@@ -129,3 +129,25 @@ def _clean_isolated_inference_provider_files(_isolated_inference_provider_files)
         for mod, attr, target in patches:
             if getattr(mod, attr) is not target:
                 setattr(mod, attr, target)
+
+
+@pytest.fixture()
+def admin_client_for(monkeypatch):
+    """Build a FastAPI TestClient over ``chat.routes.router`` as a given user."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import chat.auth as chat_auth
+    from chat.routes import router as chat_router
+
+    def _build(user: dict, *, admin_emails: set[str] | None = None) -> TestClient:
+        allowed = {e.lower() for e in (admin_emails or set())}
+        monkeypatch.setattr(chat_auth, "is_admin", lambda email: email.lower() in allowed)
+        app = FastAPI()
+        app.include_router(chat_router)
+        app.dependency_overrides[chat_auth.get_current_user_cookie_or_apikey_checked] = (
+            lambda: user
+        )
+        return TestClient(app)
+
+    return _build

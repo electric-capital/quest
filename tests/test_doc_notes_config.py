@@ -166,9 +166,8 @@ class TestDocsDependency:
         assert fg.read_feature_gates()[fg.FEATURE_DOC_NOTES]["enabled"] is True
         assert not fg.is_feature_enabled(fg.FEATURE_DOCS)
 
-    def test_admin_list_shows_own_switch(self, gates_file, monkeypatch):
+    def test_admin_list_shows_own_switch(self, gates_file):
         from chat.routes import admin
-        monkeypatch.setattr(admin, "is_admin", lambda email: email == ADA)
         _open(fg.FEATURE_DOC_NOTES)
         listed = _run(admin.admin_list_feature_gates(user={"email": ADA}))
         by_key = {f["feature"]: f for f in listed["features"]}

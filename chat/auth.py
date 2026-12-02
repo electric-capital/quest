@@ -1,6 +1,6 @@
 """Authentication middleware for chat endpoints."""
 
-from fastapi import HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 
 from config import environment
 from db.user_store import get_user_by_api_key
@@ -106,3 +106,23 @@ def is_admin(email: str) -> bool:
     config = load_server_config()
     admin_emails = [e.lower() for e in config.get("admin_emails", [])]
     return email.lower() in admin_emails
+
+
+async def require_admin(
+    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+) -> dict:
+    """FastAPI dependency: require an authenticated admin user.
+
+    Raises 401 when unauthenticated, 403 ``access_denied`` when the user no
+    longer passes admission (via ``get_current_user_cookie_or_apikey_checked``),
+    and 403 ``forbidden`` when the user's email is not in ``admin_emails``.
+    """
+    if not is_admin(user["email"]):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "forbidden",
+                "message": "Admin access required.",
+            },
+        )
+    return user

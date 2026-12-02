@@ -411,7 +411,6 @@ def admin(monkeypatch, tmp_path):
     import chat.llm.health as health
     import chat.routes.admin as admin_routes
 
-    monkeypatch.setattr(admin_routes, "is_admin", lambda email: email == ADMIN_USER["email"])
     monkeypatch.setattr(health, "_store", health.ModelHealthStore(tmp_path / "model_health.json"))
     monkeypatch.setattr(health, "schedule_model_rechecks", lambda ids: None)
     return admin_routes
@@ -490,7 +489,7 @@ def test_admin_update_trustedrouter_models_snapshot_from_catalog(admin, monkeypa
     assert ip.instance_model_pricing("deepseek/deepseek-v3.2") == {"prompt": 0.3, "completion": 1.2, "cache_read": 0.006}
 
 
-def test_admin_instance_catalog_for_trustedrouter(admin, monkeypatch):
+def test_admin_instance_catalog_for_trustedrouter(admin, monkeypatch, admin_client_for):
     calls: list[bool] = []
 
     def fake_get_catalog(refresh=False):
@@ -511,9 +510,8 @@ def test_admin_instance_catalog_for_trustedrouter(admin, monkeypatch):
     assert result["error"] == "HTTP 503" and calls == [False]
     result = _run(admin.admin_instance_catalog("trustedrouter", refresh=True, user=ADMIN_USER))
     assert len(result["models"]) == 2 and calls == [False, True]
-    with pytest.raises(HTTPException) as exc_info:
-        _run(admin.admin_instance_catalog("trustedrouter", user={"id": 2, "email": "x@y", "is_admin": False}))
-    assert exc_info.value.status_code == 403
+    client = admin_client_for({"id": 2, "email": "x@y"}, admin_emails={ADMIN_USER["email"]})
+    assert client.get("/app/api/admin/inference-providers/instances/trustedrouter/catalog").status_code == 403
 
 
 def test_admin_delete_trustedrouter_instance_removes_key_file(admin):
