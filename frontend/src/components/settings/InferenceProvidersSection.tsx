@@ -21,7 +21,7 @@ import type {
   VertexProviderStatus,
   VertexSectionInfo,
 } from '../../api/types';
-import { KEY_FETCHED_CATALOGS } from '../../api/types';
+import { BEDROCK_REGIONS, KEY_FETCHED_CATALOGS } from '../../api/types';
 import { CredentialCard } from './ServiceCredentialsSection';
 import { SaveActions } from './SaveActions';
 import { CredentialField, secretPlaceholder } from './SchemaForm';
@@ -779,6 +779,13 @@ function addModelCopy(
           : 'Save the API key first',
         emptyHint: 'Type to search the model list',
       };
+    case 'bedrock':
+      return {
+        placeholder: configured
+          ? 'Add a model — search the Bedrock catalog or type a model / inference profile id'
+          : 'Save the API key first',
+        emptyHint: 'Type to search the catalog',
+      };
     case 'nearai':
       return {
         placeholder: 'Add a model — search the NEAR AI catalog or type a model id',
@@ -871,11 +878,13 @@ function InstanceCard({
   onDeleted: (instanceId: string) => void;
   onNavigateToModelSelection?: () => void;
 }) {
+  const isRegional = catalog === 'bedrock';
   const [status, setStatus] = useState(initial);
   const [label, setLabel] = useState(initial.label);
   const [apiKey, setApiKey] = useState('');
   const [baseUrl, setBaseUrl] = useState(initial.base_url ?? '');
   const [apiType, setApiType] = useState(initial.api_type ?? apiTypes[0]?.id ?? 'openai');
+  const [region, setRegion] = useState(initial.region ?? 'us-east-1');
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
   const [saveError, setSaveError] = useState('');
   const [modelsBusy, setModelsBusy] = useState(false);
@@ -892,6 +901,7 @@ function InstanceCard({
   const labelDirty = label.trim() !== status.label;
   const baseUrlDirty = endpoint && baseUrl.trim() !== (status.base_url ?? '');
   const apiTypeDirty = endpoint && apiType !== status.api_type;
+  const regionDirty = isRegional && region.trim() !== (status.region ?? 'us-east-1');
   const selectedApiType = apiTypes.find((t) => t.id === apiType);
 
   const handleSave = useCallback(async () => {
@@ -903,11 +913,13 @@ function InstanceCard({
         api_key: apiKey,
         base_url: baseUrlDirty ? baseUrl.trim() : undefined,
         api_type: apiTypeDirty ? apiType : undefined,
+        region: regionDirty ? region.trim() : undefined,
       });
       setStatus(updated);
       setLabel(updated.label);
       setBaseUrl(updated.base_url ?? '');
       setApiType(updated.api_type ?? apiType);
+      setRegion(updated.region ?? 'us-east-1');
       setApiKey('');
       setSaveStatus('saved');
       if (statusTimeoutRef.current) clearTimeout(statusTimeoutRef.current);
@@ -919,7 +931,7 @@ function InstanceCard({
       if (statusTimeoutRef.current) clearTimeout(statusTimeoutRef.current);
       statusTimeoutRef.current = window.setTimeout(() => setSaveStatus('idle'), 4000);
     }
-  }, [status.id, label, labelDirty, apiKey, baseUrl, baseUrlDirty, apiType, apiTypeDirty]);
+  }, [status.id, label, labelDirty, apiKey, baseUrl, baseUrlDirty, apiType, apiTypeDirty, region, regionDirty]);
 
   type ModelListEntry = { id: string; enabled: boolean; name?: string; context_length?: number };
 
@@ -976,7 +988,7 @@ function InstanceCard({
   }, [status.id, status.label, endpoint, onDeleted]);
 
   const existing = new Set(status.models.map((m) => m.wire_id));
-  const dirty = !!apiKey.trim() || labelDirty || baseUrlDirty || apiTypeDirty;
+  const dirty = !!apiKey.trim() || labelDirty || baseUrlDirty || apiTypeDirty || regionDirty;
   // The shared OpenRouter catalog needs no credentials and neither does
   // NEAR AI's or TrustedRouter's public list; a self-hosted server's list and
   // the key-fetched vendor catalogs (Anthropic, OpenAI, Gemini, Fireworks)
@@ -1013,7 +1025,12 @@ function InstanceCard({
               : catalog === 'gemini'
                 ? 'Gemini API model ids are names such as gemini-3.8-flash. The API publishes each model\u2019s ' +
                   'token limits; prices and thinking levels come from the matching Vertex registry entry.'
-                : undefined;
+                : catalog === 'bedrock'
+                  ? 'Amazon Bedrock model ids are cross-region inference profile ids (such as ' +
+                    'us.anthropic.claude-sonnet-4-5-20250929-v1:0), on-demand foundation model ids (such as ' +
+                    'amazon.nova-pro-v1:0), or ARNs. Create a Bedrock API key in the AWS Console under ' +
+                    'Amazon Bedrock \u203a API keys for the selected region.'
+                  : undefined;
 
   return (
     <CredentialCard
@@ -1074,6 +1091,32 @@ function InstanceCard({
                 )}
               </div>
             </>
+          )}
+          {isRegional && (
+            <div className="svc-cred-row">
+              <label htmlFor={`inf-prov-${status.id}-region`} className="svc-cred-label">
+                AWS region
+              </label>
+              <input
+                id={`inf-prov-${status.id}-region`}
+                type="text"
+                list={`inf-prov-${status.id}-regions`}
+                className="svc-cred-input"
+                value={region}
+                onChange={(e) => setRegion(e.target.value)}
+                placeholder="us-east-1"
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <datalist id={`inf-prov-${status.id}-regions`}>
+                {BEDROCK_REGIONS.map((r) => (
+                  <option key={r} value={r} />
+                ))}
+              </datalist>
+              <p className="inf-prov-field-hint">
+                AWS region for bedrock-runtime.&lt;region&gt;.amazonaws.com (must match the region where the API key was created).
+              </p>
+            </div>
           )}
           <CredentialField
             id={`inf-prov-${status.id}-api-key`}

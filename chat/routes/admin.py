@@ -1835,9 +1835,12 @@ def _instance_status(instance: dict) -> dict:
     """One provider-instance card (key masked)."""
     from chat.llm.config import list_model_specs
     from chat.llm.health import get_model_health_store
-    from config.inference_providers import INSTANCE_KINDS, effective_api_key
-
-    from config.inference_providers import instance_configured
+    from config.inference_providers import (
+        INSTANCE_KINDS,
+        effective_api_key,
+        instance_configured,
+        is_region_kind,
+    )
 
     statuses = get_model_health_store().get_all()
     kind = INSTANCE_KINDS[instance["kind"]]
@@ -1855,6 +1858,8 @@ def _instance_status(instance: dict) -> dict:
         # Self-hosted endpoints only; null for fixed-upstream kinds
         "base_url": instance.get("base_url") if kind["endpoint"] else None,
         "api_type": instance.get("api_type") if kind["endpoint"] else None,
+        # Regional cloud providers only (Amazon Bedrock); null elsewhere
+        "region": instance.get("region") if is_region_kind(instance["kind"]) else None,
         "models": [
             _model_view(spec, statuses)
             for spec in list_model_specs()
@@ -2009,6 +2014,8 @@ class InstanceUpdate(BaseModel):
     # Self-hosted endpoints only (400 on other kinds).
     base_url: Optional[str] = None
     api_type: Optional[str] = None
+    # Regional cloud providers only (Amazon Bedrock; 400 on other kinds).
+    region: Optional[str] = None
     # Full replacement of the model list, in display order.
     models: Optional[list[InstanceModelUpdate]] = None
 
@@ -2054,6 +2061,8 @@ async def admin_update_inference_instance(
         INSTANCE_KINDS,
         LOCAL_API_TYPES,
         effective_api_key,
+        is_region_kind,
+        normalize_aws_region,
         normalize_base_url,
         qualify_model_id,
         read_inference_credentials,
@@ -2069,6 +2078,27 @@ async def admin_update_inference_instance(
 
     if body.label is not None:
         instance["label"] = body.label
+
+    if body.region is not None:
+        if not is_region_kind(instance["kind"]):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "error": "invalid_params",
+                    "message": f"{kind['label']} instances do not use a region.",
+                },
+            )
+        region = normalize_aws_region(body.region)
+        if region is None:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "error": "invalid_params",
+                    "message": f"Invalid AWS region: {body.region!r} (expected e.g. us-east-1).",
+                },
+            )
+        endpoint_changed = endpoint_changed or region != instance.get("region")
+        instance["region"] = region
 
     if body.base_url is not None or body.api_type is not None:
         if not kind["endpoint"]:
@@ -2114,7 +2144,7 @@ async def admin_update_inference_instance(
         elif (
             kind["key_required"]
             and not effective_api_key(instance_id)[0]
-            and body.models is None and body.label is None
+            and body.models is None and body.label is None and body.region is None
         ):
             raise HTTPException(
                 status_code=400,
@@ -2352,6 +2382,8 @@ class QuickSetupRequest(BaseModel):
     # Self-hosted kind
     base_url: Optional[str] = None
     api_type: Optional[str] = None
+    # Regional cloud providers (Amazon Bedrock)
+    region: Optional[str] = None
 
 
 @router.post("/admin/inference-providers/quick-setup")
@@ -2375,7 +2407,7 @@ async def admin_quick_setup_inference(
     try:
         result = await quick_setup_provider(
             body.kind, api_key=body.api_key or "", base_url=body.base_url or "",
-            api_type=body.api_type or "",
+            api_type=body.api_type or "", region=body.region or "",
         )
     except QuickSetupError as exc:
         raise HTTPException(status_code=400, detail={"error": exc.code, "message": str(exc)})

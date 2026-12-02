@@ -185,6 +185,25 @@ INSTANCE_KINDS: dict[str, dict] = {
         "upstream_url": "https://generativelanguage.googleapis.com",
         "catalog": "gemini",
     },
+    # Amazon Bedrock (https://aws.amazon.com/bedrock): foundation models and
+    # cross-region inference profiles invoked via Bedrock Runtime's Converse
+    # API (``https://bedrock-runtime.<region>.amazonaws.com``), authenticated
+    # by an Amazon Bedrock API key (``ABSK...`` long-term key or short-term
+    # bearer token, sent as ``Authorization: Bearer <key>``). Each instance
+    # targets one AWS region (default ``us-east-1``); wire ids are inference
+    # profile ids (``us.anthropic.claude-sonnet-4-5-20250929-v1:0``),
+    # on-demand foundation model ids (``amazon.nova-pro-v1:0``), or ARNs.
+    "bedrock": {
+        "label": "Amazon Bedrock",
+        "hint": "ABSK...",
+        "provider": "openrouter",
+        "backend": "bedrock",
+        "key_required": True,
+        "endpoint": False,
+        "region_required": True,
+        "upstream_url": None,
+        "catalog": "bedrock",
+    },
     "openrouter": {
         "label": "OpenRouter",
         "hint": "sk-or-v1-...",
@@ -295,9 +314,33 @@ DEFAULT_OLLAMA_CONTEXT_LENGTH = 32_768
 LOCAL_MODEL_PRICING: dict = {"prompt": 0.0, "completion": 0.0}
 
 
+BEDROCK_KIND = "bedrock"
+DEFAULT_BEDROCK_REGION = "us-east-1"
+
+# Strict AWS region slug (e.g. ``us-east-1``, ``eu-central-1``,
+# ``us-gov-west-1``). Validating before interpolating into
+# ``bedrock-runtime.<region>.amazonaws.com`` prevents hostname injection.
+AWS_REGION_RE = re.compile(r"^[a-z]{2}(?:-[a-z]+)+-\d+$")
+
+
 def is_endpoint_kind(kind: str) -> bool:
     """True for kinds carrying their own base URL (self-hosted servers)."""
     return bool(INSTANCE_KINDS.get(kind, {}).get("endpoint"))
+
+
+def is_region_kind(kind: str) -> bool:
+    """True for kinds targeting a regional cloud endpoint (Amazon Bedrock)."""
+    return bool(INSTANCE_KINDS.get(kind, {}).get("region_required"))
+
+
+def normalize_aws_region(value) -> str | None:
+    """Normalize an AWS region name (e.g. ``us-east-1``); None when invalid."""
+    if not isinstance(value, str):
+        return None
+    region = value.strip().lower()
+    if not region or not AWS_REGION_RE.match(region):
+        return None
+    return region
 
 
 def normalize_base_url(value) -> str | None:
@@ -683,6 +726,8 @@ def _normalize_instance(entry) -> dict | None:
         normalized["api_type"] = (
             api_type if api_type in LOCAL_API_TYPES else DEFAULT_LOCAL_API_TYPE
         )
+    if is_region_kind(kind):
+        normalized["region"] = normalize_aws_region(entry.get("region")) or DEFAULT_BEDROCK_REGION
     return normalized
 
 
@@ -779,7 +824,7 @@ def _synthesize_missing_instances(config: dict) -> bool:
             models = copy.deepcopy(_LEGACY_OPENROUTER_MODELS)
         else:
             models = []
-        config["instances"].append({
+        synthesized: dict = {
             "id": instance_id,
             "kind": kind,
             "label": (
@@ -787,7 +832,12 @@ def _synthesize_missing_instances(config: dict) -> bool:
                 else f"{INSTANCE_KINDS[kind]['label']} ({instance_id})"
             ),
             "models": models,
-        })
+        }
+        if is_region_kind(kind):
+            synthesized["region"] = (
+                normalize_aws_region(credentials.get("region")) or DEFAULT_BEDROCK_REGION
+            )
+        config["instances"].append(synthesized)
         logger.info(
             "Synthesized inference provider instance %r from its credential file",
             instance_id,

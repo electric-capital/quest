@@ -16,12 +16,14 @@ import { ExternalLink, LoaderCircle } from 'lucide-react';
 import { setupConnectProvider, setupConnectVertex } from '../api/client';
 import { ApiClientError } from '../api/request';
 import type { SetupInferenceDefaults } from '../api/types';
+import { BEDROCK_REGIONS } from '../api/types';
 
 // Where to create an API key, per kind (shown as a link next to the field).
 const KEY_PAGES: Record<string, string> = {
   anthropic: 'https://console.anthropic.com/settings/keys',
   openai: 'https://platform.openai.com/api-keys',
   gemini: 'https://aistudio.google.com/apikey',
+  bedrock: 'https://console.aws.amazon.com/bedrock',
   openrouter: 'https://openrouter.ai/keys',
   fireworks: 'https://fireworks.ai/settings/users/api-keys',
   nearai: 'https://cloud.near.ai',
@@ -66,6 +68,7 @@ export function SetupModelsStep({ token, defaults, outcome, onOutcome, onSkip }:
   const [apiKey, setApiKey] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
   const [apiType, setApiType] = useState(defaults.api_types[0]?.id ?? 'openai');
+  const [region, setRegion] = useState('us-east-1');
   const [keyText, setKeyText] = useState('');
   const [projectId, setProjectId] = useState(
     defaults.vertex.configured_project_id || defaults.vertex.detected_project_id || '',
@@ -77,6 +80,7 @@ export function SetupModelsStep({ token, defaults, outcome, onOutcome, onSkip }:
   const adcPresent = vertex.credentials_source !== null && !vertex.problem;
   const selected = defaults.kinds.find((k) => k.kind === kind) ?? null;
   const endpoint = selected?.endpoint ?? false;
+  const isRegional = selected?.catalog === 'bedrock';
   const keyPage = selected ? KEY_PAGES[selected.kind] : undefined;
 
   const choose = (next: Mode) => {
@@ -92,7 +96,9 @@ export function SetupModelsStep({ token, defaults, outcome, onOutcome, onSkip }:
       const result = await setupConnectProvider(
         endpoint
           ? { token, kind: selected.kind, base_url: baseUrl.trim(), api_type: apiType, api_key: apiKey.trim() || undefined }
-          : { token, kind: selected.kind, api_key: apiKey.trim() },
+          : isRegional
+            ? { token, kind: selected.kind, api_key: apiKey.trim(), region: region.trim() || undefined }
+            : { token, kind: selected.kind, api_key: apiKey.trim() },
       );
       // A rejected key surfaces as a failed first-model check or, for kinds
       // whose model list is fetched with the key, as a catalog error.
@@ -242,24 +248,42 @@ export function SetupModelsStep({ token, defaults, outcome, onOutcome, onSkip }:
             </label>
           </>
         ) : (
-          <label className="setup-field">
-            <span className="setup-label">
-              {selected.label} API key
-              {keyPage && (
-                <>
-                  {' '}
-                  <a className="setup-link" href={keyPage} target="_blank" rel="noreferrer">
-                    Get a key <ExternalLink size={12} aria-hidden="true" />
-                  </a>
-                </>
-              )}
-            </span>
-            <input
-              type="password" className="setup-input" value={apiKey} autoComplete="off" spellCheck={false}
-              onChange={(e) => setApiKey(e.target.value)} placeholder={selected.hint}
-              disabled={busy} aria-label={`${selected.label} API key`}
-            />
-          </label>
+          <>
+            {isRegional && (
+              <label className="setup-field">
+                <span className="setup-label">AWS region</span>
+                <input
+                  type="text" list="setup-bedrock-regions" className="setup-input" value={region}
+                  autoComplete="off" spellCheck={false}
+                  onChange={(e) => setRegion(e.target.value)} placeholder="us-east-1"
+                  disabled={busy} aria-label="AWS region"
+                />
+                <datalist id="setup-bedrock-regions">
+                  {BEDROCK_REGIONS.map((r) => (
+                    <option key={r} value={r} />
+                  ))}
+                </datalist>
+              </label>
+            )}
+            <label className="setup-field">
+              <span className="setup-label">
+                {selected.label} API key
+                {keyPage && (
+                  <>
+                    {' '}
+                    <a className="setup-link" href={keyPage} target="_blank" rel="noreferrer">
+                      Get a key <ExternalLink size={12} aria-hidden="true" />
+                    </a>
+                  </>
+                )}
+              </span>
+              <input
+                type="password" className="setup-input" value={apiKey} autoComplete="off" spellCheck={false}
+                onChange={(e) => setApiKey(e.target.value)} placeholder={selected.hint}
+                disabled={busy} aria-label={`${selected.label} API key`}
+              />
+            </label>
+          </>
         ))}
         {error && <p className="setup-error" role="alert">{error}</p>}
         {outcome?.kind === 'provider' && !error && (

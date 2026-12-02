@@ -57,7 +57,7 @@ A conversation runs its model at the thinking level the user picked in the compo
 
 Thin wrappers keep the older call sites working: `get_provider_for_model(model_id)` returns the provider name (`"gemini"`, `"anthropic"`, or `"openrouter"`; `ValueError` for unknown ids), `get_backend_for_model(model_id)` the analytics backend label (`"vertex"` for every Vertex-served model, otherwise the `backend` of the instance's kind in `INSTANCE_KINDS` -- `config/inference_providers.py`, one label per kind so analytics rows can tell the kinds apart --, `None` for unknown ids so callers can record without raising -- persisted to the `backend` column of the `llm_calls_*` tables; historical rows recorded under the removed `"genapi"` transport keep that label), `get_model_display_name()` / `get_max_input_tokens()` the obvious fields, and `model_instance_id(model_id)` the pure-parse instance qualifier (`None` for Vertex and bare ids).
 
-Provider objects are keyed by `(provider, instance_id)`: `get_provider_instance(provider_name, instance_id=None)` returns the lazily-created singleton -- Vertex providers ignore `instance_id`, while `"openrouter"` gets one provider object per configured instance (each reading its own key or endpoint): an `OpenRouterProvider(instance_id)` for every fixed-upstream kind and for self-hosted instances with the `openai` API type, an `OllamaProvider(instance_id)` for self-hosted instances with the `ollama` API type (the admin endpoint drops the cached object when the API type changes), with `instance_id=None` selecting the legacy `openrouter` instance. Call sites that start from a model id pass `model_instance_id(model)`; `get_provider_for_model_instance(model_id)` combines resolution and lookup. `drop_provider_instance()` forgets an object when its instance is deleted; `reset_provider_client_caches()` drops cached SDK clients after a key change.
+Provider objects are keyed by `(provider, instance_id)`: `get_provider_instance(provider_name, instance_id=None)` returns the lazily-created singleton -- Vertex providers ignore `instance_id`, while `"openrouter"` gets one provider object per configured instance: `OpenRouterProvider(instance_id)` for OpenAI-compatible upstreams, `OllamaProvider(instance_id)` for `ollama` self-hosted instances, and `BedrockProvider(instance_id)` for `bedrock` instances (`instance_id=None` selects the legacy `openrouter` instance). Call sites starting from a model id pass `model_instance_id(model)`; `get_provider_for_model_instance(model_id)` combines resolution and lookup. `drop_provider_instance()` forgets an object when its instance is deleted; `reset_provider_client_caches()` drops cached SDK clients after a key change.
 
 ## Provider Implementations
 
@@ -150,6 +150,12 @@ Tests: `tests/test_openrouter_provider.py`; the self-hosted endpoint resolution 
 - **HTTP client**: an `httpx.AsyncClient` with a short connect timeout and a long read timeout (`_CONNECT_TIMEOUT_SECONDS` / `_READ_TIMEOUT_SECONDS` in `chat/llm/ollama_provider.py`; CPU prompt evaluation of a long context takes minutes while a down server should fail fast); `reset_cached_clients()` drops it after a URL/key change.
 
 Tests: `tests/test_local_inference.py` (stubbed `httpx.MockTransport`, no network).
+
+### BedrockProvider
+
+`BedrockProvider` in `chat/llm/bedrock_provider.py` subclasses `OpenRouterProvider` for `bedrock` instances (API key via `Authorization: Bearer`, no `boto3`), keeping `OpenRouterSession`, stored history, and `llm_calls_openrouter` (`backend="bedrock"`). It calls `bedrock-runtime.<region>.amazonaws.com/model/<id>/converse-stream` (`/converse` for `check_model_access()`) over `httpx.AsyncClient` and decodes AWS binary `eventstream` frames (`EventStreamDecoder`). `to_bedrock_messages()` merges consecutive tool/user turns; `_capture_bedrock_usage()` folds cache read/write tokens into `prompt_tokens`.
+
+Tests: `tests/test_bedrock_inference.py`.
 
 ## Attachment Size Limits
 
