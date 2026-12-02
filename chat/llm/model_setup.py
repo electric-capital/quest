@@ -90,7 +90,10 @@ async def fetch_instance_catalog(instance: dict, refresh: bool = False) -> dict:
             from config.inference_providers import DEFAULT_BEDROCK_REGION
 
             region = instance.get("region") or DEFAULT_BEDROCK_REGION
-            catalog = await asyncio.to_thread(module.get_catalog, api_key, region, refresh)
+            project_id = instance.get("project_id")
+            catalog = await asyncio.to_thread(
+                module.get_catalog, api_key, region, refresh, project_id,
+            )
         else:
             catalog = await asyncio.to_thread(module.get_catalog, api_key, refresh)
     else:
@@ -134,7 +137,8 @@ class QuickSetupError(ValueError):
 
 
 async def quick_setup_provider(
-    kind: str, *, api_key: str = "", base_url: str = "", api_type: str = "", region: str = "",
+    kind: str, *, api_key: str = "", base_url: str = "", api_type: str = "",
+    region: str = "", project_id: str = "",
 ) -> dict:
     """Connect a provider from one credential and make its models usable.
 
@@ -176,6 +180,7 @@ async def quick_setup_provider(
         new_instance_id,
         normalize_aws_region,
         normalize_base_url,
+        normalize_bedrock_project_id,
         qualify_model_id,
         read_inference_credentials,
         upsert_instance,
@@ -194,6 +199,7 @@ async def quick_setup_provider(
     base_url = normalize_base_url(base_url) if base_url else None
     api_type = api_type or DEFAULT_LOCAL_API_TYPE
     resolved_region: str | None = None
+    resolved_project_id: str | None = None
     if spec["endpoint"]:
         if base_url is None:
             raise QuickSetupError("invalid_params", "base_url must be an http:// or https:// server URL.")
@@ -214,6 +220,14 @@ async def quick_setup_provider(
                 )
         else:
             resolved_region = DEFAULT_BEDROCK_REGION
+        raw_project = (project_id or "").strip()
+        if raw_project:
+            resolved_project_id = normalize_bedrock_project_id(raw_project)
+            if resolved_project_id is None:
+                raise QuickSetupError(
+                    "invalid_params",
+                    f"Invalid Bedrock project identifier: {raw_project!r}.",
+                )
 
     available = set(get_available_models())
     instance = next(
@@ -231,6 +245,7 @@ async def quick_setup_provider(
         instance["api_type"] = api_type
     if is_region_kind(kind_name):
         instance["region"] = resolved_region
+        instance["project_id"] = resolved_project_id
     instance = upsert_instance(instance)
     if api_key:
         stored = dict(read_inference_credentials(instance["id"]) or {})

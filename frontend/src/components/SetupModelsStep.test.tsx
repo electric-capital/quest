@@ -90,11 +90,12 @@ describe('SetupModelsStep', () => {
     }));
   });
 
-  it('sends an AWS region and API key for Amazon Bedrock', async () => {
+  it('sends an AWS region, optional project identifier, and API key for Amazon Bedrock', async () => {
     const { onOutcome } = setup();
     fireEvent.click(screen.getByRole('button', { name: /Connect a provider with an API key/ }));
     fireEvent.click(screen.getByRole('radio', { name: 'Amazon Bedrock' }));
     fireEvent.change(screen.getByLabelText('AWS region'), { target: { value: 'us-west-2' } });
+    fireEvent.change(screen.getByLabelText('Bedrock project identifier'), { target: { value: 'proj_team1' } });
     fireEvent.change(screen.getByLabelText('Amazon Bedrock API key'), { target: { value: 'ABSK-tok' } });
     mocks.setupConnectProvider.mockResolvedValue({
       instance: { id: 'bedrock', kind: 'bedrock', label: 'Amazon Bedrock' },
@@ -107,7 +108,7 @@ describe('SetupModelsStep', () => {
       kind: 'provider', label: 'Amazon Bedrock', added: 1, ok: true, error: null,
     }));
     expect(mocks.setupConnectProvider).toHaveBeenCalledWith({
-      token: 'tok', kind: 'bedrock', api_key: 'ABSK-tok', region: 'us-west-2',
+      token: 'tok', kind: 'bedrock', api_key: 'ABSK-tok', region: 'us-west-2', project_id: 'proj_team1',
     });
   });
 

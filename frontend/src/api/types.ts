@@ -3100,6 +3100,7 @@ export interface InferenceInstanceStatus {
   api_type: string | null;
   // Regional cloud providers only (Amazon Bedrock); null elsewhere
   region: string | null;
+  project_id: string | null;
   models: InferenceModelInfo[];
 }
 
@@ -3164,6 +3165,7 @@ export interface InferenceQuickSetupRequest {
   api_type?: string;
   // Regional cloud providers only (Amazon Bedrock)
   region?: string;
+  project_id?: string;
 }
 
 export interface InferenceQuickSetupResult {
@@ -3205,6 +3207,8 @@ export interface InferenceInstanceUpdate {
   api_type?: string;
   // Regional cloud providers only (Amazon Bedrock)
   region?: string;
+  // Empty string clears a stored project identifier
+  project_id?: string;
   // Full replacement of the model list (wire ids), in display order; the
   // optional name / context_length override the stored snapshot
   models?: { id: string; enabled: boolean; name?: string; context_length?: number }[];

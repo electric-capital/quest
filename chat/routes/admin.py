@@ -1860,6 +1860,7 @@ def _instance_status(instance: dict) -> dict:
         "api_type": instance.get("api_type") if kind["endpoint"] else None,
         # Regional cloud providers only (Amazon Bedrock); null elsewhere
         "region": instance.get("region") if is_region_kind(instance["kind"]) else None,
+        "project_id": instance.get("project_id") if is_region_kind(instance["kind"]) else None,
         "models": [
             _model_view(spec, statuses)
             for spec in list_model_specs()
@@ -2016,6 +2017,7 @@ class InstanceUpdate(BaseModel):
     api_type: Optional[str] = None
     # Regional cloud providers only (Amazon Bedrock; 400 on other kinds).
     region: Optional[str] = None
+    project_id: Optional[str] = None
     # Full replacement of the model list, in display order.
     models: Optional[list[InstanceModelUpdate]] = None
 
@@ -2064,6 +2066,7 @@ async def admin_update_inference_instance(
         is_region_kind,
         normalize_aws_region,
         normalize_base_url,
+        normalize_bedrock_project_id,
         qualify_model_id,
         read_inference_credentials,
         upsert_instance,
@@ -2099,6 +2102,31 @@ async def admin_update_inference_instance(
             )
         endpoint_changed = endpoint_changed or region != instance.get("region")
         instance["region"] = region
+
+    if body.project_id is not None:
+        if not is_region_kind(instance["kind"]):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "error": "invalid_params",
+                    "message": f"{kind['label']} instances do not use a project identifier.",
+                },
+            )
+        raw_project = body.project_id.strip()
+        if raw_project:
+            project_id = normalize_bedrock_project_id(raw_project)
+            if project_id is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "error": "invalid_params",
+                        "message": f"Invalid Bedrock project identifier: {raw_project!r}.",
+                    },
+                )
+        else:
+            project_id = None
+        endpoint_changed = endpoint_changed or project_id != instance.get("project_id")
+        instance["project_id"] = project_id
 
     if body.base_url is not None or body.api_type is not None:
         if not kind["endpoint"]:
@@ -2144,7 +2172,8 @@ async def admin_update_inference_instance(
         elif (
             kind["key_required"]
             and not effective_api_key(instance_id)[0]
-            and body.models is None and body.label is None and body.region is None
+            and body.models is None and body.label is None
+            and body.region is None and body.project_id is None
         ):
             raise HTTPException(
                 status_code=400,
@@ -2384,6 +2413,7 @@ class QuickSetupRequest(BaseModel):
     api_type: Optional[str] = None
     # Regional cloud providers (Amazon Bedrock)
     region: Optional[str] = None
+    project_id: Optional[str] = None
 
 
 @router.post("/admin/inference-providers/quick-setup")
@@ -2408,6 +2438,7 @@ async def admin_quick_setup_inference(
         result = await quick_setup_provider(
             body.kind, api_key=body.api_key or "", base_url=body.base_url or "",
             api_type=body.api_type or "", region=body.region or "",
+            project_id=body.project_id or "",
         )
     except QuickSetupError as exc:
         raise HTTPException(status_code=400, detail={"error": exc.code, "message": str(exc)})

@@ -885,6 +885,7 @@ function InstanceCard({
   const [baseUrl, setBaseUrl] = useState(initial.base_url ?? '');
   const [apiType, setApiType] = useState(initial.api_type ?? apiTypes[0]?.id ?? 'openai');
   const [region, setRegion] = useState(initial.region ?? 'us-east-1');
+  const [projectId, setProjectId] = useState(initial.project_id ?? '');
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
   const [saveError, setSaveError] = useState('');
   const [modelsBusy, setModelsBusy] = useState(false);
@@ -902,6 +903,7 @@ function InstanceCard({
   const baseUrlDirty = endpoint && baseUrl.trim() !== (status.base_url ?? '');
   const apiTypeDirty = endpoint && apiType !== status.api_type;
   const regionDirty = isRegional && region.trim() !== (status.region ?? 'us-east-1');
+  const projectIdDirty = isRegional && projectId.trim() !== (status.project_id ?? '');
   const selectedApiType = apiTypes.find((t) => t.id === apiType);
 
   const handleSave = useCallback(async () => {
@@ -914,12 +916,14 @@ function InstanceCard({
         base_url: baseUrlDirty ? baseUrl.trim() : undefined,
         api_type: apiTypeDirty ? apiType : undefined,
         region: regionDirty ? region.trim() : undefined,
+        project_id: projectIdDirty ? projectId.trim() : undefined,
       });
       setStatus(updated);
       setLabel(updated.label);
       setBaseUrl(updated.base_url ?? '');
       setApiType(updated.api_type ?? apiType);
       setRegion(updated.region ?? 'us-east-1');
+      setProjectId(updated.project_id ?? '');
       setApiKey('');
       setSaveStatus('saved');
       if (statusTimeoutRef.current) clearTimeout(statusTimeoutRef.current);
@@ -931,7 +935,7 @@ function InstanceCard({
       if (statusTimeoutRef.current) clearTimeout(statusTimeoutRef.current);
       statusTimeoutRef.current = window.setTimeout(() => setSaveStatus('idle'), 4000);
     }
-  }, [status.id, label, labelDirty, apiKey, baseUrl, baseUrlDirty, apiType, apiTypeDirty, region, regionDirty]);
+  }, [status.id, label, labelDirty, apiKey, baseUrl, baseUrlDirty, apiType, apiTypeDirty, region, regionDirty, projectId, projectIdDirty]);
 
   type ModelListEntry = { id: string; enabled: boolean; name?: string; context_length?: number };
 
@@ -988,7 +992,7 @@ function InstanceCard({
   }, [status.id, status.label, endpoint, onDeleted]);
 
   const existing = new Set(status.models.map((m) => m.wire_id));
-  const dirty = !!apiKey.trim() || labelDirty || baseUrlDirty || apiTypeDirty || regionDirty;
+  const dirty = !!apiKey.trim() || labelDirty || baseUrlDirty || apiTypeDirty || regionDirty || projectIdDirty;
   // The shared OpenRouter catalog needs no credentials and neither does
   // NEAR AI's or TrustedRouter's public list; a self-hosted server's list and
   // the key-fetched vendor catalogs (Anthropic, OpenAI, Gemini, Fireworks)
@@ -1093,30 +1097,40 @@ function InstanceCard({
             </>
           )}
           {isRegional && (
-            <div className="svc-cred-row">
-              <label htmlFor={`inf-prov-${status.id}-region`} className="svc-cred-label">
-                AWS region
-              </label>
-              <input
-                id={`inf-prov-${status.id}-region`}
-                type="text"
-                list={`inf-prov-${status.id}-regions`}
-                className="svc-cred-input"
-                value={region}
-                onChange={(e) => setRegion(e.target.value)}
-                placeholder="us-east-1"
-                autoComplete="off"
-                spellCheck={false}
+            <>
+              <div className="svc-cred-row">
+                <label htmlFor={`inf-prov-${status.id}-region`} className="svc-cred-label">
+                  AWS region
+                </label>
+                <input
+                  id={`inf-prov-${status.id}-region`}
+                  type="text"
+                  list={`inf-prov-${status.id}-regions`}
+                  className="svc-cred-input"
+                  value={region}
+                  onChange={(e) => setRegion(e.target.value)}
+                  placeholder="us-east-1"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <datalist id={`inf-prov-${status.id}-regions`}>
+                  {BEDROCK_REGIONS.map((r) => (
+                    <option key={r} value={r} />
+                  ))}
+                </datalist>
+                <p className="inf-prov-field-hint">
+                  AWS region for bedrock-runtime.&lt;region&gt;.amazonaws.com (must match the region where the API key was created).
+                </p>
+              </div>
+              <CredentialField
+                id={`inf-prov-${status.id}-project-id`}
+                label="Project identifier"
+                value={projectId}
+                onChange={setProjectId}
+                placeholder="proj_… or project ARN (leave empty for account default)"
+                optional
               />
-              <datalist id={`inf-prov-${status.id}-regions`}>
-                {BEDROCK_REGIONS.map((r) => (
-                  <option key={r} value={r} />
-                ))}
-              </datalist>
-              <p className="inf-prov-field-hint">
-                AWS region for bedrock-runtime.&lt;region&gt;.amazonaws.com (must match the region where the API key was created).
-              </p>
-            </div>
+            </>
           )}
           <CredentialField
             id={`inf-prov-${status.id}-api-key`}

@@ -69,6 +69,7 @@ export function SetupModelsStep({ token, defaults, outcome, onOutcome, onSkip }:
   const [baseUrl, setBaseUrl] = useState('');
   const [apiType, setApiType] = useState(defaults.api_types[0]?.id ?? 'openai');
   const [region, setRegion] = useState('us-east-1');
+  const [bedrockProjectId, setBedrockProjectId] = useState('');
   const [keyText, setKeyText] = useState('');
   const [projectId, setProjectId] = useState(
     defaults.vertex.configured_project_id || defaults.vertex.detected_project_id || '',
@@ -97,7 +98,13 @@ export function SetupModelsStep({ token, defaults, outcome, onOutcome, onSkip }:
         endpoint
           ? { token, kind: selected.kind, base_url: baseUrl.trim(), api_type: apiType, api_key: apiKey.trim() || undefined }
           : isRegional
-            ? { token, kind: selected.kind, api_key: apiKey.trim(), region: region.trim() || undefined }
+            ? {
+                token,
+                kind: selected.kind,
+                api_key: apiKey.trim(),
+                region: region.trim() || undefined,
+                project_id: bedrockProjectId.trim() || undefined,
+              }
             : { token, kind: selected.kind, api_key: apiKey.trim() },
       );
       // A rejected key surfaces as a failed first-model check or, for kinds
@@ -250,20 +257,34 @@ export function SetupModelsStep({ token, defaults, outcome, onOutcome, onSkip }:
         ) : (
           <>
             {isRegional && (
-              <label className="setup-field">
-                <span className="setup-label">AWS region</span>
-                <input
-                  type="text" list="setup-bedrock-regions" className="setup-input" value={region}
-                  autoComplete="off" spellCheck={false}
-                  onChange={(e) => setRegion(e.target.value)} placeholder="us-east-1"
-                  disabled={busy} aria-label="AWS region"
-                />
-                <datalist id="setup-bedrock-regions">
-                  {BEDROCK_REGIONS.map((r) => (
-                    <option key={r} value={r} />
-                  ))}
-                </datalist>
-              </label>
+              <>
+                <label className="setup-field">
+                  <span className="setup-label">AWS region</span>
+                  <input
+                    type="text" list="setup-bedrock-regions" className="setup-input" value={region}
+                    autoComplete="off" spellCheck={false}
+                    onChange={(e) => setRegion(e.target.value)} placeholder="us-east-1"
+                    disabled={busy} aria-label="AWS region"
+                  />
+                  <datalist id="setup-bedrock-regions">
+                    {BEDROCK_REGIONS.map((r) => (
+                      <option key={r} value={r} />
+                    ))}
+                  </datalist>
+                </label>
+                <label className="setup-field">
+                  <span className="setup-label">
+                    Project identifier <span className="setup-muted">(optional)</span>
+                  </span>
+                  <input
+                    type="text" className="setup-input" value={bedrockProjectId}
+                    autoComplete="off" spellCheck={false}
+                    onChange={(e) => setBedrockProjectId(e.target.value)}
+                    placeholder="proj_… or project ARN"
+                    disabled={busy} aria-label="Bedrock project identifier"
+                  />
+                </label>
+              </>
             )}
             <label className="setup-field">
               <span className="setup-label">

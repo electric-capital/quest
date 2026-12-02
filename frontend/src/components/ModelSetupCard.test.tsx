@@ -39,7 +39,8 @@ const API_TYPES = [
 function instance(kind: string, configured = true) {
   return {
     id: kind, kind, kind_label: kind, label: kind, configured, source: 'store', credentials: { api_key_set: true },
-    hint: '', key_required: true, base_url: null, api_type: null, region: kind === 'bedrock' ? 'us-east-1' : null, models: [],
+    hint: '', key_required: true, base_url: null, api_type: null,
+    region: kind === 'bedrock' ? 'us-east-1' : null, project_id: null, models: [],
   };
 }
 
@@ -138,7 +139,7 @@ describe('ModelSetupCard', () => {
     }));
   });
 
-  it('asks for an AWS region and API key for Amazon Bedrock', async () => {
+  it('asks for an AWS region, optional project identifier, and API key for Amazon Bedrock', async () => {
     const { onConnected } = setup();
     mocks.quickSetupInferenceProvider.mockResolvedValue({
       instance: instance('bedrock'),
@@ -149,11 +150,12 @@ describe('ModelSetupCard', () => {
     await screen.findByLabelText('Anthropic API key');
     fireEvent.click(screen.getByRole('radio', { name: 'Amazon Bedrock' }));
     fireEvent.change(screen.getByLabelText('AWS region'), { target: { value: 'eu-west-1' } });
+    fireEvent.change(screen.getByLabelText('Bedrock project identifier'), { target: { value: 'proj_zdr123' } });
     fireEvent.change(screen.getByLabelText('Amazon Bedrock API key'), { target: { value: 'ABSK-secret' } });
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
     await waitFor(() => expect(onConnected).toHaveBeenCalledTimes(1));
     expect(mocks.quickSetupInferenceProvider).toHaveBeenCalledWith({
-      kind: 'bedrock', api_key: 'ABSK-secret', region: 'eu-west-1',
+      kind: 'bedrock', api_key: 'ABSK-secret', region: 'eu-west-1', project_id: 'proj_zdr123',
     });
   });
 

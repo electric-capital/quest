@@ -563,6 +563,7 @@ class ProviderRequest(BaseModel):
     api_type: str = ""
     # Regional cloud providers only (Amazon Bedrock)
     region: str = ""
+    project_id: str = ""
 
 
 @router.post("/inference/provider")
@@ -578,7 +579,7 @@ async def setup_connect_provider(body: ProviderRequest):
     try:
         result = await quick_setup_provider(
             body.kind, api_key=body.api_key, base_url=body.base_url,
-            api_type=body.api_type, region=body.region,
+            api_type=body.api_type, region=body.region, project_id=body.project_id,
         )
     except QuickSetupError as exc:
         raise _error(400, exc.code, str(exc), "api_key" if exc.code == "invalid_params" else "kind")

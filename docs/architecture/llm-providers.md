@@ -153,7 +153,7 @@ Tests: `tests/test_local_inference.py` (stubbed `httpx.MockTransport`, no networ
 
 ### BedrockProvider
 
-`BedrockProvider` in `chat/llm/bedrock_provider.py` subclasses `OpenRouterProvider` for `bedrock` instances (API key via `Authorization: Bearer`, no `boto3`), keeping `OpenRouterSession`, stored history, and `llm_calls_openrouter` (`backend="bedrock"`). It calls `bedrock-runtime.<region>.amazonaws.com/model/<id>/converse-stream` (`/converse` for `check_model_access()`) over `httpx.AsyncClient` and decodes AWS binary `eventstream` frames (`EventStreamDecoder`). `to_bedrock_messages()` merges consecutive tool/user turns; `_capture_bedrock_usage()` folds cache read/write tokens into `prompt_tokens`.
+`BedrockProvider` in `chat/llm/bedrock_provider.py` subclasses `OpenRouterProvider` for `bedrock` instances (API key via `Authorization: Bearer`, no `boto3`), keeping `OpenRouterSession`, stored history, and `llm_calls_openrouter` (`backend="bedrock"`). It calls `bedrock-runtime.<region>.amazonaws.com/model/<id>/converse-stream` (`/converse` for `check_model_access()`, forwarding optional `projectIdentifier` in the JSON body) over `httpx.AsyncClient` and decodes AWS binary `eventstream` frames (`EventStreamDecoder`). `to_bedrock_messages()` merges consecutive tool/user turns; `_capture_bedrock_usage()` folds cache read/write tokens into `prompt_tokens`.
 
 Tests: `tests/test_bedrock_inference.py`.
 
