@@ -225,6 +225,61 @@ def test_instance_snapshot_pricing_wins_over_the_static_tables(monkeypatch):
     ) == pytest.approx(4.0)
 
 
+def test_bedrock_rows_fall_back_to_known_models_and_registry(monkeypatch):
+    """Bedrock calls without an instance pricing snapshot (e.g. added before a
+    model joined KNOWN_MODELS or removed from the instance) still price from
+    MODEL_REGISTRY (Claude) and bedrock_catalog.KNOWN_MODELS (Ergo, Nova, ...)."""
+    import config.inference_providers as ip
+
+    monkeypatch.setattr(ip, "instance_model_pricing", lambda wire_id, at=None: None)
+    metrics = {
+        "prompt_tokens": 2_000_000,  # includes 1M cached below
+        "cached_prompt_tokens": 1_000_000,
+        "completion_tokens": 1_000_000,
+    }
+    # Amazon Ergo 1.0: $1.00 input + $0.03 cache_read + $3.00 output = $4.03
+    for model in (
+        "bedrock:us.amazon.ergo-1.0",
+        "bedrock:global.amazon.ergo-1.0",
+        "bedrock:arn:aws:bedrock:us-east-2::foundation-model/amazon.ergo-1.0",
+    ):
+        assert estimate_cost_usd("openrouter", model, metrics) == pytest.approx(4.03)
+
+    # Bedrock Claude matched via MODEL_REGISTRY (Opus 5.5 uses 0.05x cache read: $0.20)
+    # $4.00 input + $0.20 cache_read + $20.00 output = $24.20
+    assert estimate_cost_usd(
+        "openrouter", "bedrock:us.anthropic.claude-opus-5-5-20260922-v1:0", metrics,
+    ) == pytest.approx(24.20)
+
+    # Older Bedrock Claude matched via KNOWN_MODELS ($3.00 / $0.30 / $15.00 = $18.30)
+    assert estimate_cost_usd(
+        "openrouter", "bedrock:us.anthropic.claude-sonnet-4-5-20250929-v1:0", metrics,
+    ) == pytest.approx(18.30)
+
+    # Unlisted Bedrock model still has no estimate
+    assert estimate_cost_usd("openrouter", "bedrock:us.unknown.model-v1:0", metrics) is None
+
+
+def test_instance_snapshot_pricing_wins_over_bedrock_fallback(monkeypatch):
+    import config.inference_providers as ip
+
+    monkeypatch.setattr(
+        ip, "instance_model_pricing",
+        lambda wire_id, at=None: (
+            {"prompt": 2.0, "completion": 6.0, "cache_read": 0.10}
+            if wire_id == "us.amazon.ergo-1.0" else None
+        ),
+    )
+    metrics = {
+        "prompt_tokens": 2_000_000,
+        "cached_prompt_tokens": 1_000_000,
+        "completion_tokens": 1_000_000,
+    }
+    assert estimate_cost_usd(
+        "openrouter", "bedrock:us.amazon.ergo-1.0", metrics,
+    ) == pytest.approx(8.10)
+
+
 # ---------------------------------------------------------------------------
 # Date-ranged rate sets
 # ---------------------------------------------------------------------------
