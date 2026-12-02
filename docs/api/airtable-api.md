@@ -1,10 +1,10 @@
 # Airtable API Documentation
 
-This document describes how Quest accesses Airtable data for reading bases, tables, records, and comments.
+This document describes how Quest reads Airtable data, schema/metadata, webhooks, and Enterprise management resources.
 
 ## Overview
 
-Airtable read operations use the `authed_get` tool to make authenticated GET requests directly to the Airtable API v0 at `https://api.airtable.com/v0/...`. The `authed_get` handler in `chat/gemini_api/authed_get.py` matches the hostname, loads the user's Airtable Personal Access Token, and injects it as a Bearer token into each request. An `allowed_endpoints` validation mechanism restricts which API paths can be called, preventing access to write or admin endpoints.
+Airtable read operations use the `authed_get` tool to make authenticated GET requests directly to the Airtable API v0 at `https://api.airtable.com/v0/...`. The `authed_get` handler in `chat/gemini_api/authed_get.py` matches the hostname, loads the user's Airtable Personal Access Token, and injects it as a Bearer token into each request. An `allowed_endpoints` validation mechanism restricts calls to read-only GET paths across data, metadata, webhook inspection, and Enterprise Scale governance endpoints, excluding mutating/action routes.
 
 ## Key Files
 
@@ -33,7 +33,7 @@ Airtable reads are invoked as tool calls: `tool_call(tool_name="authed_get", arg
 
 ### Allowed Endpoints Validation
 
-The Airtable `_SERVICE_REGISTRY` entry includes an `allowed_endpoints` field containing regex patterns that define which URL paths are permitted. Before making the HTTP request, `_make_authed_request()` checks the request path against these patterns. If no pattern matches, the request is rejected. See `chat/gemini_api/authed_get.py` for the actual list of allowed path patterns.
+The Airtable `_SERVICE_REGISTRY` entry includes an `allowed_endpoints` list of regex patterns defining which GET paths are permitted (data/comments scoped to `app`-prefixed base IDs, identity/schema/views/shares/extensions metadata, read-only webhook inspection, workspaces/groups, and Enterprise account governance/audit/eDiscovery reads). Before making the HTTP request, `_make_authed_request()` checks the request path against these patterns and rejects any path that does not match. See `chat/gemini_api/authed_get.py` for the full allow-list.
 
 ## Token Configuration Endpoints
 
@@ -56,8 +56,8 @@ When a user has configured their Airtable token, the model can reach the Airtabl
 - **Read-only:** No write operations (create, update, delete) are supported
 - **Rate limiting:** Airtable enforces 5 requests per second per base
 - **Pagination:** Maximum 100 records per page (use offset for continuation)
-- **Token scopes:** Personal Access Token must have appropriate scopes and base access
-- **Allowed endpoints:** Only the read-only path patterns defined in `_SERVICE_REGISTRY` are permitted; other Airtable API paths are rejected by the `allowed_endpoints` validation
+- **Token scopes and plan tier:** Personal Access Tokens must carry the scopes and base/workspace access for the requested endpoint. Enterprise management endpoints (`/v0/meta/enterpriseAccounts/...`, workspaces, groups, base views/shares/extensions) require an Enterprise Scale plan and an Enterprise Admin PAT with the corresponding enterprise read scopes; `GET /v0/meta/whoami` reports a token's granted scopes.
+- **Allowed endpoints:** Only the read-only path patterns defined in `_SERVICE_REGISTRY` (`chat/gemini_api/authed_get.py`) are permitted; mutating/action paths and other Airtable API paths are rejected by the `allowed_endpoints` validation. Unit tests live in `tests/test_authed_get_airtable.py`.
 
 ## Design Decisions
 

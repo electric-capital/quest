@@ -2170,8 +2170,8 @@ _register(SystemSkill(
 _register(SystemSkill(
     id="system:airtable",
     name="Airtable",
-    description="Read bases/tables/records via authed_get.",
-    when_to_load="Load when the user asks about Airtable bases, tables, or records.",
+    description="Read Airtable bases, tables, records, metadata, webhooks, and Enterprise governance data via authed_get.",
+    when_to_load="Load when the user asks about Airtable bases, tables, records, views, shares, webhooks, workspaces, collaborators, users, groups, audit logs, or enterprise account settings.",
     requires="airtable",
     content_builder=lambda base_url, _api_key: airtable_api.get_instructions(base_url),
 ))
