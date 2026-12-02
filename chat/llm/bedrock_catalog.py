@@ -63,7 +63,18 @@ MAX_PAGES = 20
 
 # Geographic routing prefixes on Bedrock system-defined inference profile ids
 # (e.g. ``us.anthropic.claude-...``, ``global.amazon.nova-...``).
-_GEO_PREFIX_RE = re.compile(r"^(?:global|us-gov|us|eu|apac|jp|au|ca|uk)\.")
+_GEO_LABELS: dict[str, str] = {
+    "global": "Global",
+    "us-gov": "US Gov",
+    "us": "US",
+    "eu": "EU",
+    "apac": "APAC",
+    "jp": "JP",
+    "au": "AU",
+    "ca": "CA",
+    "uk": "UK",
+}
+_GEO_PREFIX_RE = re.compile(r"^(global|us-gov|us|eu|apac|jp|au|ca|uk)\.")
 # Trailing Bedrock model version suffix (``-v1:0``, ``-v2:0``, ``-v1``).
 _VERSION_SUFFIX_RE = re.compile(r"-v\d+(?::\d+)?$")
 # Trailing 8-digit release date (``-20250929``) before the version suffix.
@@ -166,6 +177,12 @@ KNOWN_MODELS: dict[str, dict] = {
 }
 
 _SUGGESTIONS_LIMIT = 4
+
+
+def _geo_label(wire_id: str) -> str | None:
+    """Human-readable routing scope for a geo-prefixed profile id, or None."""
+    match = _GEO_PREFIX_RE.match(wire_id.strip())
+    return _GEO_LABELS.get(match.group(1)) if match else None
 
 
 def canonical_bedrock_model_id(wire_id: str) -> str:
@@ -446,8 +463,21 @@ def fetch_catalog(
             continue
 
         seen.add(profile_id)
-        name = (profile.get("inferenceProfileName") or "").strip() or profile_id
-        detail_bits = ["inference profile"]
+        profile_type = str(profile.get("type") or "").upper()
+        underlying_name = (
+            str(underlying.get("modelName") or "").strip() if underlying else ""
+        )
+        # System-defined cross-region profiles carry a verbose AWS label like
+        # "Global Moonshot AI Kimi K3.1"; default to the underlying foundation
+        # model's clean modelName ("Kimi K3.1") when available, while keeping
+        # custom APPLICATION profile names (and falling back when
+        # /foundation-models was inaccessible).
+        if profile_type != "APPLICATION" and underlying_name:
+            name = underlying_name
+        else:
+            name = (profile.get("inferenceProfileName") or "").strip() or profile_id
+        geo = _geo_label(profile_id)
+        detail_bits = [f"{geo} inference profile" if geo else "inference profile"]
         if underlying and underlying.get("providerName"):
             detail_bits.append(str(underlying["providerName"]))
         models.append(_enrich_metadata(
@@ -471,10 +501,7 @@ def fetch_catalog(
         seen.add(model_id)
         provider_name = str(summary.get("providerName") or "").strip()
         model_name = str(summary.get("modelName") or "").strip()
-        if provider_name and model_name and not model_name.lower().startswith(provider_name.lower()):
-            display = f"{provider_name} {model_name}"
-        else:
-            display = model_name or model_id
+        display = model_name or model_id
         detail_bits = [provider_name] if provider_name else []
         models.append(_enrich_metadata(
             model_id,

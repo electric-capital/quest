@@ -76,7 +76,7 @@
 }
 
 .inf-prov-models {
-  flex: 1 1 15rem;
+  flex: 1.25 1 16rem;
   min-width: 13rem;
   border-left: 1px solid var(--border-strong);
   padding-left: 1.25rem;
@@ -108,7 +108,7 @@
    checkbox | wire id | friendly name | controls cluster (fixed width) */
 .inf-prov-model-line {
   display: grid;
-  grid-template-columns: auto minmax(0, 1.3fr) minmax(0, 1fr) 8rem;
+  grid-template-columns: auto minmax(0, 1.2fr) minmax(0, 1fr) 6.75rem;
   align-items: center;
   gap: 0.5rem;
   font-size: 0.8125rem;
@@ -132,8 +132,13 @@
 }
 
 .inf-prov-model-row.disabled .inf-prov-model-wire,
-.inf-prov-model-row.disabled .inf-prov-model-display {
+.inf-prov-model-row.disabled .inf-prov-model-display,
+.inf-prov-model-row.disabled .inf-prov-model-display-input {
   color: var(--text-muted);
+}
+
+.inf-prov-model-row.disabled .inf-prov-model-display-input:focus {
+  color: var(--text);
 }
 
 .inf-prov-model-checkbox {
@@ -161,6 +166,53 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.inf-prov-model-display-editable {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  overflow: visible;
+}
+
+.inf-prov-model-display-editable .inf-prov-tee-badge {
+  flex: 0 0 auto;
+  margin-right: 0;
+}
+
+.inf-prov-model-display-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  font-family: inherit;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  padding: 0.125rem 0.375rem;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inf-prov-model-display-input:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.inf-prov-model-display-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.inf-prov-model-display-input:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .inf-prov-model-off-note {
@@ -433,7 +485,7 @@
   color: var(--text-secondary);
 }
 
-/* Inline name / context editor under a self-hosted model row */
+/* Context-window editor under a self-hosted model row */
 .inf-prov-model-edit {
   display: flex;
   flex-wrap: wrap;

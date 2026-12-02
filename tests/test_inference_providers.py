@@ -1018,6 +1018,44 @@ def test_admin_update_instance_refreshes_existing_pricing_with_history(
     assert len(stored[DEEPSEEK]["pricing_history"]) == 1
 
 
+def test_admin_rename_instance_model_updates_display_name_without_recheck(
+    admin_routes, scheduled, fake_catalog,
+):
+    ip.upsert_instance(_instance("openrouter", models=[
+        {"id": DEEPSEEK, "name": "DeepSeek: V4 Flash", "context_length": 131_072},
+    ]))
+    ip.write_inference_credentials("openrouter", {"api_key": "sk-or"})
+
+    body = admin_routes.InstanceUpdate(models=[
+        admin_routes.InstanceModelUpdate(id=DEEPSEEK, enabled=True, name="  V4 Flash  "),
+    ])
+    status = _run(admin_routes.admin_update_inference_instance("openrouter", body, user=ADMIN_USER))
+    assert status["models"][0]["display_name"] == "V4 Flash"
+    stored = ip.get_instance("openrouter")["models"][0]
+    assert stored["name"] == "V4 Flash"
+    assert stored["context_length"] == 131_072
+    # Pure rename should not trigger live inference rechecks
+    assert scheduled == []
+
+    # Re-enabling a disabled model still schedules a recheck
+    _run(admin_routes.admin_update_inference_instance(
+        "openrouter",
+        admin_routes.InstanceUpdate(models=[
+            admin_routes.InstanceModelUpdate(id=DEEPSEEK, enabled=False),
+        ]),
+        user=ADMIN_USER,
+    ))
+    assert scheduled == []
+    _run(admin_routes.admin_update_inference_instance(
+        "openrouter",
+        admin_routes.InstanceUpdate(models=[
+            admin_routes.InstanceModelUpdate(id=DEEPSEEK, enabled=True),
+        ]),
+        user=ADMIN_USER,
+    ))
+    assert scheduled == [[f"openrouter:{DEEPSEEK}"]]
+
+
 def test_admin_update_instance_new_models_start_private_disallowed(
     admin_routes, scheduled, fake_catalog,
 ):
