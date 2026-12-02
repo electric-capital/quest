@@ -49,6 +49,11 @@ _READ_TIMEOUT_SECONDS = 300
 # against corrupted length fields).
 _MAX_EVENT_FRAME_BYTES = 64 * 1024 * 1024
 
+# Minimum output-token budget for ``check_model_access()``. Reasoning models
+# on Bedrock (such as Amazon Ergo 1.0) reject smaller values (``1..15``) with
+# ``ValidationException: The provided request is not valid``.
+_BEDROCK_CHECK_MAX_TOKENS = 16
+
 
 class BedrockError(RuntimeError):
     """An error returned by Amazon Bedrock (HTTP status or in-stream
@@ -320,6 +325,10 @@ def _additional_model_request_fields(
                 "maxReasoningEffort": thinking_effort,
             },
         }
+    if "amazon.ergo" in lowered:
+        if thinking_effort == "none":
+            return None
+        return {"reasoning_config": thinking_effort}
     return None
 
 
@@ -423,17 +432,19 @@ class BedrockProvider(OpenRouterProvider):
         )
 
     async def check_model_access(self, model: str) -> None:
-        """Minimal non-streaming ``/converse`` call (one output token).
+        """Minimal non-streaming ``/converse`` call (16 output tokens).
 
         Verifies the API key, region, IAM permissions, and model/inference-
         profile availability through the exact same runtime path as real turns.
+        Uses ``_BEDROCK_CHECK_MAX_TOKENS`` (16) rather than 1 because Bedrock
+        reasoning models such as Amazon Ergo 1.0 reject ``maxTokens < 16``.
         """
         region, project_id, headers = self._bedrock_config()
         wire_id = self._get_openrouter_model_id(model)
         url = bedrock_runtime_url(region, wire_id, "converse")
         payload: dict[str, Any] = {
             "messages": [{"role": "user", "content": [{"text": "ok"}]}],
-            "inferenceConfig": {"maxTokens": 1},
+            "inferenceConfig": {"maxTokens": _BEDROCK_CHECK_MAX_TOKENS},
         }
         if project_id:
             payload["projectIdentifier"] = project_id

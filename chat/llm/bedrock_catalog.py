@@ -20,10 +20,11 @@ primary :class:`CatalogError` is raised.
 
 Metadata enrichment: Anthropic Claude ids are matched against
 ``MODEL_REGISTRY`` in ``chat/llm/config.py`` (reusing its limits, thinking
-levels and list prices); other widely used Bedrock families (Amazon Nova,
-older Claude 3.5/3.7/4.x, DeepSeek, Llama, GPT-OSS) pull limits and list
-prices from :data:`KNOWN_MODELS`. Unlisted models stay addable with Bedrock's
-own display name and conservative defaults ("no estimate" in cost reports).
+levels and list prices); other widely used Bedrock families (Amazon Ergo,
+Amazon Nova, older Claude 3.5/3.7/4.x, DeepSeek, Llama, GPT-OSS) pull limits
+and list prices from :data:`KNOWN_MODELS`. Unlisted models stay addable with
+Bedrock's own display name and conservative defaults ("no estimate" in cost
+reports).
 
 Cached per region inside ``data/bedrock_catalog.json``
 (:data:`BEDROCK_CATALOG_FILE`) for 24 hours, with stale-on-failure
@@ -68,6 +69,12 @@ _DATE_SUFFIX_RE = re.compile(r"-\d{8}$")
 # Limits ($/1M tokens, context / output in tokens) for popular Bedrock models
 # not covered by the Vertex MODEL_REGISTRY. Checked against AWS Bedrock
 # on-demand pricing (us-east-1).
+_ERGO_REASONING = {
+    "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
+    "mandatory": True,
+    "default_effort": "medium",
+    "default_enabled": True,
+}
 _NOVA_REASONING = {
     "supported_efforts": ["low", "medium", "high"],
     "mandatory": False,
@@ -106,6 +113,11 @@ KNOWN_MODELS: dict[str, dict] = {
     "anthropic.claude-3-5-haiku": {
         "context_length": 200_000, "max_completion_tokens": 8_192,
         "pricing": {"prompt": 0.80, "completion": 4.00, "cache_read": 0.08},
+    },
+    "amazon.ergo-1.0": {
+        "context_length": 1_000_000, "max_completion_tokens": 131_072,
+        "pricing": {"prompt": 1.00, "completion": 3.00, "cache_read": 0.03},
+        "reasoning": _ERGO_REASONING,
     },
     "amazon.nova-premier": {
         "context_length": 1_000_000, "max_completion_tokens": 32_000,

@@ -378,6 +378,13 @@ def test_to_bedrock_tool_config_and_urls_and_reasoning():
     assert _additional_model_request_fields("us.amazon.nova-2-lite-v1:0", "none") == {
         "reasoningConfig": {"type": "disabled"},
     }
+    assert _additional_model_request_fields("us.amazon.ergo-1.0", "low") == {
+        "reasoning_config": "low",
+    }
+    assert _additional_model_request_fields("us.amazon.ergo-1.0", "xhigh") == {
+        "reasoning_config": "xhigh",
+    }
+    assert _additional_model_request_fields("us.amazon.ergo-1.0", "none") is None
     assert _additional_model_request_fields("us.deepseek.r1-v1:0", "high") is None
 
 
@@ -520,12 +527,13 @@ def test_bedrock_http_error_and_check_model_access(bedrock_provider, monkeypatch
     provider, model_id, install = bedrock_provider
     monkeypatch.setattr(llm_config, "_provider_instances", {("openrouter", "bedrock"): provider})
 
-    # Passing health check hits non-streaming /converse with maxTokens=1
+    # Passing health check hits non-streaming /converse with maxTokens=16
+    # (Bedrock reasoning models like Amazon Ergo 1.0 reject maxTokens < 16)
     recorder = install((200, json.dumps({"output": {"message": {"role": "assistant", "content": [{"text": "ok"}]}}}).encode()))
     verdict = _run(check_model(model_id))
     assert verdict["ok"] is True and verdict["error"] is None
     assert str(recorder.requests[0].url).endswith("/converse")
-    assert json.loads(recorder.requests[0].content)["inferenceConfig"] == {"maxTokens": 1}
+    assert json.loads(recorder.requests[0].content)["inferenceConfig"] == {"maxTokens": 16}
 
     # Failing 403 surfaces AWS error type + message cleanly
     install((
@@ -664,6 +672,24 @@ def test_bedrock_catalog_merges_profiles_and_foundation_models(monkeypatch):
     nova = by_id["us.amazon.nova-pro-v1:0"]
     assert nova["context_length"] == 300_000 and nova["pricing"]["prompt"] == 0.80
     assert "amazon.nova-pro-v1:0" in by_id
+
+    # KNOWN_MODELS-enriched Amazon Ergo 1.0 (1M context, 128K output, mandatory reasoning)
+    ergo = bc._enrich_metadata(
+        "us.amazon.ergo-1.0",
+        "US Amazon Ergo 1.0",
+        input_modalities=["TEXT"],
+        detail_bits=["inference profile", "Amazon"],
+    )
+    assert bc.family_of("us.amazon.ergo-1.0") == "amazon.ergo-1.0"
+    assert ergo["context_length"] == 1_000_000
+    assert ergo["max_completion_tokens"] == 131_072
+    assert ergo["pricing"] == {"prompt": 1.00, "completion": 3.00, "cache_read": 0.03}
+    assert ergo["reasoning"] == {
+        "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
+        "mandatory": True,
+        "default_effort": "medium",
+        "default_enabled": True,
+    }
 
     # Quick-setup suggestions deduplicate by underlying family (one Sonnet 5.5, one Nova Pro)
     suggested = bc.suggested_wire_ids(models)
