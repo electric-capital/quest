@@ -785,6 +785,7 @@ def test_admin_list_shape(admin_routes, health_store):
         ("anthropic", "Anthropic", False, "anthropic"),
         ("openai", "OpenAI", False, "openai"),
         ("gemini", "Google Gemini", False, "gemini"),
+        ("bedrock", "Amazon Bedrock", False, "bedrock"),
         ("openrouter", "OpenRouter", False, "openrouter"),
         ("fireworks", "Fireworks AI", False, "fireworks"),
         ("nearai", "NEAR AI", False, "nearai"),

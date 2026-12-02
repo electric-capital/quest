@@ -707,10 +707,10 @@ def get_backend_for_model(model_id: str) -> str | None:
     Vertex-served models (the registry's Gemini and Anthropic models)
     resolve to ``"vertex"``; instance-served models to their kind's backend
     label (``"anthropic"`` / ``"gemini"`` for the vendors' own APIs,
-    ``"openai"``, ``"openrouter"``, ``"fireworks"``, ``"nearai"``,
-    ``"trustedrouter"``, ``"local"``). Historical analytics rows recorded
-    under ``"genapi"`` keep that label in the DB. ``None`` for unknown
-    models so callers can record without raising.
+    ``"openai"``, ``"bedrock"``, ``"openrouter"``, ``"fireworks"``,
+    ``"nearai"``, ``"trustedrouter"``, ``"local"``). Historical analytics
+    rows recorded under ``"genapi"`` keep that label in the DB. ``None``
+    for unknown models so callers can record without raising.
     """
     spec = resolve_model(model_id)
     return spec.backend if spec else None
@@ -992,6 +992,9 @@ def get_provider_instance(provider_name: str, instance_id: str | None = None) ->
         if configured is not None and configured.get("api_type") == "ollama":
             from chat.llm.ollama_provider import OllamaProvider
             instance = OllamaProvider(instance_id)
+        elif configured is not None and configured.get("kind") == "bedrock":
+            from chat.llm.bedrock_provider import BedrockProvider
+            instance = BedrockProvider(instance_id)
         else:
             from chat.llm.openrouter_provider import OpenRouterProvider
             instance = OpenRouterProvider(instance_id)

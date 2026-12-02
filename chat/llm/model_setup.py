@@ -26,12 +26,12 @@ from config.inference_providers import INSTANCE_KINDS, effective_api_key
 # Catalog sources read with the instance's own key, all exposing
 # ``get_catalog(api_key, refresh=False)`` and (except Fireworks) a
 # ``suggested_wire_ids(models)`` for the quick setup.
-KEY_FETCHED_SOURCES = ("fireworks", "anthropic", "gemini", "openai")
+KEY_FETCHED_SOURCES = ("fireworks", "anthropic", "gemini", "openai", "bedrock")
 # Public, keyless lists -- ``get_catalog(refresh=False)``; the NEAR AI one
 # also exposes ``suggested_wire_ids(models)``.
 PUBLIC_SOURCES = ("nearai", "trustedrouter")
 # Sources whose catalog module picks the quick setup's models itself.
-_CURATED_SOURCES = ("anthropic", "gemini", "openai", "nearai")
+_CURATED_SOURCES = ("anthropic", "gemini", "openai", "bedrock", "nearai")
 
 # Suggestions for the remaining OpenRouter-shaped routers (OpenRouter,
 # TrustedRouter): the curated ids the legacy OpenRouter configuration
@@ -50,6 +50,8 @@ def catalog_module(source: str):
         from chat.llm import gemini_catalog as module
     elif source == "openai":
         from chat.llm import openai_catalog as module
+    elif source == "bedrock":
+        from chat.llm import bedrock_catalog as module
     elif source == "nearai":
         from chat.llm import nearai_catalog as module
     elif source == "trustedrouter":
@@ -84,7 +86,13 @@ async def fetch_instance_catalog(instance: dict, refresh: bool = False) -> dict:
         api_key = effective_api_key(instance["id"])[0]
         if not api_key:
             return {"models": [], "error": "No API key saved yet."}
-        catalog = await asyncio.to_thread(module.get_catalog, api_key, refresh)
+        if source == "bedrock":
+            from config.inference_providers import DEFAULT_BEDROCK_REGION
+
+            region = instance.get("region") or DEFAULT_BEDROCK_REGION
+            catalog = await asyncio.to_thread(module.get_catalog, api_key, region, refresh)
+        else:
+            catalog = await asyncio.to_thread(module.get_catalog, api_key, refresh)
     else:
         catalog = await asyncio.to_thread(module.get_catalog, refresh)
     return {"models": catalog["models"], "error": catalog["error"]}
@@ -126,7 +134,7 @@ class QuickSetupError(ValueError):
 
 
 async def quick_setup_provider(
-    kind: str, *, api_key: str = "", base_url: str = "", api_type: str = "",
+    kind: str, *, api_key: str = "", base_url: str = "", api_type: str = "", region: str = "",
 ) -> dict:
     """Connect a provider from one credential and make its models usable.
 
@@ -160,10 +168,13 @@ async def quick_setup_provider(
     from chat.llm.health import get_model_health_store, schedule_model_rechecks
     from chat.llm.openrouter_catalog import catalog_snapshot
     from config.inference_providers import (
+        DEFAULT_BEDROCK_REGION,
         DEFAULT_LOCAL_API_TYPE,
         LOCAL_API_TYPES,
+        is_region_kind,
         list_instances,
         new_instance_id,
+        normalize_aws_region,
         normalize_base_url,
         qualify_model_id,
         read_inference_credentials,
@@ -182,6 +193,7 @@ async def quick_setup_provider(
     api_key = (api_key or "").strip()
     base_url = normalize_base_url(base_url) if base_url else None
     api_type = api_type or DEFAULT_LOCAL_API_TYPE
+    resolved_region: str | None = None
     if spec["endpoint"]:
         if base_url is None:
             raise QuickSetupError("invalid_params", "base_url must be an http:// or https:// server URL.")
@@ -191,6 +203,17 @@ async def quick_setup_provider(
             )
     elif not api_key:
         raise QuickSetupError("invalid_params", f"An API key is required for {spec['label']}.")
+    if is_region_kind(kind_name):
+        raw_region = (region or "").strip()
+        if raw_region:
+            resolved_region = normalize_aws_region(raw_region)
+            if resolved_region is None:
+                raise QuickSetupError(
+                    "invalid_params",
+                    f"Invalid AWS region: {raw_region!r} (expected e.g. us-east-1).",
+                )
+        else:
+            resolved_region = DEFAULT_BEDROCK_REGION
 
     available = set(get_available_models())
     instance = next(
@@ -206,6 +229,8 @@ async def quick_setup_provider(
     if spec["endpoint"]:
         instance["base_url"] = base_url
         instance["api_type"] = api_type
+    if is_region_kind(kind_name):
+        instance["region"] = resolved_region
     instance = upsert_instance(instance)
     if api_key:
         stored = dict(read_inference_credentials(instance["id"]) or {})

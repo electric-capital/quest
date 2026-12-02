@@ -27,6 +27,7 @@ vi.mock('../contexts/NavigationContext', () => ({
 
 const KINDS = [
   { kind: 'anthropic', label: 'Anthropic', endpoint: false, catalog: 'anthropic', hint: 'sk-ant-...', key_required: true },
+  { kind: 'bedrock', label: 'Amazon Bedrock', endpoint: false, catalog: 'bedrock', hint: 'ABSK...', key_required: true },
   { kind: 'openrouter', label: 'OpenRouter', endpoint: false, catalog: 'openrouter', hint: 'sk-or-v1-...', key_required: true },
   { kind: 'local', label: 'Self-hosted', endpoint: true, catalog: 'server', hint: 'optional', key_required: false },
 ];
@@ -38,7 +39,7 @@ const API_TYPES = [
 function instance(kind: string, configured = true) {
   return {
     id: kind, kind, kind_label: kind, label: kind, configured, source: 'store', credentials: { api_key_set: true },
-    hint: '', key_required: true, base_url: null, api_type: null, models: [],
+    hint: '', key_required: true, base_url: null, api_type: null, region: kind === 'bedrock' ? 'us-east-1' : null, models: [],
   };
 }
 
@@ -135,6 +136,25 @@ describe('ModelSetupCard', () => {
     await waitFor(() => expect(mocks.quickSetupInferenceProvider).toHaveBeenCalledWith({
       kind: 'local', base_url: 'box:8080', api_type: 'ollama', api_key: undefined,
     }));
+  });
+
+  it('asks for an AWS region and API key for Amazon Bedrock', async () => {
+    const { onConnected } = setup();
+    mocks.quickSetupInferenceProvider.mockResolvedValue({
+      instance: instance('bedrock'),
+      added: ['bedrock:us.amazon.nova-pro-v1:0'],
+      check: { model: 'bedrock:us.amazon.nova-pro-v1:0', ok: true, error: null, checked_at: 'now' },
+      catalog_error: null,
+    });
+    await screen.findByLabelText('Anthropic API key');
+    fireEvent.click(screen.getByRole('radio', { name: 'Amazon Bedrock' }));
+    fireEvent.change(screen.getByLabelText('AWS region'), { target: { value: 'eu-west-1' } });
+    fireEvent.change(screen.getByLabelText('Amazon Bedrock API key'), { target: { value: 'ABSK-secret' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    await waitFor(() => expect(onConnected).toHaveBeenCalledTimes(1));
+    expect(mocks.quickSetupInferenceProvider).toHaveBeenCalledWith({
+      kind: 'bedrock', api_key: 'ABSK-secret', region: 'eu-west-1',
+    });
   });
 
   it('shows a request failure', async () => {

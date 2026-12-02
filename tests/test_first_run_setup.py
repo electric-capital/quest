@@ -370,8 +370,11 @@ class TestModelsStep:
         import chat.llm.model_setup as model_setup
         calls = []
 
-        async def fake(kind, *, api_key="", base_url="", api_type=""):
-            calls.append({"kind": kind, "api_key": api_key, "base_url": base_url, "api_type": api_type})
+        async def fake(kind, *, api_key="", base_url="", api_type="", region=""):
+            calls.append({
+                "kind": kind, "api_key": api_key, "base_url": base_url,
+                "api_type": api_type, "region": region,
+            })
             if kind == "nope":
                 raise model_setup.QuickSetupError("unknown_kind", "Unknown inference provider kind: nope")
             if not api_key:
@@ -417,7 +420,7 @@ class TestModelsStep:
         assert body["instance"] == {"id": "anthropic", "kind": "anthropic", "label": "Anthropic"}
         assert body["added"] == ["anthropic:claude-sonnet-5"]
         assert body["check"]["ok"]
-        assert quick_setup == [{"kind": "anthropic", "api_key": "sk-ant-good", "base_url": "", "api_type": ""}]
+        assert quick_setup == [{"kind": "anthropic", "api_key": "sk-ant-good", "base_url": "", "api_type": "", "region": ""}]
 
     def test_provider_reports_quick_setup_errors(self, quick_setup):
         client = _client()

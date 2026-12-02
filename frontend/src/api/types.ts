@@ -3098,6 +3098,8 @@ export interface InferenceInstanceStatus {
   // Self-hosted endpoints only; null on fixed-upstream kinds
   base_url: string | null;
   api_type: string | null;
+  // Regional cloud providers only (Amazon Bedrock); null elsewhere
+  region: string | null;
   models: InferenceModelInfo[];
 }
 
@@ -3108,18 +3110,36 @@ export interface InferenceApiType {
   description: string;
 }
 
+// Common AWS Bedrock regions offered in datalist suggestions (any valid AWS
+// region slug can also be typed).
+export const BEDROCK_REGIONS: readonly string[] = [
+  'us-east-1',
+  'us-west-2',
+  'us-east-2',
+  'eu-west-1',
+  'eu-central-1',
+  'eu-west-2',
+  'eu-west-3',
+  'ap-northeast-1',
+  'ap-southeast-1',
+  'ap-southeast-2',
+  'ap-south-1',
+  'ca-central-1',
+  'sa-east-1',
+];
+
 // Where a kind's "Add model" typeahead looks: the shared OpenRouter
 // catalog, the instance's own key-fetched vendor catalog (Anthropic,
-// OpenAI, Gemini, Fireworks), NEAR AI's or TrustedRouter's public model
-// list, or the self-hosted server's live model list
+// OpenAI, Gemini, Bedrock, Fireworks), NEAR AI's or TrustedRouter's public
+// model list, or the self-hosted server's live model list
 export type InferenceCatalogSource =
   | 'openrouter' | 'fireworks' | 'nearai' | 'trustedrouter'
-  | 'anthropic' | 'openai' | 'gemini' | 'server';
+  | 'anthropic' | 'openai' | 'gemini' | 'bedrock' | 'server';
 
 // Catalogs read with the instance's own key (the typeahead waits for a
 // saved key)
 export const KEY_FETCHED_CATALOGS: ReadonlySet<InferenceCatalogSource> = new Set([
-  'fireworks', 'anthropic', 'openai', 'gemini',
+  'fireworks', 'anthropic', 'openai', 'gemini', 'bedrock',
 ]);
 
 export interface InferenceInstanceKind {
@@ -3142,6 +3162,8 @@ export interface InferenceQuickSetupRequest {
   // Self-hosted kind only
   base_url?: string;
   api_type?: string;
+  // Regional cloud providers only (Amazon Bedrock)
+  region?: string;
 }
 
 export interface InferenceQuickSetupResult {
@@ -3181,6 +3203,8 @@ export interface InferenceInstanceUpdate {
   // Self-hosted endpoints only
   base_url?: string;
   api_type?: string;
+  // Regional cloud providers only (Amazon Bedrock)
+  region?: string;
   // Full replacement of the model list (wire ids), in display order; the
   // optional name / context_length override the stored snapshot
   models?: { id: string; enabled: boolean; name?: string; context_length?: number }[];

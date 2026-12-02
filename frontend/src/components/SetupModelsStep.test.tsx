@@ -21,6 +21,7 @@ const DEFAULTS: SetupInferenceDefaults = {
   llm_configured: false,
   kinds: [
     { kind: 'anthropic', label: 'Anthropic', endpoint: false, catalog: 'anthropic', hint: 'sk-ant-...', key_required: true },
+    { kind: 'bedrock', label: 'Amazon Bedrock', endpoint: false, catalog: 'bedrock', hint: 'ABSK...', key_required: true },
     { kind: 'local', label: 'Self-hosted', endpoint: true, catalog: 'server', hint: 'optional', key_required: false },
   ],
   api_types: [
@@ -87,6 +88,27 @@ describe('SetupModelsStep', () => {
     await vi.waitFor(() => expect(onOutcome).toHaveBeenCalledWith({
       kind: 'provider', label: 'Anthropic', added: 0, ok: false, error: '401 invalid x-api-key',
     }));
+  });
+
+  it('sends an AWS region and API key for Amazon Bedrock', async () => {
+    const { onOutcome } = setup();
+    fireEvent.click(screen.getByRole('button', { name: /Connect a provider with an API key/ }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Amazon Bedrock' }));
+    fireEvent.change(screen.getByLabelText('AWS region'), { target: { value: 'us-west-2' } });
+    fireEvent.change(screen.getByLabelText('Amazon Bedrock API key'), { target: { value: 'ABSK-tok' } });
+    mocks.setupConnectProvider.mockResolvedValue({
+      instance: { id: 'bedrock', kind: 'bedrock', label: 'Amazon Bedrock' },
+      added: ['bedrock:us.amazon.nova-pro-v1:0'],
+      check: { model: 'bedrock:us.amazon.nova-pro-v1:0', ok: true, error: null, checked_at: 'now' },
+      catalog_error: null,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    await vi.waitFor(() => expect(onOutcome).toHaveBeenCalledWith({
+      kind: 'provider', label: 'Amazon Bedrock', added: 1, ok: true, error: null,
+    }));
+    expect(mocks.setupConnectProvider).toHaveBeenCalledWith({
+      token: 'tok', kind: 'bedrock', api_key: 'ABSK-tok', region: 'us-west-2',
+    });
   });
 
   it('sends a self-hosted server URL and API type', async () => {

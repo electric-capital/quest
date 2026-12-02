@@ -1,0 +1,493 @@
+"""Cached Amazon Bedrock model catalog for the ``bedrock`` instance kind.
+
+Queries the regional Amazon Bedrock control plane
+(``https://bedrock.<region>.amazonaws.com``) with the instance's Bedrock API
+key (``Authorization: Bearer <key>``):
+
+- ``GET /foundation-models?byOutputModality=TEXT`` for foundation model
+  metadata (provider, modalities, streaming support, lifecycle, inference
+  types). Bare foundation model ids are included only when ``ON_DEMAND`` is
+  in ``inferenceTypesSupported`` -- newer models that are
+  ``INFERENCE_PROFILE``-only cannot be called by their bare id.
+- ``GET /inference-profiles?maxResults=100`` (paginated via ``nextToken``)
+  for active system-defined cross-region inference profiles (e.g.
+  ``us.anthropic.claude-sonnet-4-5-20250929-v1:0``,
+  ``global.anthropic.claude-opus-4-6-v1``) and application profiles.
+
+Each endpoint is queried best-effort when the other succeeds so an IAM policy
+allowing only one of the two still populates the typeahead; if both fail the
+primary :class:`CatalogError` is raised.
+
+Metadata enrichment: Anthropic Claude ids are matched against
+``MODEL_REGISTRY`` in ``chat/llm/config.py`` (reusing its limits, thinking
+levels and list prices); other widely used Bedrock families (Amazon Nova,
+older Claude 3.5/3.7/4.x, DeepSeek, Llama, GPT-OSS) pull limits and list
+prices from :data:`KNOWN_MODELS`. Unlisted models stay addable with Bedrock's
+own display name and conservative defaults ("no estimate" in cost reports).
+
+Cached per region inside ``data/bedrock_catalog.json``
+(:data:`BEDROCK_CATALOG_FILE`) for 24 hours, with stale-on-failure
+degradation mirroring :mod:`chat.llm.catalog_cache`.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+import urllib.parse
+
+from chat.llm.catalog_cache import (
+    CATALOG_TTL_SECONDS,
+    CatalogError,
+    get_json,
+    validate_cached_entry,
+    write_cache,
+)
+from config.inference_providers import DEFAULT_BEDROCK_REGION, normalize_aws_region
+from config.paths import BEDROCK_CATALOG_FILE
+
+logger = logging.getLogger(__name__)
+
+PAGE_SIZE = 100
+MAX_PAGES = 20
+
+# Geographic routing prefixes on Bedrock system-defined inference profile ids
+# (e.g. ``us.anthropic.claude-...``, ``global.amazon.nova-...``).
+_GEO_PREFIX_RE = re.compile(r"^(?:global|us-gov|us|eu|apac|jp|au|ca|uk)\.")
+# Trailing Bedrock model version suffix (``-v1:0``, ``-v2:0``, ``-v1``).
+_VERSION_SUFFIX_RE = re.compile(r"-v\d+(?::\d+)?$")
+# Trailing 8-digit release date (``-20250929``) before the version suffix.
+_DATE_SUFFIX_RE = re.compile(r"-\d{8}$")
+
+# Limits ($/1M tokens, context / output in tokens) for popular Bedrock models
+# not covered by the Vertex MODEL_REGISTRY. Checked against AWS Bedrock
+# on-demand pricing (us-east-1).
+_NOVA_REASONING = {
+    "supported_efforts": ["low", "medium", "high"],
+    "mandatory": False,
+    "default_effort": "none",
+    "default_enabled": False,
+}
+KNOWN_MODELS: dict[str, dict] = {
+    "anthropic.claude-opus-4-5": {
+        "context_length": 200_000, "max_completion_tokens": 64_000,
+        "pricing": {"prompt": 5.00, "completion": 25.00, "cache_read": 0.50},
+    },
+    "anthropic.claude-sonnet-4-5": {
+        "context_length": 200_000, "max_completion_tokens": 64_000,
+        "pricing": {"prompt": 3.00, "completion": 15.00, "cache_read": 0.30},
+    },
+    "anthropic.claude-opus-4-1": {
+        "context_length": 200_000, "max_completion_tokens": 32_000,
+        "pricing": {"prompt": 15.00, "completion": 75.00, "cache_read": 1.50},
+    },
+    "anthropic.claude-opus-4": {
+        "context_length": 200_000, "max_completion_tokens": 32_000,
+        "pricing": {"prompt": 15.00, "completion": 75.00, "cache_read": 1.50},
+    },
+    "anthropic.claude-sonnet-4": {
+        "context_length": 200_000, "max_completion_tokens": 64_000,
+        "pricing": {"prompt": 3.00, "completion": 15.00, "cache_read": 0.30},
+    },
+    "anthropic.claude-3-7-sonnet": {
+        "context_length": 200_000, "max_completion_tokens": 64_000,
+        "pricing": {"prompt": 3.00, "completion": 15.00, "cache_read": 0.30},
+    },
+    "anthropic.claude-3-5-sonnet": {
+        "context_length": 200_000, "max_completion_tokens": 8_192,
+        "pricing": {"prompt": 3.00, "completion": 15.00, "cache_read": 0.30},
+    },
+    "anthropic.claude-3-5-haiku": {
+        "context_length": 200_000, "max_completion_tokens": 8_192,
+        "pricing": {"prompt": 0.80, "completion": 4.00, "cache_read": 0.08},
+    },
+    "amazon.nova-premier": {
+        "context_length": 1_000_000, "max_completion_tokens": 32_000,
+        "pricing": {"prompt": 2.50, "completion": 12.50},
+    },
+    "amazon.nova-2-lite": {
+        "context_length": 1_000_000, "max_completion_tokens": 64_000,
+        "pricing": {"prompt": 0.30, "completion": 2.50},
+        "reasoning": _NOVA_REASONING,
+    },
+    "amazon.nova-pro": {
+        "context_length": 300_000, "max_completion_tokens": 10_000,
+        "pricing": {"prompt": 0.80, "completion": 3.20, "cache_read": 0.20},
+    },
+    "amazon.nova-lite": {
+        "context_length": 300_000, "max_completion_tokens": 10_000,
+        "pricing": {"prompt": 0.06, "completion": 0.24, "cache_read": 0.015},
+    },
+    "amazon.nova-micro": {
+        "context_length": 128_000, "max_completion_tokens": 10_000,
+        "pricing": {"prompt": 0.035, "completion": 0.14, "cache_read": 0.00875},
+    },
+    "deepseek.r1": {
+        "context_length": 128_000, "max_completion_tokens": 32_768,
+        "pricing": {"prompt": 1.35, "completion": 5.40},
+    },
+    "deepseek.v3": {
+        "context_length": 128_000, "max_completion_tokens": 32_768,
+        "pricing": {"prompt": 0.58, "completion": 1.68},
+    },
+    "meta.llama3-3-70b-instruct": {
+        "context_length": 128_000, "max_completion_tokens": 8_192,
+        "pricing": {"prompt": 0.72, "completion": 0.72},
+    },
+    "openai.gpt-oss-120b": {
+        "context_length": 128_000, "max_completion_tokens": 32_768,
+        "pricing": {"prompt": 0.15, "completion": 0.60},
+    },
+    "openai.gpt-oss-20b": {
+        "context_length": 128_000, "max_completion_tokens": 32_768,
+        "pricing": {"prompt": 0.07, "completion": 0.30},
+    },
+}
+
+_SUGGESTIONS_LIMIT = 4
+
+
+def canonical_bedrock_model_id(wire_id: str) -> str:
+    """Strip a geo inference-profile prefix (``us.`` / ``global.`` / ``eu.``)."""
+    return _GEO_PREFIX_RE.sub("", wire_id.strip())
+
+
+def family_of(wire_id: str) -> str:
+    """Reduce a Bedrock id to its undated, unversioned family key.
+
+    ``us.anthropic.claude-sonnet-4-5-20250929-v1:0`` ->
+    ``anthropic.claude-sonnet-4-5``.
+    """
+    base = canonical_bedrock_model_id(wire_id)
+    base = _VERSION_SUFFIX_RE.sub("", base)
+    return _DATE_SUFFIX_RE.sub("", base)
+
+
+def _foundation_model_id_from_arn(arn: str) -> str:
+    """Extract ``anthropic.claude-...`` from a foundation-model ARN."""
+    if not isinstance(arn, str):
+        return ""
+    marker = "foundation-model/"
+    idx = arn.find(marker)
+    return arn[idx + len(marker):].strip() if idx != -1 else ""
+
+
+def _enrich_metadata(
+    wire_id: str,
+    name: str,
+    *,
+    input_modalities: list[str] | None,
+    detail_bits: list[str],
+) -> dict:
+    """Build one OpenRouter-shaped catalog row enriched from MODEL_REGISTRY
+    (for Claude models) or :data:`KNOWN_MODELS`."""
+    from chat.llm.config import reasoning_from_registry_entry, registry_entry_for_wire_id
+    from db.llm_pricing import static_pricing_snapshot
+
+    canonical = canonical_bedrock_model_id(wire_id)
+    family = family_of(wire_id)
+
+    capabilities = ["tools"]
+    if input_modalities and "IMAGE" in input_modalities:
+        capabilities.append("vision")
+
+    entry: dict = {
+        "id": wire_id,
+        "name": name or wire_id,
+        "context_length": None,
+        "max_completion_tokens": None,
+        "pricing": None,
+        "reasoning": None,
+        "detail": "",
+        "capabilities": capabilities,
+    }
+
+    # 1. Try matching against Vertex MODEL_REGISTRY for Anthropic Claude models
+    if canonical.startswith("anthropic."):
+        claude_wire = _VERSION_SUFFIX_RE.sub("", canonical.removeprefix("anthropic."))
+        match = registry_entry_for_wire_id("anthropic", claude_wire)
+        if match is not None:
+            registry_id, registry = match
+            entry["registry_id"] = registry_id
+            entry["context_length"] = registry.get("max_input_tokens")
+            entry["max_completion_tokens"] = registry.get("max_output_tokens")
+            entry["pricing"] = static_pricing_snapshot("anthropic", registry_id)
+            entry["reasoning"] = reasoning_from_registry_entry(registry)
+            if "vision" not in capabilities:
+                capabilities.append("vision")
+            if entry["reasoning"]:
+                detail_bits.append("thinking")
+            entry["detail"] = " · ".join(b for b in detail_bits if b)
+            return entry
+
+    # 2. Fall back to hand-maintained KNOWN_MODELS
+    known = KNOWN_MODELS.get(family)
+    if known is not None:
+        entry["context_length"] = known.get("context_length")
+        entry["max_completion_tokens"] = known.get("max_completion_tokens")
+        if known.get("pricing"):
+            entry["pricing"] = dict(known["pricing"])
+        if known.get("reasoning"):
+            entry["reasoning"] = dict(known["reasoning"])
+            detail_bits.append("reasoning")
+    entry["detail"] = " · ".join(b for b in detail_bits if b)
+    return entry
+
+
+def _is_chat_foundation_model(summary: dict) -> bool:
+    """True when a foundation model supports streaming text chat."""
+    if not isinstance(summary, dict):
+        return False
+    if not isinstance(summary.get("modelId"), str) or not summary["modelId"].strip():
+        return False
+    lifecycle = summary.get("modelLifecycle")
+    if isinstance(lifecycle, dict):
+        status = str(lifecycle.get("status") or "").upper()
+        if status and status not in ("ACTIVE",):
+            return False
+    if summary.get("responseStreamingSupported") is False:
+        return False
+    inputs = summary.get("inputModalities")
+    if isinstance(inputs, list) and inputs and "TEXT" not in inputs:
+        return False
+    outputs = summary.get("outputModalities")
+    if isinstance(outputs, list) and outputs and "TEXT" not in outputs:
+        return False
+    return True
+
+
+def _fetch_foundation_models(region: str, headers: dict[str, str]) -> list[dict]:
+    url = f"https://bedrock.{region}.amazonaws.com/foundation-models?byOutputModality=TEXT"
+    payload = get_json(url, headers, label="Amazon Bedrock")
+    summaries = payload.get("modelSummaries") if isinstance(payload, dict) else None
+    if not isinstance(summaries, list):
+        raise CatalogError("Unexpected Bedrock foundation-models response shape")
+    return summaries
+
+
+def _fetch_inference_profiles(region: str, headers: dict[str, str]) -> list[dict]:
+    base_url = f"https://bedrock.{region}.amazonaws.com/inference-profiles"
+    profiles: list[dict] = []
+    next_token: str | None = None
+    for _ in range(MAX_PAGES):
+        query: dict = {"maxResults": PAGE_SIZE}
+        if next_token:
+            query["nextToken"] = next_token
+        url = f"{base_url}?{urllib.parse.urlencode(query)}"
+        payload = get_json(url, headers, label="Amazon Bedrock")
+        summaries = payload.get("inferenceProfileSummaries") if isinstance(payload, dict) else None
+        if not isinstance(summaries, list):
+            raise CatalogError("Unexpected Bedrock inference-profiles response shape")
+        profiles.extend(summaries)
+        token = payload.get("nextToken")
+        if not isinstance(token, str) or not token:
+            break
+        next_token = token
+    return profiles
+
+
+def fetch_catalog(api_key: str, region: str = DEFAULT_BEDROCK_REGION) -> list[dict]:
+    """Download and normalize callable Bedrock chat models for ``region``."""
+    if not api_key:
+        raise CatalogError("No API key saved yet.")
+    clean_region = normalize_aws_region(region)
+    if clean_region is None:
+        raise CatalogError(f"Invalid AWS region: {region!r}")
+
+    headers = {"Authorization": f"Bearer {api_key}"}
+    fm_error: CatalogError | None = None
+    ip_error: CatalogError | None = None
+    fm_summaries: list[dict] = []
+    ip_summaries: list[dict] = []
+
+    try:
+        fm_summaries = _fetch_foundation_models(clean_region, headers)
+    except CatalogError as exc:
+        fm_error = exc
+
+    try:
+        ip_summaries = _fetch_inference_profiles(clean_region, headers)
+    except CatalogError as exc:
+        ip_error = exc
+
+    if fm_error is not None and ip_error is not None:
+        raise fm_error
+
+    fm_by_id: dict[str, dict] = {}
+    for summary in fm_summaries:
+        if isinstance(summary, dict) and isinstance(summary.get("modelId"), str):
+            fm_by_id[summary["modelId"].strip()] = summary
+
+    models: list[dict] = []
+    seen: set[str] = set()
+
+    # 1. Active inference profiles first (required for most modern Bedrock models)
+    for profile in ip_summaries:
+        if not isinstance(profile, dict):
+            continue
+        status = str(profile.get("status") or "").upper()
+        if status and status != "ACTIVE":
+            continue
+        profile_id = profile.get("inferenceProfileId")
+        if not isinstance(profile_id, str) or not profile_id.strip():
+            continue
+        profile_id = profile_id.strip()
+        if profile_id in seen:
+            continue
+
+        underlying_id = ""
+        for model_ref in profile.get("models") or []:
+            if isinstance(model_ref, dict):
+                underlying_id = _foundation_model_id_from_arn(model_ref.get("modelArn", ""))
+                if underlying_id:
+                    break
+        underlying = fm_by_id.get(underlying_id) if underlying_id else None
+        if underlying is not None and not _is_chat_foundation_model(underlying):
+            continue
+
+        seen.add(profile_id)
+        name = (profile.get("inferenceProfileName") or "").strip() or profile_id
+        detail_bits = ["inference profile"]
+        if underlying and underlying.get("providerName"):
+            detail_bits.append(str(underlying["providerName"]))
+        models.append(_enrich_metadata(
+            profile_id,
+            name,
+            input_modalities=(underlying or {}).get("inputModalities"),
+            detail_bits=detail_bits,
+        ))
+
+    # 2. Directly callable ON_DEMAND foundation models
+    for summary in fm_summaries:
+        if not _is_chat_foundation_model(summary):
+            continue
+        inference_types = summary.get("inferenceTypesSupported")
+        if isinstance(inference_types, list) and "ON_DEMAND" not in inference_types:
+            continue
+        model_id = summary["modelId"].strip()
+        if model_id in seen:
+            continue
+        seen.add(model_id)
+        provider_name = str(summary.get("providerName") or "").strip()
+        model_name = str(summary.get("modelName") or "").strip()
+        if provider_name and model_name and not model_name.lower().startswith(provider_name.lower()):
+            display = f"{provider_name} {model_name}"
+        else:
+            display = model_name or model_id
+        detail_bits = [provider_name] if provider_name else []
+        models.append(_enrich_metadata(
+            model_id,
+            display,
+            input_modalities=summary.get("inputModalities"),
+            detail_bits=detail_bits,
+        ))
+
+    if not models:
+        raise CatalogError("Bedrock returned no callable chat models for this region")
+
+    known_order = {family: idx for idx, family in enumerate(KNOWN_MODELS)}
+
+    def _sort_key(model: dict):
+        wire = model["id"]
+        has_registry = "registry_id" in model
+        fam = family_of(wire)
+        is_known = fam in known_order
+        is_profile = bool(_GEO_PREFIX_RE.match(wire))
+        return (
+            not has_registry,
+            not is_known,
+            not is_profile,
+            known_order.get(fam, 0),
+            wire,
+        )
+
+    models.sort(key=_sort_key)
+    return models
+
+
+# ---------------------------------------------------------------------------
+# Per-region cache (stored inside BEDROCK_CATALOG_FILE)
+# ---------------------------------------------------------------------------
+
+def _read_regions_cache() -> dict[str, dict]:
+    try:
+        with open(BEDROCK_CATALOG_FILE, "r") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, json.JSONDecodeError):
+        logger.warning("Unreadable Amazon Bedrock catalog cache: %s", BEDROCK_CATALOG_FILE)
+        return {}
+    raw_regions = data.get("regions") if isinstance(data, dict) else None
+    if not isinstance(raw_regions, dict):
+        return {}
+    cleaned: dict[str, dict] = {}
+    for region, bucket in raw_regions.items():
+        if not isinstance(bucket, dict):
+            continue
+        fetched_at = bucket.get("fetched_at")
+        raw_models = bucket.get("models")
+        if not isinstance(fetched_at, (int, float)) or not isinstance(raw_models, list):
+            continue
+        models = [m for m in (validate_cached_entry(x) for x in raw_models) if m]
+        cleaned[region] = {"fetched_at": float(fetched_at), "models": models}
+    return cleaned
+
+
+def get_catalog(
+    api_key: str | None,
+    region: str = DEFAULT_BEDROCK_REGION,
+    refresh: bool = False,
+) -> dict:
+    """``{"models", "fetched_at", "stale", "error"}`` for ``region`` (blocking)."""
+    clean_region = normalize_aws_region(region) or DEFAULT_BEDROCK_REGION
+    regions = _read_regions_cache()
+    cached = regions.get(clean_region)
+    fresh = (
+        cached is not None
+        and (time.time() - cached["fetched_at"]) < CATALOG_TTL_SECONDS
+    )
+    if fresh and not refresh:
+        return {**cached, "stale": False, "error": None}
+    try:
+        models = fetch_catalog(api_key or "", region=clean_region)
+    except CatalogError as exc:
+        error = str(exc) or exc.__class__.__name__
+        logger.warning("Amazon Bedrock catalog fetch failed (%s): %s", clean_region, error)
+        if cached is None:
+            return {"fetched_at": None, "models": [], "stale": True, "error": error}
+        return {**cached, "stale": True, "error": error}
+    bucket = {"fetched_at": time.time(), "models": models}
+    regions[clean_region] = bucket
+    try:
+        write_cache(BEDROCK_CATALOG_FILE, {"regions": regions})
+    except OSError:
+        logger.warning("Failed to write Amazon Bedrock catalog cache", exc_info=True)
+    return {**bucket, "stale": False, "error": None}
+
+
+def suggested_wire_ids(models: list[dict]) -> list[str]:
+    """Quick-setup picks for a new Bedrock instance: up to four well-known
+    models (registry-matched non-deprecated Claude models first, then
+    :data:`KNOWN_MODELS`), deduplicated by underlying model family so we
+    never add both ``us.`` and ``global.`` for the same model."""
+    from chat.llm.config import MODEL_REGISTRY
+
+    picked: list[str] = []
+    seen_families: set[str] = set()
+    for model in models:
+        registry_id = model.get("registry_id")
+        if registry_id and MODEL_REGISTRY.get(registry_id, {}).get("deprecated"):
+            continue
+        fam = family_of(model["id"])
+        if not registry_id and fam not in KNOWN_MODELS:
+            continue
+        if fam in seen_families:
+            continue
+        seen_families.add(fam)
+        picked.append(model["id"])
+        if len(picked) >= _SUGGESTIONS_LIMIT:
+            break
+    return picked
