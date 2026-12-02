@@ -31,6 +31,7 @@ import {
   formatDateRange,
 } from '../utils/usageReport';
 import type { MetricKind } from '../utils/usageReport';
+import './ReportDateRange.css';
 import './TotalUsageReport.css';
 
 const GRANULARITIES: { key: AdminUsageGranularity; label: string }[] = [

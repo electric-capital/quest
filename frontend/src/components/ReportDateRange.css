@@ -10,6 +10,15 @@
   font-size: 0.6875rem;
   padding: 0.125rem 0.25rem;
   cursor: pointer;
+  color-scheme: dark;
+}
+
+/* Native option lists composite translucent select backgrounds over a light
+   canvas while inheriting the light text color; give them an opaque dark
+   surface matching the always-dark System Reports chrome. */
+.report-range-select option {
+  background-color: #282828;
+  color: rgba(255, 255, 255, 0.9);
 }
 
 .report-custom-range {

@@ -35,6 +35,7 @@
   flex: 1;
   display: flex;
   min-height: 0;
+  color-scheme: dark;
 }
 
 .admin-system-reports-nav {
