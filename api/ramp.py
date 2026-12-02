@@ -13,16 +13,14 @@ pattern as ``plugins/twitter/upstream.py``) and the registry entry sets
 """
 
 import logging
-from datetime import datetime, timezone
 
 from fastapi import HTTPException
+
+from config.oauth_tokens import token_expires_within
 
 logger = logging.getLogger(__name__)
 
 RAMP_API_BASE = "https://api.ramp.com"
-
-# Safety margin: refresh the token if it expires within 5 minutes
-_REFRESH_MARGIN_SECONDS = 300
 
 
 async def get_ramp_token(user: dict) -> str:
@@ -51,20 +49,10 @@ async def get_ramp_token(user: dict) -> str:
             },
         )
 
-    expires_at_str = ramp_oauth.get("expires_at")
-    if expires_at_str:
-        try:
-            expires_at = datetime.fromisoformat(expires_at_str)
-            # Make timezone-aware if not already
-            if expires_at.tzinfo is None:
-                expires_at = expires_at.replace(tzinfo=timezone.utc)
-            now = datetime.now(timezone.utc)
-            if (expires_at - now).total_seconds() < _REFRESH_MARGIN_SECONDS:
-                # Token is expired or will expire soon — refresh it
-                from auth.ramp import refresh_ramp_token
-                return await refresh_ramp_token(user)
-        except (ValueError, TypeError):
-            pass  # If we can't parse the expiry, proceed and try the existing token
+    if token_expires_within(ramp_oauth, missing_means_expired=False):
+        # Token is expired or will expire soon — refresh it (serialized per user)
+        from auth.ramp import refresh_ramp_token
+        return await refresh_ramp_token(user)
 
     return ramp_oauth["access_token"]
 

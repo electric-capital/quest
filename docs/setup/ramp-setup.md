@@ -38,7 +38,7 @@ Read-only access is additionally enforced app-side by the `allowed_endpoints` re
 - **Per-user tokens** stored as the `ramp_oauth` JSON column in the `users` table, managed via `db/user_store.py`
 - Fields stored: `access_token`, `refresh_token`, `expires_at`, `scope`, `token_type`, `authorized_at`
 - Access tokens expire; `get_ramp_token()` in `api/ramp.py` refreshes when the token is within 5 minutes of expiry, and the `authed_get` entry sets `retry_on_401` as a backstop
-- Ramp **rotates refresh tokens on every use**: `refresh_ramp_token()` persists the new refresh token immediately; a lost rotation permanently breaks the connection (the user must reconnect)
+- Ramp **rotates refresh tokens on every use**: `refresh_ramp_token()` serializes concurrent refreshes per user under an `asyncio.Lock` (re-checking the stored token before refreshing) and persists the new refresh token immediately; a lost rotation permanently breaks the connection (the user must reconnect)
 - No shared bot token -- all API access is per-user
 
 On connect/disconnect, `invalidate_user_sessions()` is called so the next conversation picks up the changed skill availability.
