@@ -29,6 +29,7 @@ import json
 import struct
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zlib
 
@@ -553,8 +554,9 @@ def test_bedrock_missing_key_raises_clear_error():
 def test_bedrock_catalog_merges_profiles_and_foundation_models(monkeypatch):
     def handler(url, headers):
         assert headers["authorization"] == "Bearer ABSK-key"
-        if "/foundation-models" in url:
-            assert "bedrock.us-east-1.amazonaws.com" in url
+        parsed = urllib.parse.urlparse(url)
+        assert parsed.scheme == "https" and parsed.hostname == "bedrock.us-east-1.amazonaws.com"
+        if parsed.path == "/foundation-models":
             return {"modelSummaries": [
                 {
                     "modelId": "anthropic.claude-sonnet-5-5-20260928-v1:0",
@@ -673,9 +675,10 @@ def test_bedrock_catalog_merges_profiles_and_foundation_models(monkeypatch):
 def test_bedrock_catalog_partial_iam_and_per_region_cache(monkeypatch):
     # Partial IAM: /inference-profiles returns 403, /foundation-models still populates catalog
     def handler(url, headers):
-        if "/inference-profiles" in url:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.path == "/inference-profiles":
             raise _http_error(403, "AccessDeniedException")
-        region = "eu-west-1" if "eu-west-1" in url else "us-east-1"
+        region = "eu-west-1" if parsed.hostname == "bedrock.eu-west-1.amazonaws.com" else "us-east-1"
         return {"modelSummaries": [{
             "modelId": f"amazon.nova-lite-v1:0",
             "modelName": f"Nova Lite ({region})",
