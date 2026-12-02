@@ -280,3 +280,228 @@ class TestGetRampToken:
             new=AsyncMock(side_effect=failure),
         ):
             assert _run(_load_ramp_credentials(user)) is None
+
+
+# ---------------------------------------------------------------------------
+# Tests: serialized rotating-token refresh and revocation
+# ---------------------------------------------------------------------------
+
+class TestRefreshRampTokenSerialization:
+    """Concurrent Ramp token refreshes serialize per user so single-use
+    rotating refresh tokens are never submitted twice."""
+
+    @staticmethod
+    def _single_use_ramp_endpoint(valid_refresh_tokens: set[str]):
+        """Fake httpx.AsyncClient that simulates Ramp's rotating single-use
+        refresh tokens: submitting an already-consumed refresh token fails
+        with HTTP 400 invalid_grant."""
+        from unittest.mock import MagicMock
+
+        calls: list[dict] = []
+
+        async def fake_post(url, **kwargs):
+            calls.append({"url": url, **kwargs})
+            # Yield so concurrent coroutines pile up on the lock if serialized,
+            # or overlap on the HTTP call if not.
+            await asyncio.sleep(0.02)
+            token = (kwargs.get("data") or {}).get("refresh_token")
+            resp = MagicMock()
+            if token not in valid_refresh_tokens:
+                resp.status_code = 400
+                resp.text = '{"error": "invalid_grant"}'
+                resp.json = MagicMock(return_value={"error": "invalid_grant"})
+                return resp
+            valid_refresh_tokens.remove(token)
+            new_refresh = f"{token}_rotated_{len(calls)}"
+            valid_refresh_tokens.add(new_refresh)
+            body = {
+                "access_token": f"access_for_{token}",
+                "refresh_token": new_refresh,
+                "expires_in": 3600,
+            }
+            resp.status_code = 200
+            resp.text = json.dumps(body)
+            resp.json = MagicMock(return_value=body)
+            return resp
+
+        client = MagicMock()
+        client.post = AsyncMock(side_effect=fake_post)
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=client)
+        ctx.__aexit__ = AsyncMock(return_value=None)
+        return ctx, calls
+
+    def test_concurrent_refresh_same_user_dict_issues_one_http_request(self, isolated_db):
+        import uuid
+        import auth.ramp as ramp_auth
+        import db.user_store as user_store
+
+        email = f"ramp-same-{uuid.uuid4().hex}@example.com"
+        user = _run(user_store.create_user(
+            email=email, name="Ramp User", api_key=f"k-{uuid.uuid4().hex}",
+        ))
+        expired_oauth = {
+            "access_token": "ramp_old_access",
+            "refresh_token": "ramp_single_use_r1",
+            "expires_at": _future_iso(-60),
+        }
+        user = _run(user_store.update_user_field(email, ramp_oauth=expired_oauth))
+
+        ctx, calls = self._single_use_ramp_endpoint({"ramp_single_use_r1"})
+
+        async def _both():
+            return await asyncio.gather(
+                get_ramp_token(user),
+                get_ramp_token(user),
+            )
+
+        with patch.object(ramp_auth.httpx, "AsyncClient", return_value=ctx), patch.object(
+            ramp_auth,
+            "load_ramp_client_config",
+            return_value={"client_id": "cid", "client_secret": "csec"},
+        ):
+            tokens = _run(_both())
+
+        assert tokens == ["access_for_ramp_single_use_r1", "access_for_ramp_single_use_r1"]
+        assert len(calls) == 1
+        assert calls[0]["url"] == ramp_auth.RAMP_TOKEN_URL
+        assert calls[0]["data"]["refresh_token"] == "ramp_single_use_r1"
+
+        stored = _run(user_store.get_user_by_email(email))
+        assert stored["ramp_oauth"]["access_token"] == "access_for_ramp_single_use_r1"
+        assert stored["ramp_oauth"]["refresh_token"] == "ramp_single_use_r1_rotated_1"
+        assert user["ramp_oauth"] == stored["ramp_oauth"]
+
+    def test_concurrent_refresh_separate_user_dicts_issues_one_http_request(self, isolated_db):
+        """Parallel sub-agents or concurrent HTTP requests hold distinct user
+        dicts for the same account; the waiter must re-read the freshly rotated
+        token from SQLite instead of double-refreshing."""
+        import uuid
+        import auth.ramp as ramp_auth
+        import db.user_store as user_store
+
+        email = f"ramp-sep-{uuid.uuid4().hex}@example.com"
+        _run(user_store.create_user(
+            email=email, name="Ramp User", api_key=f"k-{uuid.uuid4().hex}",
+        ))
+        expired_oauth = {
+            "access_token": "ramp_old_access",
+            "refresh_token": "ramp_single_use_r2",
+            "expires_at": _future_iso(-60),
+        }
+        _run(user_store.update_user_field(email, ramp_oauth=expired_oauth))
+        user_a = _run(user_store.get_user_by_email(email))
+        user_b = _run(user_store.get_user_by_email(email))
+        assert user_a is not user_b
+
+        ctx, calls = self._single_use_ramp_endpoint({"ramp_single_use_r2"})
+
+        async def _both():
+            return await asyncio.gather(
+                ramp_auth.refresh_ramp_token(user_a),
+                ramp_auth.refresh_ramp_token(user_b),
+            )
+
+        with patch.object(ramp_auth.httpx, "AsyncClient", return_value=ctx), patch.object(
+            ramp_auth,
+            "load_ramp_client_config",
+            return_value={"client_id": "cid", "client_secret": "csec"},
+        ):
+            tokens = _run(_both())
+
+        assert tokens == ["access_for_ramp_single_use_r2", "access_for_ramp_single_use_r2"]
+        assert len(calls) == 1
+        assert user_a["ramp_oauth"]["access_token"] == "access_for_ramp_single_use_r2"
+        assert user_b["ramp_oauth"]["access_token"] == "access_for_ramp_single_use_r2"
+        assert user_b["ramp_oauth"]["refresh_token"] == "ramp_single_use_r2_rotated_1"
+
+    def test_concurrent_refreshes_for_different_users_are_independent(self, isolated_db):
+        import uuid
+        import auth.ramp as ramp_auth
+        import db.user_store as user_store
+
+        email_1 = f"ramp-u1-{uuid.uuid4().hex}@example.com"
+        email_2 = f"ramp-u2-{uuid.uuid4().hex}@example.com"
+        _run(user_store.create_user(email=email_1, name="U1", api_key=f"k-{uuid.uuid4().hex}"))
+        _run(user_store.create_user(email=email_2, name="U2", api_key=f"k-{uuid.uuid4().hex}"))
+        u1 = _run(user_store.update_user_field(email_1, ramp_oauth={
+            "access_token": "old_1", "refresh_token": "r_u1", "expires_at": _future_iso(-60),
+        }))
+        u2 = _run(user_store.update_user_field(email_2, ramp_oauth={
+            "access_token": "old_2", "refresh_token": "r_u2", "expires_at": _future_iso(-60),
+        }))
+
+        ctx, calls = self._single_use_ramp_endpoint({"r_u1", "r_u2"})
+
+        async def _both():
+            return await asyncio.gather(
+                ramp_auth.refresh_ramp_token(u1),
+                ramp_auth.refresh_ramp_token(u2),
+            )
+
+        with patch.object(ramp_auth.httpx, "AsyncClient", return_value=ctx), patch.object(
+            ramp_auth,
+            "load_ramp_client_config",
+            return_value={"client_id": "cid", "client_secret": "csec"},
+        ):
+            t1, t2 = _run(_both())
+
+        assert t1 == "access_for_r_u1"
+        assert t2 == "access_for_r_u2"
+        assert len(calls) == 2
+
+    def test_refresh_raises_401_without_http_if_disconnected_in_db(self, isolated_db):
+        import uuid
+        import auth.ramp as ramp_auth
+        import db.user_store as user_store
+
+        email = f"ramp-disc-{uuid.uuid4().hex}@example.com"
+        _run(user_store.create_user(email=email, name="D", api_key=f"k-{uuid.uuid4().hex}"))
+        stale_user = _run(user_store.update_user_field(email, ramp_oauth={
+            "access_token": "old", "refresh_token": "r_old", "expires_at": _future_iso(-60),
+        }))
+        # User disconnects Ramp before the stale dict triggers a refresh.
+        _run(user_store.remove_user_fields(email, ["ramp_oauth"]))
+
+        ctx, calls = self._single_use_ramp_endpoint({"r_old"})
+
+        with patch.object(ramp_auth.httpx, "AsyncClient", return_value=ctx), patch.object(
+            ramp_auth,
+            "load_ramp_client_config",
+            return_value={"client_id": "cid", "client_secret": "csec"},
+        ):
+            with pytest.raises(HTTPException) as exc_info:
+                _run(ramp_auth.refresh_ramp_token(stale_user))
+
+        assert exc_info.value.status_code == 401
+        assert exc_info.value.detail["error"] == "ramp_token_expired"
+        assert calls == []
+        assert "ramp_oauth" not in stale_user
+        assert "ramp_oauth" not in _run(user_store.get_user_by_email(email))
+
+    def test_revoke_ramp_token_never_raises_or_logs_secrets(self, caplog):
+        import logging
+        from unittest.mock import MagicMock
+        import auth.ramp as ramp_auth
+
+        client = MagicMock()
+        client.post = AsyncMock(side_effect=RuntimeError("boom SECRET-RAMP-TOKEN"))
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=client)
+        ctx.__aexit__ = AsyncMock(return_value=None)
+
+        with caplog.at_level(logging.WARNING), patch.object(
+            ramp_auth.httpx, "AsyncClient", return_value=ctx,
+        ), patch.object(
+            ramp_auth,
+            "load_ramp_client_config",
+            return_value={"client_id": "cid", "client_secret": "csec"},
+        ):
+            _run(ramp_auth.revoke_ramp_token({
+                "access_token": "SECRET-RAMP-TOKEN",
+                "refresh_token": "SECRET-RAMP-REFRESH",
+            }))
+
+        assert "SECRET-RAMP-TOKEN" not in caplog.text
+        assert "SECRET-RAMP-REFRESH" not in caplog.text
+        assert "RuntimeError" in caplog.text

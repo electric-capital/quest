@@ -660,8 +660,14 @@ async def logout_and_disconnect(
         except Exception:
             pass  # Best-effort revocation
 
-    # Remove all connector tokens
-    await remove_user_fields(email, ["google_services_oauth"])
+    # Revoke Ramp OAuth token (best-effort)
+    from auth.ramp import revoke_ramp_token
+    await revoke_ramp_token(user_record.get("ramp_oauth"))
+
+    # Remove all core connector tokens stored on the users table
+    await remove_user_fields(
+        email, ["google_services_oauth", "airtable_token", "ramp_oauth"]
+    )
 
     # Remove per-user plugin service credentials (user_service_credentials
     # rows, incl. the Slack and Telegram plugins' oauth rows -- the plugin
@@ -724,6 +730,10 @@ async def delete_account(
                 )
         except Exception:
             pass
+
+    # Revoke Ramp OAuth token (best-effort)
+    from auth.ramp import revoke_ramp_token
+    await revoke_ramp_token(user_record.get("ramp_oauth"))
 
     # Let each plugin revoke its stored tokens at the provider (best-effort)
     # while the credential rows still exist; delete_user() cascades them.

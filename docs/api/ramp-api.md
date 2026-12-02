@@ -16,7 +16,7 @@ The backend documentation is carried in the `system:ramp` system skill, gated on
 
 | File | Description |
 |------|-------------|
-| `auth/ramp.py` | OAuth flow: `GET /auth/ramp` (authorize redirect with all read scopes), `GET /auth/ramp/callback` (code exchange via HTTP Basic client auth, stores `ramp_oauth`), `POST /auth/ramp/disconnect`, and `refresh_ramp_token()` (rotating-refresh-token aware; persists the new refresh token) |
+| `auth/ramp.py` | OAuth flow: `GET /auth/ramp` (authorize redirect with all read scopes), `GET /auth/ramp/callback` (code exchange via HTTP Basic client auth, stores `ramp_oauth`), `POST /auth/ramp/disconnect`, `revoke_ramp_token()` (best-effort RFC 7009 revocation at `/developer/v1/token/revoke`), and `refresh_ramp_token()` (per-user locked, double-checked against DB, persists rotated refresh tokens) |
 | `auth/config.py` | `RAMP_SCOPES` (every read scope the API offers plus `offline_access`; `cards:read_vault` excluded) and `load_ramp_client_config()` (per-service store only, no legacy fallback) |
 | `api/ramp.py` | `get_ramp_token(user)` (proactive refresh inside a 5-minute expiry margin) and `get_instructions(base_url)` for the `system:ramp` skill content |
 | `chat/gemini_api/authed_get.py` | `api.ramp.com` entry in `_SERVICE_REGISTRY` (`requires_user`, `retry_on_401`, `missing_credentials_error`, allow-list generated from `_RAMP_READ_RESOURCES` plus explicit cards patterns); `_load_ramp_credentials()` (delegates to `get_ramp_token`, returns `None` on failure) and `_inject_ramp_bearer_auth()` |
@@ -31,7 +31,8 @@ The backend documentation is carried in the `system:ramp` system skill, gated on
 - **Authorize URL:** `https://app.ramp.com/v1/authorize` (standard authorization-code; Ramp is a confidential client, so no PKCE — HTTP Basic `client_id:client_secret` authenticates the token exchange).
 - **Token URL:** `https://api.ramp.com/developer/v1/token` (also used for `grant_type=refresh_token`).
 - **Scopes:** `RAMP_SCOPES` in `auth/config.py` requests every `:read` scope grantable to a Ramp developer app plus `offline_access` (required for refresh tokens). `cards:read_vault` (full card numbers/CVVs) is deliberately excluded, and `applications:read` / `incorporation:read` / `spend_requests:read` (present in Ramp's OpenAPI spec but not enableable on apps) are omitted. The admin-created Ramp app must have all requested scopes enabled or the authorize page rejects the request.
-- **Token expiry:** Ramp access tokens expire (`expires_at` stored) and refresh tokens rotate on every refresh; `refresh_ramp_token()` persists the rotated refresh token immediately — losing it permanently breaks the connection.
+- **Token expiry:** Ramp access tokens expire (`expires_at` stored) and refresh tokens rotate on every refresh; `refresh_ramp_token()` serializes refreshes per user under an `asyncio.Lock` (with a double-checked DB re-read) and persists the rotated refresh token before releasing the lock — losing a rotation permanently breaks the connection.
+- **Revocation:** `revoke_ramp_token()` issues best-effort RFC 7009 revocation calls to `https://api.ramp.com/developer/v1/token/revoke` during Ramp disconnect, `POST /app/api/logout-and-disconnect`, and `POST /app/api/delete-account`.
 
 ## Ramp Read Access (via `authed_get`)
 

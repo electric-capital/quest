@@ -7,16 +7,20 @@ refresh_token + expires_at and ``refresh_ramp_token`` must persist the
 rotated refresh token or the user's connection is permanently broken.
 """
 
+import asyncio
 import logging
+import weakref
 from html import escape
 import urllib.parse
 from datetime import datetime, timezone, timedelta
+from typing import Any, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from db.user_store import update_user_field
+from config.oauth_tokens import token_expires_within
+from db.user_store import get_user_by_email, update_user_field
 from auth.config import COOKIE_NAME, RAMP_SCOPES, load_ramp_client_config, oauth_base_url
 from auth.oauth_state import clear_oauth_state, mint_oauth_state, verify_oauth_state
 from auth.session import forbid_impersonation, get_user_from_cookie
@@ -32,6 +36,30 @@ router = APIRouter(prefix="/auth", dependencies=[Depends(forbid_impersonation)])
 
 RAMP_AUTHORIZE_URL = "https://app.ramp.com/v1/authorize"
 RAMP_TOKEN_URL = "https://api.ramp.com/developer/v1/token"
+RAMP_REVOKE_URL = "https://api.ramp.com/developer/v1/token/revoke"
+
+_HTTP_TIMEOUT = 30.0
+_REVOKE_TIMEOUT_SECONDS = 10.0
+
+# Per-(event loop) map of user key -> asyncio.Lock so concurrent token
+# refreshes for the same user coalesce instead of submitting the same
+# single-use rotating refresh token twice, and locks never leak across loops.
+_refresh_locks_by_loop: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[Any, asyncio.Lock]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _get_refresh_lock(user: dict) -> asyncio.Lock:
+    """Return the per-user asyncio.Lock for the running event loop."""
+    loop = asyncio.get_running_loop()
+    locks = _refresh_locks_by_loop.setdefault(loop, {})
+    email = user.get("email")
+    key = email.lower() if isinstance(email, str) and email else user.get("id")
+    lock = locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        locks[key] = lock
+    return lock
 
 # Shown whenever Ramp turns a user away from the consent screen. Ramp only
 # lets Admins and Business Owners authorize a developer app; everyone else
@@ -236,6 +264,56 @@ async def auth_ramp_callback(
             return clear_oauth_state(resp, _STATE_COOKIE)
 
 
+async def revoke_ramp_token(ramp_oauth: Optional[dict]) -> None:
+    """Best-effort revocation of stored Ramp OAuth tokens at Ramp's RFC 7009
+    endpoint (``POST /developer/v1/token/revoke``).
+
+    Never raises: missing client credentials, network errors, timeouts, or
+    non-200 responses are logged without echoing token values so disconnect,
+    logout-and-disconnect, and account deletion always proceed.
+    """
+    if not isinstance(ramp_oauth, dict):
+        return
+
+    tokens = [
+        (token, hint)
+        for hint in ("refresh_token", "access_token")
+        if (token := ramp_oauth.get(hint))
+    ]
+    if not tokens:
+        return
+
+    try:
+        ramp_config = load_ramp_client_config()
+    except Exception:
+        return
+
+    client_id = ramp_config.get("client_id")
+    client_secret = ramp_config.get("client_secret")
+    if not client_id or not client_secret:
+        return
+
+    try:
+        async with httpx.AsyncClient(timeout=_REVOKE_TIMEOUT_SECONDS) as client:
+            for token, hint in tokens:
+                try:
+                    await client.post(
+                        RAMP_REVOKE_URL,
+                        data={"token": token, "token_type_hint": hint},
+                        auth=(client_id, client_secret),
+                        headers={"Content-Type": "application/x-www-form-urlencoded"},
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "[Ramp OAuth] Token revocation failed for %s (%s)",
+                        hint, type(exc).__name__,
+                    )
+    except Exception as exc:
+        logger.warning(
+            "[Ramp OAuth] Token revocation failed (%s)", type(exc).__name__,
+        )
+
+
 @router.post("/ramp/disconnect")
 async def disconnect_ramp(request: Request):
     """Remove Ramp OAuth connection.
@@ -252,6 +330,8 @@ async def disconnect_ramp(request: Request):
 
     email = user["email"]
 
+    await revoke_ramp_token(user.get("ramp_oauth"))
+
     result = await update_user_field(email, ramp_oauth=None)
     if not result:
         raise HTTPException(
@@ -267,12 +347,27 @@ async def disconnect_ramp(request: Request):
     return {"success": True}
 
 
+def _ramp_token_expired_error() -> HTTPException:
+    return HTTPException(
+        status_code=401,
+        detail={
+            "error": "ramp_token_expired",
+            "message": (
+                "Ramp connection expired. Please reconnect in Settings > Data Connections."
+            ),
+        },
+    )
+
+
 async def refresh_ramp_token(user: dict) -> str:
     """Refresh an expired Ramp access token using the stored refresh token.
 
-    Ramp rotates refresh tokens on every use, so the new refresh_token from
-    the response must be stored or the user's connection will be permanently
-    broken.
+    Ramp rotates refresh tokens on every use, so refreshes are serialized per
+    user with an ``asyncio.Lock`` and double-checked against both the in-memory
+    user dict and the stored DB row before issuing an upstream HTTP request.
+    Concurrent callers (parallel tool calls, sub-agents, or simultaneous
+    requests) reuse the freshly persisted access token instead of submitting
+    an already-consumed single-use refresh token.
 
     Args:
         user: User dict (mutated in-place to reflect new token data).
@@ -283,78 +378,98 @@ async def refresh_ramp_token(user: dict) -> str:
     Raises:
         HTTPException: If the refresh fails (revoked token, network error, etc.).
     """
-    ramp_oauth = user.get("ramp_oauth") or {}
-    refresh_token = ramp_oauth.get("refresh_token")
+    initial_oauth = user.get("ramp_oauth") or {}
+    if not initial_oauth.get("refresh_token"):
+        raise _ramp_token_expired_error()
 
-    if not refresh_token:
-        raise HTTPException(
-            status_code=401,
-            detail={
-                "error": "ramp_token_expired",
-                "message": (
-                    "Ramp connection expired. Please reconnect in Settings > Data Connections."
-                ),
-            },
-        )
+    initial_access_token = initial_oauth.get("access_token")
+    was_expired = token_expires_within(initial_oauth)
 
-    try:
-        ramp_config = load_ramp_client_config()
-        client_id = ramp_config.get("client_id")
-        client_secret = ramp_config.get("client_secret")
+    def _can_reuse(oauth: dict) -> bool:
+        access = oauth.get("access_token")
+        if not access or token_expires_within(oauth):
+            return False
+        # Reuse when the caller came in for an expired token (now fresh), or
+        # when another coroutine already rotated the token under the lock.
+        return was_expired or access != initial_access_token
 
-        async with httpx.AsyncClient() as client:
-            response = await client.post(
-                RAMP_TOKEN_URL,
-                data={
-                    "grant_type": "refresh_token",
-                    "refresh_token": refresh_token,
-                },
-                auth=(client_id, client_secret),
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
-            )
+    lock = _get_refresh_lock(user)
+    async with lock:
+        # 1. Re-check the in-memory dict (covers callers sharing one user dict).
+        ramp_oauth = user.get("ramp_oauth") or {}
+        if _can_reuse(ramp_oauth):
+            return ramp_oauth["access_token"]
 
-            if response.status_code != 200:
-                raise Exception(f"Token refresh failed: {response.text}")
+        # 2. Re-read from SQLite (covers parallel sub-agents or concurrent
+        # requests holding separate user dicts for the same account).
+        email = user.get("email")
+        if email:
+            stored_user = await get_user_by_email(email)
+            if stored_user is not None:
+                stored_oauth = stored_user.get("ramp_oauth")
+                if not stored_oauth:
+                    user.pop("ramp_oauth", None)
+                    raise _ramp_token_expired_error()
+                user["ramp_oauth"] = stored_oauth
+                ramp_oauth = stored_oauth
+                if _can_reuse(ramp_oauth):
+                    return ramp_oauth["access_token"]
 
-            token_data = response.json()
+        refresh_token = ramp_oauth.get("refresh_token")
+        if not refresh_token:
+            raise _ramp_token_expired_error()
 
-            if token_data.get("error"):
-                raise Exception(
-                    f"Ramp token refresh error: {token_data.get('error_description', token_data.get('error'))}"
+        try:
+            ramp_config = load_ramp_client_config()
+            client_id = ramp_config.get("client_id")
+            client_secret = ramp_config.get("client_secret")
+
+            async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+                response = await client.post(
+                    RAMP_TOKEN_URL,
+                    data={
+                        "grant_type": "refresh_token",
+                        "refresh_token": refresh_token,
+                    },
+                    auth=(client_id, client_secret),
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
                 )
 
-        new_access_token = token_data["access_token"]
-        new_refresh_token = token_data.get("refresh_token", refresh_token)
-        expires_in = token_data.get("expires_in", 3600)
-        new_expires_at = (
-            datetime.now(timezone.utc) + timedelta(seconds=expires_in)
-        ).isoformat()
+                if response.status_code != 200:
+                    raise Exception(f"Token refresh failed: {response.text}")
 
-        updated_oauth = {
-            **ramp_oauth,
-            "access_token": new_access_token,
-            "refresh_token": new_refresh_token,
-            "expires_at": new_expires_at,
-        }
+                token_data = response.json()
 
-        # Persist to DB
-        await update_user_field(user["email"], ramp_oauth=updated_oauth)
-        # Mutate in-place so the current request uses the fresh token
-        user["ramp_oauth"] = updated_oauth
+                if token_data.get("error"):
+                    raise Exception(
+                        f"Ramp token refresh error: {token_data.get('error_description', token_data.get('error'))}"
+                    )
 
-        logger.info("[Ramp OAuth] Token refreshed for user %s", user.get("email"))
-        return new_access_token
+            new_access_token = token_data["access_token"]
+            new_refresh_token = token_data.get("refresh_token", refresh_token)
+            expires_in = token_data.get("expires_in", 3600)
+            new_expires_at = (
+                datetime.now(timezone.utc) + timedelta(seconds=expires_in)
+            ).isoformat()
 
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.error("[Ramp OAuth] Token refresh failed: %s", exc)
-        raise HTTPException(
-            status_code=401,
-            detail={
-                "error": "ramp_token_expired",
-                "message": (
-                    "Ramp connection expired. Please reconnect in Settings > Data Connections."
-                ),
-            },
-        ) from exc
+            updated_oauth = {
+                **ramp_oauth,
+                "access_token": new_access_token,
+                "refresh_token": new_refresh_token,
+                "expires_at": new_expires_at,
+            }
+
+            # Persist to DB before releasing the lock so waiting coroutines
+            # with separate user dicts immediately observe the rotated token.
+            await update_user_field(user["email"], ramp_oauth=updated_oauth)
+            # Mutate in-place so callers sharing this user dict see the fresh token.
+            user["ramp_oauth"] = updated_oauth
+
+            logger.info("[Ramp OAuth] Token refreshed for user %s", user.get("email"))
+            return new_access_token
+
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.error("[Ramp OAuth] Token refresh failed: %s", exc)
+            raise _ramp_token_expired_error() from exc
