@@ -321,6 +321,9 @@ DEFAULT_BEDROCK_REGION = "us-east-1"
 # ``us-gov-west-1``). Validating before interpolating into
 # ``bedrock-runtime.<region>.amazonaws.com`` prevents hostname injection.
 AWS_REGION_RE = re.compile(r"^[a-z]{2}(?:-[a-z]+)+-\d+$")
+# Optional Amazon Bedrock project identifier (``default``, a project id such
+# as ``proj_...``, or a project ARN ``arn:aws:bedrock:<region>:<acct>:project/...``).
+BEDROCK_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9_.:/@-]{1,2048}$")
 
 
 def is_endpoint_kind(kind: str) -> bool:
@@ -341,6 +344,16 @@ def normalize_aws_region(value) -> str | None:
     if not region or not AWS_REGION_RE.match(region):
         return None
     return region
+
+
+def normalize_bedrock_project_id(value) -> str | None:
+    """Normalize an optional Bedrock project id or ARN; None when empty/invalid."""
+    if not isinstance(value, str):
+        return None
+    project_id = value.strip()
+    if not project_id or not BEDROCK_PROJECT_ID_RE.match(project_id):
+        return None
+    return project_id
 
 
 def normalize_base_url(value) -> str | None:
@@ -728,6 +741,7 @@ def _normalize_instance(entry) -> dict | None:
         )
     if is_region_kind(kind):
         normalized["region"] = normalize_aws_region(entry.get("region")) or DEFAULT_BEDROCK_REGION
+        normalized["project_id"] = normalize_bedrock_project_id(entry.get("project_id"))
     return normalized
 
 
@@ -836,6 +850,9 @@ def _synthesize_missing_instances(config: dict) -> bool:
         if is_region_kind(kind):
             synthesized["region"] = (
                 normalize_aws_region(credentials.get("region")) or DEFAULT_BEDROCK_REGION
+            )
+            synthesized["project_id"] = normalize_bedrock_project_id(
+                credentials.get("project_id")
             )
         config["instances"].append(synthesized)
         logger.info(

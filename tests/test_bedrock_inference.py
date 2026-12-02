@@ -774,12 +774,12 @@ def test_admin_create_update_catalog_and_delete_bedrock(admin, monkeypatch):
     ))
     assert updated["configured"] is True and updated["credentials"]["api_key_set"] is True
 
-    # Catalog route uses the instance's stored key + region
-    seen_regions: list[tuple[str, str, bool]] = []
+    # Catalog route uses the instance's stored key + region + project_id
+    seen_regions: list[tuple[str, str, bool, str | None]] = []
     monkeypatch.setattr(
         bc, "get_catalog",
-        lambda key, region="us-east-1", refresh=False: (
-            seen_regions.append((key, region, refresh))
+        lambda key, region="us-east-1", refresh=False, project_id=None: (
+            seen_regions.append((key, region, refresh, project_id))
             or {
                 "fetched_at": time.time(),
                 "stale": False,
@@ -798,7 +798,7 @@ def test_admin_create_update_catalog_and_delete_bedrock(admin, monkeypatch):
         ),
     )
     cat = _run(admin.admin_instance_catalog("bedrock", q="nova", refresh=True, user=ADMIN_USER))
-    assert seen_regions == [("ABSK-prod", "eu-west-1", True)]
+    assert seen_regions == [("ABSK-prod", "eu-west-1", True, None)]
     assert [m["id"] for m in cat["models"]] == ["eu.amazon.nova-pro-v1:0"]
 
     # Adding model snapshots metadata and restricts private use
@@ -821,7 +821,7 @@ def test_admin_quick_setup_bedrock_with_region(admin, monkeypatch):
 
     monkeypatch.setattr(
         bc, "get_catalog",
-        lambda key, region="us-east-1", refresh=False: {
+        lambda key, region="us-east-1", refresh=False, project_id=None: {
             "fetched_at": time.time(),
             "stale": False,
             "error": None,
@@ -851,11 +851,106 @@ def test_admin_quick_setup_bedrock_with_region(admin, monkeypatch):
         ))
     assert exc_info.value.status_code == 400
 
+    # Invalid project_id rejected
+    with pytest.raises(HTTPException) as exc_info:
+        _run(admin.admin_quick_setup_inference(
+            admin.QuickSetupRequest(kind="bedrock", api_key="ABSK-k", project_id="bad project id"),
+            user=ADMIN_USER,
+        ))
+    assert exc_info.value.status_code == 400
+
     res = _run(admin.admin_quick_setup_inference(
-        admin.QuickSetupRequest(kind="bedrock", api_key="ABSK-k", region="us-west-2"),
+        admin.QuickSetupRequest(
+            kind="bedrock", api_key="ABSK-k", region="us-west-2", project_id="proj_zdr001",
+        ),
         user=ADMIN_USER,
     ))
     assert res["instance"]["kind"] == "bedrock"
     assert res["instance"]["region"] == "us-west-2"
+    assert res["instance"]["project_id"] == "proj_zdr001"
     assert res["added"] == ["bedrock:us.amazon.nova-pro-v1:0"]
     assert res["check"]["ok"] is True
+
+
+def test_bedrock_project_identifier_normalization_bootstrap_and_wire_calls(admin, monkeypatch):
+    # Validation: accepts default, project IDs, and ARNs; rejects whitespace/garbage
+    assert ip.normalize_bedrock_project_id("default") == "default"
+    assert ip.normalize_bedrock_project_id("  proj_abc-123 ") == "proj_abc-123"
+    arn = "arn:aws:bedrock:us-east-1:123456789012:project/proj_abc123"
+    assert ip.normalize_bedrock_project_id(arn) == arn
+    for bad in ("", "   ", "has space", "bad\nline", "bad?query", None, 7):
+        assert ip.normalize_bedrock_project_id(bad) is None
+
+    # Pre-baked credential file seeds project_id onto synthesized instance
+    ip.write_inference_credentials("bedrock", {
+        "api_key": "ABSK-secret",
+        "region": "us-east-1",
+        "project_id": "proj_prebaked",
+        "models": ["us.amazon.nova-pro-v1:0"],
+    })
+    inst = ip.get_instance("bedrock")
+    assert inst["project_id"] == "proj_prebaked"
+
+    # Non-bedrock kinds reject project_id updates
+    ip.upsert_instance({"id": "openrouter", "kind": "openrouter", "models": []})
+    with pytest.raises(HTTPException) as exc_info:
+        _run(admin.admin_update_inference_instance(
+            "openrouter", admin.InstanceUpdate(project_id="proj_x"), user=ADMIN_USER,
+        ))
+    assert exc_info.value.status_code == 400
+
+    # Admin PUT updates and clears project_id
+    updated = _run(admin.admin_update_inference_instance(
+        "bedrock", admin.InstanceUpdate(project_id=arn), user=ADMIN_USER,
+    ))
+    assert updated["project_id"] == arn
+
+    # ConverseStream & Converse health check include projectIdentifier in JSON body
+    provider = BedrockProvider("bedrock")
+    recorder = _Recorder([
+        (200, b"".join([
+            _event_frame("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "ok"}}),
+            _event_frame("messageStop", {"stopReason": "end_turn"}),
+        ])),
+        (200, json.dumps({"output": {"message": {"role": "assistant", "content": [{"text": "ok"}]}}}).encode()),
+    ])
+    provider._http = httpx.AsyncClient(transport=httpx.MockTransport(recorder))
+    session = provider.create_session(model="bedrock:us.amazon.nova-pro-v1:0", system_prompt="", tools=[])
+    _run(_collect_stream(provider, session, "hi"))
+    _run(provider.check_model_access("bedrock:us.amazon.nova-pro-v1:0"))
+    assert json.loads(recorder.requests[0].content)["projectIdentifier"] == arn
+    assert json.loads(recorder.requests[1].content)["projectIdentifier"] == arn
+
+    # Catalog passes projectIdentifier query parameter and caches separately per project
+    calls = _stub_urllib(monkeypatch, lambda url, headers: (
+        {"modelSummaries": [{
+            "modelId": "amazon.nova-pro-v1:0", "modelName": "Nova Pro", "providerName": "Amazon",
+            "inputModalities": ["TEXT"], "outputModalities": ["TEXT"],
+            "responseStreamingSupported": True, "inferenceTypesSupported": ["ON_DEMAND"],
+            "modelLifecycle": {"status": "ACTIVE"},
+        }]}
+        if urllib.parse.urlparse(url).path == "/foundation-models"
+        else {"inferenceProfileSummaries": []}
+    ))
+    res_proj = bc.get_catalog("ABSK-secret", region="us-east-1", project_id="proj_one")
+    assert res_proj["error"] is None
+    assert all(
+        urllib.parse.parse_qs(urllib.parse.urlparse(u).query).get("projectIdentifier") == ["proj_one"]
+        for u, _ in calls
+    )
+    count_one = len(calls)
+    # Different project fetches independently (does not reuse proj_one cache)
+    bc.get_catalog("ABSK-secret", region="us-east-1", project_id="proj_two")
+    assert len(calls) > count_one
+
+    # Empty string clears stored project_id and omits projectIdentifier from requests
+    cleared = _run(admin.admin_update_inference_instance(
+        "bedrock", admin.InstanceUpdate(project_id=""), user=ADMIN_USER,
+    ))
+    assert cleared["project_id"] is None
+    recorder2 = _Recorder([
+        (200, json.dumps({"output": {"message": {"role": "assistant", "content": [{"text": "ok"}]}}}).encode()),
+    ])
+    provider._http = httpx.AsyncClient(transport=httpx.MockTransport(recorder2))
+    _run(provider.check_model_access("bedrock:us.amazon.nova-pro-v1:0"))
+    assert "projectIdentifier" not in json.loads(recorder2.requests[0].content)

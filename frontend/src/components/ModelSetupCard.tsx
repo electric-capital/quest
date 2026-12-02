@@ -71,6 +71,7 @@ export function ModelSetupCard({ onConnected }: ModelSetupCardProps) {
   const [baseUrl, setBaseUrl] = useState('');
   const [apiType, setApiType] = useState('openai');
   const [region, setRegion] = useState('us-east-1');
+  const [projectId, setProjectId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [outcome, setOutcome] = useState<InferenceQuickSetupResult | null>(null);
@@ -123,7 +124,12 @@ export function ModelSetupCard({ onConnected }: ModelSetupCardProps) {
         endpoint
           ? { kind: selected.kind, base_url: baseUrl.trim(), api_type: apiType, api_key: apiKey.trim() || undefined }
           : isRegional
-            ? { kind: selected.kind, api_key: apiKey.trim(), region: region.trim() || undefined }
+            ? {
+                kind: selected.kind,
+                api_key: apiKey.trim(),
+                region: region.trim() || undefined,
+                project_id: projectId.trim() || undefined,
+              }
             : { kind: selected.kind, api_key: apiKey.trim() },
       );
       setOutcome(result);
@@ -137,7 +143,7 @@ export function ModelSetupCard({ onConnected }: ModelSetupCardProps) {
     } finally {
       setBusy(false);
     }
-  }, [apiKey, apiType, baseUrl, canSubmit, endpoint, isRegional, onConnected, region, selected]);
+  }, [apiKey, apiType, baseUrl, canSubmit, endpoint, isRegional, onConnected, projectId, region, selected]);
 
   const keyPage = selected ? KEY_PAGES[selected.kind] : undefined;
   // A rejected key surfaces either as a failed first-model check or, for
@@ -229,26 +235,44 @@ export function ModelSetupCard({ onConnected }: ModelSetupCardProps) {
               ) : (
                 <>
                   {isRegional && (
-                    <label className="model-setup-field">
-                      <span className="model-setup-label">AWS region</span>
-                      <input
-                        type="text"
-                        list="model-setup-bedrock-regions"
-                        className="model-setup-input"
-                        value={region}
-                        onChange={(e) => setRegion(e.target.value)}
-                        placeholder="us-east-1"
-                        autoComplete="off"
-                        spellCheck={false}
-                        disabled={busy}
-                        aria-label="AWS region"
-                      />
-                      <datalist id="model-setup-bedrock-regions">
-                        {BEDROCK_REGIONS.map((r) => (
-                          <option key={r} value={r} />
-                        ))}
-                      </datalist>
-                    </label>
+                    <>
+                      <label className="model-setup-field">
+                        <span className="model-setup-label">AWS region</span>
+                        <input
+                          type="text"
+                          list="model-setup-bedrock-regions"
+                          className="model-setup-input"
+                          value={region}
+                          onChange={(e) => setRegion(e.target.value)}
+                          placeholder="us-east-1"
+                          autoComplete="off"
+                          spellCheck={false}
+                          disabled={busy}
+                          aria-label="AWS region"
+                        />
+                        <datalist id="model-setup-bedrock-regions">
+                          {BEDROCK_REGIONS.map((r) => (
+                            <option key={r} value={r} />
+                          ))}
+                        </datalist>
+                      </label>
+                      <label className="model-setup-field">
+                        <span className="model-setup-label">
+                          Project identifier <span className="model-setup-muted">(optional)</span>
+                        </span>
+                        <input
+                          type="text"
+                          className="model-setup-input"
+                          value={projectId}
+                          onChange={(e) => setProjectId(e.target.value)}
+                          placeholder="proj_… or project ARN"
+                          autoComplete="off"
+                          spellCheck={false}
+                          disabled={busy}
+                          aria-label="Bedrock project identifier"
+                        />
+                      </label>
+                    </>
                   )}
                   <label className="model-setup-field">
                     <span className="model-setup-label">

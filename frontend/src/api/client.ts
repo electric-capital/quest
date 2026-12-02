@@ -1191,7 +1191,15 @@ export function completeSetup(body: SetupCompleteRequest): Promise<SetupComplete
 // The models step: connect an API-key provider / self-hosted server, or
 // Vertex AI (key optional when the environment already has ADC).
 export function setupConnectProvider(
-  body: { token: string; kind: string; api_key?: string; base_url?: string; api_type?: string; region?: string },
+  body: {
+    token: string;
+    kind: string;
+    api_key?: string;
+    base_url?: string;
+    api_type?: string;
+    region?: string;
+    project_id?: string;
+  },
 ): Promise<SetupProviderResult> {
   return apiPost(endpoints.setupProvider(), { body });
 }

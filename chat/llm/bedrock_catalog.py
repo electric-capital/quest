@@ -45,7 +45,11 @@ from chat.llm.catalog_cache import (
     validate_cached_entry,
     write_cache,
 )
-from config.inference_providers import DEFAULT_BEDROCK_REGION, normalize_aws_region
+from config.inference_providers import (
+    DEFAULT_BEDROCK_REGION,
+    normalize_aws_region,
+    normalize_bedrock_project_id,
+)
 from config.paths import BEDROCK_CATALOG_FILE
 
 logger = logging.getLogger(__name__)
@@ -258,8 +262,13 @@ def _is_chat_foundation_model(summary: dict) -> bool:
     return True
 
 
-def _fetch_foundation_models(region: str, headers: dict[str, str]) -> list[dict]:
-    url = f"https://bedrock.{region}.amazonaws.com/foundation-models?byOutputModality=TEXT"
+def _fetch_foundation_models(
+    region: str, headers: dict[str, str], project_id: str | None = None,
+) -> list[dict]:
+    query: dict[str, str] = {"byOutputModality": "TEXT"}
+    if project_id:
+        query["projectIdentifier"] = project_id
+    url = f"https://bedrock.{region}.amazonaws.com/foundation-models?{urllib.parse.urlencode(query)}"
     payload = get_json(url, headers, label="Amazon Bedrock")
     summaries = payload.get("modelSummaries") if isinstance(payload, dict) else None
     if not isinstance(summaries, list):
@@ -267,7 +276,9 @@ def _fetch_foundation_models(region: str, headers: dict[str, str]) -> list[dict]
     return summaries
 
 
-def _fetch_inference_profiles(region: str, headers: dict[str, str]) -> list[dict]:
+def _fetch_inference_profiles(
+    region: str, headers: dict[str, str], project_id: str | None = None,
+) -> list[dict]:
     base_url = f"https://bedrock.{region}.amazonaws.com/inference-profiles"
     profiles: list[dict] = []
     next_token: str | None = None
@@ -275,6 +286,8 @@ def _fetch_inference_profiles(region: str, headers: dict[str, str]) -> list[dict
         query: dict = {"maxResults": PAGE_SIZE}
         if next_token:
             query["nextToken"] = next_token
+        if project_id:
+            query["projectIdentifier"] = project_id
         url = f"{base_url}?{urllib.parse.urlencode(query)}"
         payload = get_json(url, headers, label="Amazon Bedrock")
         summaries = payload.get("inferenceProfileSummaries") if isinstance(payload, dict) else None
@@ -288,13 +301,18 @@ def _fetch_inference_profiles(region: str, headers: dict[str, str]) -> list[dict
     return profiles
 
 
-def fetch_catalog(api_key: str, region: str = DEFAULT_BEDROCK_REGION) -> list[dict]:
+def fetch_catalog(
+    api_key: str,
+    region: str = DEFAULT_BEDROCK_REGION,
+    project_id: str | None = None,
+) -> list[dict]:
     """Download and normalize callable Bedrock chat models for ``region``."""
     if not api_key:
         raise CatalogError("No API key saved yet.")
     clean_region = normalize_aws_region(region)
     if clean_region is None:
         raise CatalogError(f"Invalid AWS region: {region!r}")
+    clean_project = normalize_bedrock_project_id(project_id) if project_id else None
 
     headers = {"Authorization": f"Bearer {api_key}"}
     fm_error: CatalogError | None = None
@@ -303,12 +321,12 @@ def fetch_catalog(api_key: str, region: str = DEFAULT_BEDROCK_REGION) -> list[di
     ip_summaries: list[dict] = []
 
     try:
-        fm_summaries = _fetch_foundation_models(clean_region, headers)
+        fm_summaries = _fetch_foundation_models(clean_region, headers, clean_project)
     except CatalogError as exc:
         fm_error = exc
 
     try:
-        ip_summaries = _fetch_inference_profiles(clean_region, headers)
+        ip_summaries = _fetch_inference_profiles(clean_region, headers, clean_project)
     except CatalogError as exc:
         ip_error = exc
 
@@ -440,11 +458,15 @@ def get_catalog(
     api_key: str | None,
     region: str = DEFAULT_BEDROCK_REGION,
     refresh: bool = False,
+    project_id: str | None = None,
 ) -> dict:
-    """``{"models", "fetched_at", "stale", "error"}`` for ``region`` (blocking)."""
+    """``{"models", "fetched_at", "stale", "error"}`` for ``region`` (and optional
+    ``project_id``) (blocking)."""
     clean_region = normalize_aws_region(region) or DEFAULT_BEDROCK_REGION
+    clean_project = normalize_bedrock_project_id(project_id) if project_id else None
+    cache_key = f"{clean_region}:{clean_project}" if clean_project else clean_region
     regions = _read_regions_cache()
-    cached = regions.get(clean_region)
+    cached = regions.get(cache_key)
     fresh = (
         cached is not None
         and (time.time() - cached["fetched_at"]) < CATALOG_TTL_SECONDS
@@ -452,15 +474,15 @@ def get_catalog(
     if fresh and not refresh:
         return {**cached, "stale": False, "error": None}
     try:
-        models = fetch_catalog(api_key or "", region=clean_region)
+        models = fetch_catalog(api_key or "", region=clean_region, project_id=clean_project)
     except CatalogError as exc:
         error = str(exc) or exc.__class__.__name__
-        logger.warning("Amazon Bedrock catalog fetch failed (%s): %s", clean_region, error)
+        logger.warning("Amazon Bedrock catalog fetch failed (%s): %s", cache_key, error)
         if cached is None:
             return {"fetched_at": None, "models": [], "stale": True, "error": error}
         return {**cached, "stale": True, "error": error}
     bucket = {"fetched_at": time.time(), "models": models}
-    regions[clean_region] = bucket
+    regions[cache_key] = bucket
     try:
         write_cache(BEDROCK_CATALOG_FILE, {"regions": regions})
     except OSError:

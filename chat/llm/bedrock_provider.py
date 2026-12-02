@@ -341,13 +341,14 @@ class BedrockProvider(OpenRouterProvider):
         super().__init__(instance_id)
         self._http = None
 
-    def _bedrock_config(self) -> tuple[str, dict[str, str]]:
-        """``(region, auth_headers)`` for this instance; raises when unconfigured."""
+    def _bedrock_config(self) -> tuple[str, str | None, dict[str, str]]:
+        """``(region, project_id, auth_headers)`` for this instance; raises when unconfigured."""
         from config.inference_providers import (
             DEFAULT_BEDROCK_REGION,
             effective_api_key,
             get_instance,
             normalize_aws_region,
+            normalize_bedrock_project_id,
         )
 
         instance = get_instance(self.instance_id)
@@ -355,6 +356,7 @@ class BedrockProvider(OpenRouterProvider):
             normalize_aws_region((instance or {}).get("region"))
             or DEFAULT_BEDROCK_REGION
         )
+        project_id = normalize_bedrock_project_id((instance or {}).get("project_id"))
         api_key, _source = effective_api_key(self.instance_id)
         if not api_key:
             raise ValueError(
@@ -366,7 +368,7 @@ class BedrockProvider(OpenRouterProvider):
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         }
-        return region, headers
+        return region, project_id, headers
 
     def _get_http(self):
         if self._http is None:
@@ -426,16 +428,19 @@ class BedrockProvider(OpenRouterProvider):
         Verifies the API key, region, IAM permissions, and model/inference-
         profile availability through the exact same runtime path as real turns.
         """
-        region, headers = self._bedrock_config()
+        region, project_id, headers = self._bedrock_config()
         wire_id = self._get_openrouter_model_id(model)
         url = bedrock_runtime_url(region, wire_id, "converse")
+        payload: dict[str, Any] = {
+            "messages": [{"role": "user", "content": [{"text": "ok"}]}],
+            "inferenceConfig": {"maxTokens": 1},
+        }
+        if project_id:
+            payload["projectIdentifier"] = project_id
         response = await self._get_http().post(
             url,
             headers=headers,
-            json={
-                "messages": [{"role": "user", "content": [{"text": "ok"}]}],
-                "inferenceConfig": {"maxTokens": 1},
-            },
+            json=payload,
         )
         if response.status_code >= 400:
             raise self._error_from_body(
@@ -454,7 +459,7 @@ class BedrockProvider(OpenRouterProvider):
             session.messages.extend(message)
 
         session.last_usage = {}
-        region, headers = self._bedrock_config()
+        region, project_id, headers = self._bedrock_config()
         wire_id = self._get_openrouter_model_id(session.model)
 
         from chat.llm.config import resolve_model
@@ -466,6 +471,8 @@ class BedrockProvider(OpenRouterProvider):
             "messages": to_bedrock_messages(session.messages),
             "inferenceConfig": {"maxTokens": max_tokens},
         }
+        if project_id:
+            body["projectIdentifier"] = project_id
         if session.system_prompt:
             body["system"] = [{"text": session.system_prompt}]
         tool_config = to_bedrock_tool_config(session.tools)
