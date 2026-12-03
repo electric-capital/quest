@@ -278,37 +278,60 @@ def rate_set_at(entry, at: Optional[datetime]) -> dict:
 def _bedrock_entry(wire_id: str, at: Optional[datetime] = None) -> Optional[dict]:
     """Rate set in force at ``at`` for an Amazon Bedrock wire id whose
     instance entry has no pricing snapshot (e.g. a model added before its
-    family joined ``KNOWN_MODELS``, a custom id, or a model removed from its
-    instance).
+    family joined ``KNOWN_MODELS`` or before dynamic AWS pricing was cached,
+    a custom id, or a model removed from its instance).
 
-    Mirrors ``chat/llm/bedrock_catalog.py``: Anthropic Claude Bedrock ids
-    resolve against ``_ANTHROPIC_PRICING`` via ``MODEL_REGISTRY`` first (so
-    dated price changes apply at ``at``), then ``KNOWN_MODELS`` keyed by
-    undated, unversioned family (``us.amazon.ergo-1.0`` -> ``amazon.ergo-1.0``).
-    Returns None for non-Bedrock wire ids.
+    Checks the cached AWS Price List (:mod:`chat.llm.bedrock_pricing`,
+    read-only from disk, zero network; distinguishes Global vs regional CRIS
+    rates), falling back to ``_ANTHROPIC_PRICING`` via ``MODEL_REGISTRY``
+    (honoring dated historical rate changes at ``at``) and ``KNOWN_MODELS`` in
+    ``chat/llm/bedrock_catalog.py``. Returns None for non-Bedrock wire ids.
     """
     from chat.llm.bedrock_catalog import (
-        KNOWN_MODELS,
         _VERSION_SUFFIX_RE,
         canonical_bedrock_model_id,
-        family_of,
+        known_pricing_for_wire_id,
     )
+    from chat.llm.bedrock_pricing import is_bedrock_wire_id, lookup_cached_pricing
+
+    if not is_bedrock_wire_id(wire_id):
+        return None
 
     canonical = canonical_bedrock_model_id(wire_id)
+    anthropic_static = None
     if canonical.startswith("anthropic."):
         claude_wire = _VERSION_SUFFIX_RE.sub("", canonical.removeprefix("anthropic."))
-        static = _vendor_registry_entry("anthropic", claude_wire)
-        if static is not None:
-            rates = rate_set_at(static, at)
-            return {
-                "input": float(rates["input"]),
-                "output": float(rates["output"]),
-                "cache_read": float(rates["input"]) * rates.get(
-                    "cache_read_mult", _ANTHROPIC_CACHE_READ_MULT,
-                ),
-            }
-    known = KNOWN_MODELS.get(family_of(wire_id))
-    pricing = known.get("pricing") if known else None
+        anthropic_static = _vendor_registry_entry("anthropic", claude_wire)
+        if anthropic_static is not None and at is not None:
+            starts = _period_starts(anthropic_static)
+            if starts and _naive_utc(at) < starts[-1]:
+                rates = rate_set_at(anthropic_static, at)
+                return {
+                    "input": float(rates["input"]),
+                    "output": float(rates["output"]),
+                    "cache_read": float(rates["input"]) * rates.get(
+                        "cache_read_mult", _ANTHROPIC_CACHE_READ_MULT,
+                    ),
+                }
+
+    cached = lookup_cached_pricing(wire_id)
+    if cached is not None:
+        entry = {"input": float(cached["prompt"]), "output": float(cached["completion"])}
+        if "cache_read" in cached:
+            entry["cache_read"] = float(cached["cache_read"])
+        return entry
+
+    if anthropic_static is not None:
+        rates = rate_set_at(anthropic_static, at)
+        return {
+            "input": float(rates["input"]),
+            "output": float(rates["output"]),
+            "cache_read": float(rates["input"]) * rates.get(
+                "cache_read_mult", _ANTHROPIC_CACHE_READ_MULT,
+            ),
+        }
+
+    pricing = known_pricing_for_wire_id(wire_id)
     if pricing is None:
         return None
     entry = {"input": float(pricing["prompt"]), "output": float(pricing["completion"])}

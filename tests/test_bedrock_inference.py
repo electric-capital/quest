@@ -38,6 +38,7 @@ import pytest
 from fastapi import HTTPException
 
 import chat.llm.bedrock_catalog as bc
+import chat.llm.bedrock_pricing as bp
 import config.inference_providers as ip
 from chat.llm.bedrock_provider import (
     BedrockError,
@@ -919,6 +920,10 @@ def test_admin_create_update_catalog_and_delete_bedrock(admin, monkeypatch):
             }
         ),
     )
+    monkeypatch.setattr(
+        bp, "get_region_pricing",
+        lambda region="us-east-1", refresh=False: {"by_wire": {}, "by_name": {}},
+    )
     cat = _run(admin.admin_instance_catalog("bedrock", q="nova", refresh=True, user=ADMIN_USER))
     assert seen_regions == [("ABSK-prod", "eu-west-1", True, None)]
     assert [m["id"] for m in cat["models"]] == ["eu.amazon.nova-pro-v1:0"]
@@ -1056,14 +1061,23 @@ def test_bedrock_project_identifier_normalization_bootstrap_and_wire_calls(admin
     ))
     res_proj = bc.get_catalog("ABSK-secret", region="us-east-1", project_id="proj_one")
     assert res_proj["error"] is None
+    control_calls = [
+        (u, h) for u, h in calls
+        if urllib.parse.urlparse(u).hostname == "bedrock.us-east-1.amazonaws.com"
+    ]
+    assert control_calls
     assert all(
         urllib.parse.parse_qs(urllib.parse.urlparse(u).query).get("projectIdentifier") == ["proj_one"]
-        for u, _ in calls
+        for u, _ in control_calls
     )
-    count_one = len(calls)
+    count_one = len(control_calls)
     # Different project fetches independently (does not reuse proj_one cache)
     bc.get_catalog("ABSK-secret", region="us-east-1", project_id="proj_two")
-    assert len(calls) > count_one
+    control_calls_two = [
+        (u, h) for u, h in calls
+        if urllib.parse.urlparse(u).hostname == "bedrock.us-east-1.amazonaws.com"
+    ]
+    assert len(control_calls_two) > count_one
 
     # Empty string clears stored project_id and omits projectIdentifier from requests
     cleared = _run(admin.admin_update_inference_instance(
@@ -1076,3 +1090,385 @@ def test_bedrock_project_identifier_normalization_bootstrap_and_wire_calls(admin
     provider._http = httpx.AsyncClient(transport=httpx.MockTransport(recorder2))
     _run(provider.check_model_access("bedrock:us.amazon.nova-pro-v1:0"))
     assert "projectIdentifier" not in json.loads(recorder2.requests[0].content)
+
+
+# ---------------------------------------------------------------------------
+# Dynamic AWS Price List fetch, cache, enrichment, and Kimi K3.1 metadata
+# ---------------------------------------------------------------------------
+
+def _aws_offer(entries: list[tuple[str, dict, str, str, str]]) -> dict:
+    """Build a minimal AWS Price List Bulk JSON payload from
+    ``(sku, attributes, unit, usd_str, description)`` tuples."""
+    products: dict[str, dict] = {}
+    terms: dict[str, dict] = {}
+    for sku, attrs, unit, usd_str, desc in entries:
+        products[sku] = {"sku": sku, "attributes": attrs}
+        terms[sku] = {
+            f"{sku}.JRTCKXETXF": {
+                "priceDimensions": {
+                    f"{sku}.JRTCKXETXF.6YS6EN2CT7": {
+                        "unit": unit,
+                        "pricePerUnit": {"USD": usd_str},
+                        "description": desc,
+                    },
+                },
+            },
+        }
+    return {"products": products, "terms": {"OnDemand": terms}}
+
+
+def _sample_aws_offers() -> dict[str, dict]:
+    """Realistic subset of AWS's three Bedrock price list service offers."""
+    amazon_bedrock = _aws_offer([
+        # Amazon Ergo 1.0 (1K tokens, global vs regional standard + batch/flex/priority noise)
+        ("ERG1", {"provider": "Amazon", "model": "Amazon Ergo 1.0", "service_tier": "global-standard",
+                  "inferenceType": "Input tokens global",
+                  "usagetype": "USE1-amazon.ergo-1.0-mantle-input-tokens-global-standard"},
+         "1K tokens", "0.0010000000", "$0.001 per 1K token"),
+        ("ERG2", {"provider": "Amazon", "model": "Amazon Ergo 1.0", "service_tier": "global-standard",
+                  "inferenceType": "Output tokens global",
+                  "usagetype": "USE1-amazon.ergo-1.0-mantle-output-tokens-global-standard"},
+         "1K tokens", "0.0030000000", "$0.003 per 1K token"),
+        ("ERG3", {"provider": "Amazon", "model": "Amazon Ergo 1.0", "service_tier": "global-standard",
+                  "inferenceType": "Cache read tokens global",
+                  "usagetype": "USE1-amazon.ergo-1.0-mantle-cache-read-tokens-global-standard"},
+         "1K tokens", "0.0000300000", "$0.00003 per 1K token"),
+        ("ERG4", {"provider": "Amazon", "model": "Amazon Ergo 1.0", "service_tier": "standard",
+                  "inferenceType": "Input tokens",
+                  "usagetype": "USE1-amazon.ergo-1.0-mantle-input-tokens-standard"},
+         "1K tokens", "0.0011000000", "$0.0011 per 1K token"),
+        ("ERG5", {"provider": "Amazon", "model": "Amazon Ergo 1.0", "service_tier": "standard",
+                  "inferenceType": "Output tokens",
+                  "usagetype": "USE1-amazon.ergo-1.0-mantle-output-tokens-standard"},
+         "1K tokens", "0.0033000000", "$0.0033 per 1K token"),
+        ("ERG6", {"provider": "Amazon", "model": "Amazon Ergo 1.0", "service_tier": "standard",
+                  "inferenceType": "Cache read tokens",
+                  "usagetype": "USE1-amazon.ergo-1.0-mantle-cache-read-tokens-standard"},
+         "1K tokens", "0.0000330000", "$0.000033 per 1K token"),
+        # Noise tiers that MUST be ignored (batch, flex, priority, cache-write)
+        ("ERG_FLEX", {"provider": "Amazon", "model": "Amazon Ergo 1.0", "service_tier": "flex",
+                      "inferenceType": "Input tokens flex",
+                      "usagetype": "USE1-amazon.ergo-1.0-mantle-input-tokens-flex"},
+         "1K tokens", "0.0005500000", "$0.00055 per 1K token"),
+        ("ERG_CW", {"provider": "Amazon", "model": "Amazon Ergo 1.0", "service_tier": "global-standard",
+                    "inferenceType": "Cache write tokens 30m global",
+                    "usagetype": "USE1-amazon.ergo-1.0-mantle-cache-write-tokens-30m-global-standard"},
+         "1K tokens", "0.0012500000", "$0.00125 per 1K token"),
+        # Unlisted model (not in KNOWN_MODELS): xAI Grok 4.7
+        ("GRK1", {"provider": "xAI", "model": "Grok 4.7", "service_tier": "global-standard",
+                  "inferenceType": "Input tokens global",
+                  "usagetype": "USE1-xai.grok-4.7-mantle-input-tokens-global-standard"},
+         "1K tokens", "0.0020000000", "$0.002 per 1K token"),
+        ("GRK2", {"provider": "xAI", "model": "Grok 4.7", "service_tier": "global-standard",
+                  "inferenceType": "Output tokens global",
+                  "usagetype": "USE1-xai.grok-4.7-mantle-output-tokens-global-standard"},
+         "1K tokens", "0.0060000000", "$0.006 per 1K token"),
+        ("GRK3", {"provider": "xAI", "model": "Grok 4.7", "service_tier": "global-standard",
+                  "inferenceType": "Cache read tokens global",
+                  "usagetype": "USE1-xai.grok-4.7-mantle-cache-read-tokens-global-standard"},
+         "1K tokens", "0.0005000000", "$0.0005 per 1K token"),
+        ("GRK4", {"provider": "xAI", "model": "Grok 4.7", "service_tier": "standard",
+                  "inferenceType": "Input tokens",
+                  "usagetype": "USE1-xai.grok-4.7-mantle-input-tokens-standard"},
+         "1K tokens", "0.0022000000", "$0.0022 per 1K token"),
+        ("GRK5", {"provider": "xAI", "model": "Grok 4.7", "service_tier": "standard",
+                  "inferenceType": "Output tokens",
+                  "usagetype": "USE1-xai.grok-4.7-mantle-output-tokens-standard"},
+         "1K tokens", "0.0066000000", "$0.0066 per 1K token"),
+        ("GRK6", {"provider": "xAI", "model": "Grok 4.7", "service_tier": "standard",
+                  "inferenceType": "Cache read tokens",
+                  "usagetype": "USE1-xai.grok-4.7-mantle-cache-read-tokens-standard"},
+         "1K tokens", "0.0005500000", "$0.00055 per 1K token"),
+        # DeepSeek V3.2 (regional only, no service_tier, On-demand Inference feature)
+        ("DS1", {"provider": "DeepSeek", "model": "DeepSeek v3.2", "feature": "On-demand Inference",
+                 "inferenceType": "Input tokens", "usagetype": "USE1-deepseek.v3.2-input-tokens"},
+         "1K tokens", "0.0006200000", "$0.00062 per 1K input tokens"),
+        ("DS2", {"provider": "DeepSeek", "model": "DeepSeek v3.2", "feature": "On-demand Inference",
+                 "inferenceType": "Output tokens", "usagetype": "USE1-deepseek.v3.2-output-tokens"},
+         "1K tokens", "0.0018500000", "$0.00185 per 1K output tokens"),
+        # Nova 2.0 Lite (.0 normalization + dot inside model display name must NOT pollute by_wire)
+        ("N2L1", {"model": "Nova 2.0 Lite", "inferenceType": "Input tokens",
+                  "usagetype": "USE1-Nova2.0Lite-input-tokens-cross-region-global"},
+         "1K tokens", "0.0003000000", "$0.0003 per 1K token"),
+        ("N2L2", {"model": "Nova 2.0 Lite", "inferenceType": "Output tokens",
+                  "usagetype": "USE1-Nova2.0Lite-output-tokens-cross-region-global"},
+         "1K tokens", "0.0025000000", "$0.0025 per 1K token"),
+        ("N2L3", {"model": "Nova 2.0 Lite", "inferenceType": "",
+                  "usagetype": "USE1-Nova2.0Lite-cache-read-input-token-count-cross-region-global"},
+         "1K tokens", "0.0000750000", "$0.000075 per 1K token"),
+        # Non-token SKU (hour) must be skipped
+        ("PROV", {"provider": "Amazon", "model": "Nova Pro", "feature": "Provisioned Throughput Inference",
+                  "usagetype": "USE1-NovaPro-ModelUnits"},
+         "hour", "40.0000000000", "$40 per hour"),
+    ])
+
+    foundation_models = _aws_offer([
+        # Marketplace Claude Haiku 4.5 (1M tokens, Global vs Regional + long-context/ultrafast noise)
+        ("CH1", {"provider": "Anthropic", "model": "Claude Haiku 4.5", "feature": "On-demand Inference",
+                 "inferenceType": "Input tokens", "usagetype": "USE1-MP:USE1_InputTokenCount_Global-Units",
+                 "servicename": "Claude Haiku 4.5 (Amazon Bedrock Edition)"},
+         "1M tokens", "1.0000000000", "AWS Marketplace|us-east-1|Million Input Tokens Global"),
+        ("CH2", {"provider": "Anthropic", "model": "Claude Haiku 4.5", "feature": "On-demand Inference",
+                 "inferenceType": "Output tokens", "usagetype": "USE1-MP:USE1_OutputTokenCount_Global-Units",
+                 "servicename": "Claude Haiku 4.5 (Amazon Bedrock Edition)"},
+         "1M tokens", "5.0000000000", "AWS Marketplace|us-east-1|Million Response Tokens Global"),
+        ("CH3", {"provider": "Anthropic", "model": "Claude Haiku 4.5", "feature": "On-demand Inference",
+                 "inferenceType": "Prompt cache read input tokens",
+                 "usagetype": "USE1-MP:USE1_CacheReadInputTokenCount_Global-Units",
+                 "servicename": "Claude Haiku 4.5 (Amazon Bedrock Edition)"},
+         "1M tokens", "0.1000000000", "AWS Marketplace|us-east-1|Million Cache Read Global"),
+        ("CH_LC", {"provider": "Anthropic", "model": "Claude Haiku 4.5", "feature": "On-demand Inference",
+                   "inferenceType": "Input tokens",
+                   "usagetype": "USE1-MP:USE1_input_tokens_long_ctx_global_standard-Units",
+                   "servicename": "Claude Haiku 4.5 (Amazon Bedrock Edition)"},
+         "1M tokens", "2.0000000000", "AWS Marketplace|us-east-1|Input Tokens Long Context Global"),
+        # Cohere Command R vs Command R+ must NOT collide
+        ("CR1", {"provider": "Cohere", "model": "Command R", "feature": "On-demand Inference",
+                 "inferenceType": "Input tokens", "usagetype": "USE1-MP:USE1_InputTokenCount-Units"},
+         "1M tokens", "0.5000000000", "AWS Marketplace|us-east-1|Input Tokens"),
+        ("CR2", {"provider": "Cohere", "model": "Command R", "feature": "On-demand Inference",
+                 "inferenceType": "Output tokens", "usagetype": "USE1-MP:USE1_OutputTokenCount-Units"},
+         "1M tokens", "1.5000000000", "AWS Marketplace|us-east-1|Output Tokens"),
+        ("CRP1", {"provider": "Cohere", "model": "Command R+", "feature": "On-demand Inference",
+                  "inferenceType": "Input tokens", "usagetype": "USE1-MP:USE1_InputTokenCount-Units"},
+         "1M tokens", "3.0000000000", "AWS Marketplace|us-east-1|Input Tokens"),
+        ("CRP2", {"provider": "Cohere", "model": "Command R+", "feature": "On-demand Inference",
+                  "inferenceType": "Output tokens", "usagetype": "USE1-MP:USE1_OutputTokenCount-Units"},
+         "1M tokens", "15.0000000000", "AWS Marketplace|us-east-1|Output Tokens"),
+    ])
+
+    bedrock_service = _aws_offer([
+        # Regional-only Mantle SKU for Claude Haiku 4.5 in by_wire: verifies Global
+        # lookup still prefers the Global Marketplace rate in by_name over Regional by_wire.
+        ("CHS1", {"provider": "Anthropic", "model": "Claude Haiku 4.5", "service_tier": "standard",
+                  "inferenceType": "Input tokens",
+                  "usagetype": "USE1-anthropic.claude-haiku-4-5-mantle-input-tokens-standard"},
+         "1K tokens", "0.0011000000", "$0.0011 per 1K token"),
+        ("CHS2", {"provider": "Anthropic", "model": "Claude Haiku 4.5", "service_tier": "standard",
+                  "inferenceType": "Output tokens",
+                  "usagetype": "USE1-anthropic.claude-haiku-4-5-mantle-output-tokens-standard"},
+         "1K tokens", "0.0055000000", "$0.0055 per 1K token"),
+        ("CHS3", {"provider": "Anthropic", "model": "Claude Haiku 4.5", "service_tier": "standard",
+                  "inferenceType": "Cache read tokens",
+                  "usagetype": "USE1-anthropic.claude-haiku-4-5-mantle-cache-read-tokens-standard"},
+         "1K tokens", "0.0001100000", "$0.00011 per 1K token"),
+    ])
+
+    return {
+        "AmazonBedrock": amazon_bedrock,
+        "AmazonBedrockFoundationModels": foundation_models,
+        "AmazonBedrockService": bedrock_service,
+    }
+
+
+def test_bedrock_pricing_parse_lookup_scope_and_wire_id_guard():
+    offers = _sample_aws_offers()
+    index = bp.parse_price_list_payloads(list(offers.values()))
+
+    # Nova2.0Lite must not be mistaken for a vendor.model wire id
+    assert "nova2.0lite" not in index["by_wire"]
+
+    # Global vs Regional CRIS rates resolved cleanly
+    assert bp.lookup_pricing(index, "global.amazon.ergo-1.0") == {
+        "prompt": 1.0, "completion": 3.0, "cache_read": 0.03,
+    }
+    assert bp.lookup_pricing(index, "us.amazon.ergo-1.0") == {
+        "prompt": 1.1, "completion": 3.3, "cache_read": 0.033,
+    }
+    # Unlisted model in AWS Price List (not in KNOWN_MODELS)
+    assert bp.lookup_pricing(index, "global.xai.grok-4.7") == {
+        "prompt": 2.0, "completion": 6.0, "cache_read": 0.5,
+    }
+    assert bp.lookup_pricing(index, "us.xai.grok-4.7") == {
+        "prompt": 2.2, "completion": 6.6, "cache_read": 0.55,
+    }
+    assert bp.lookup_pricing(index, "deepseek.v3.2") == {
+        "prompt": 0.62, "completion": 1.85,
+    }
+    # .0 normalization matches amazon.nova-2-lite against "Nova 2.0 Lite"
+    assert bp.lookup_pricing(index, "global.amazon.nova-2-lite-v1:0") == {
+        "prompt": 0.3, "completion": 2.5, "cache_read": 0.075,
+    }
+    # Scope precedence: Global Haiku 4.5 matches Global in by_name ($1/$5/$0.10),
+    # while Regional Haiku 4.5 matches Regional in by_wire ($1.10/$5.50/$0.11).
+    assert bp.lookup_pricing(index, "global.anthropic.claude-haiku-4-5-20251001-v1:0") == {
+        "prompt": 1.0, "completion": 5.0, "cache_read": 0.1,
+    }
+    assert bp.lookup_pricing(index, "us.anthropic.claude-haiku-4-5-20251001-v1:0") == {
+        "prompt": 1.1, "completion": 5.5, "cache_read": 0.11,
+    }
+    # Command R vs Command R+ do not collide
+    assert bp.lookup_pricing(index, "cohere.command-r-v1:0") == {"prompt": 0.5, "completion": 1.5}
+    assert bp.lookup_pricing(index, "cohere.command-r-plus-v1:0") == {"prompt": 3.0, "completion": 15.0}
+
+    # Application inference profile falls back to underlying foundation model ARN
+    app_arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/team-grok"
+    assert bp.lookup_pricing(
+        index, app_arn, model_name="Team Grok", metadata_id="xai.grok-4.7",
+    ) == {"prompt": 2.2, "completion": 6.6, "cache_read": 0.55}
+
+    # Wire-id guard accepts Bedrock ids/ARNs and rejects OpenRouter/Fireworks/OpenAI/local ids
+    for valid in (
+        "global.moonshotai.kimi-k3.1",
+        "in.moonshotai.kimi-k3.1",
+        "us.amazon.ergo-1.0",
+        "amazon.nova-pro-v1:0",
+        "openai.gpt-oss-120b-1:0",
+        "arn:aws:bedrock:us-east-1::foundation-model/amazon.ergo-1.0",
+    ):
+        assert bp.is_bedrock_wire_id(valid) is True, valid
+    for invalid in (
+        "anthropic/claude-opus-5.5",
+        "accounts/fireworks/models/kimi-k3",
+        "gpt-4.1",
+        "qwen2.5:0.5b",
+        "",
+    ):
+        assert bp.is_bedrock_wire_id(invalid) is False, invalid
+
+
+def test_bedrock_pricing_cache_gzip_partial_service_and_stale_fallback(monkeypatch):
+    import gzip
+
+    offers = _sample_aws_offers()
+    calls: list[str] = []
+
+    class _GzipResponse(io.BytesIO):
+        def __init__(self, payload_bytes: bytes, *, compressed: bool = False):
+            super().__init__(gzip.compress(payload_bytes) if compressed else payload_bytes)
+            self.headers = {"Content-Encoding": "gzip"} if compressed else {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.close()
+
+    def fake_urlopen(request, timeout=None):
+        calls.append(request.full_url)
+        # Simulate AmazonBedrockService returning 404 in a smaller region while
+        # AmazonBedrock (gzipped) and AmazonBedrockFoundationModels succeed.
+        if "/AmazonBedrockService/" in request.full_url:
+            raise _http_error(404, "Not Found")
+        for svc in ("AmazonBedrock", "AmazonBedrockFoundationModels"):
+            if f"/{svc}/" in request.full_url:
+                raw = json.dumps(offers[svc]).encode("utf-8")
+                return _GzipResponse(raw, compressed=(svc == "AmazonBedrock"))
+        raise AssertionError(f"Unexpected URL: {request.full_url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    first = bp.get_region_pricing("us-east-1")
+    assert len(calls) == 3
+    assert bp.lookup_pricing(first, "global.xai.grok-4.7") == {
+        "prompt": 2.0, "completion": 6.0, "cache_read": 0.5,
+    }
+    assert bp.BEDROCK_PRICING_FILE.exists()
+
+    # Second call within 24h TTL hits disk cache with zero network
+    second = bp.get_region_pricing("us-east-1")
+    assert len(calls) == 3
+    assert bp.lookup_pricing(second, "deepseek.v3.2") == {"prompt": 0.62, "completion": 1.85}
+
+    # Read-only lookup_cached_pricing uses the cached file without network
+    assert bp.lookup_cached_pricing("global.xai.grok-4.7", region="us-east-1") == {
+        "prompt": 2.0, "completion": 6.0, "cache_read": 0.5,
+    }
+
+    # Refresh failure degrades to stale cache rather than raising or wiping prices
+    monkeypatch.setattr(
+        urllib.request, "urlopen",
+        lambda req, timeout=None: (_ for _ in ()).throw(urllib.error.URLError("offline")),
+    )
+    stale = bp.get_region_pricing("us-east-1", refresh=True)
+    assert bp.lookup_pricing(stale, "global.xai.grok-4.7") == {
+        "prompt": 2.0, "completion": 6.0, "cache_read": 0.5,
+    }
+
+
+def test_bedrock_kimi_k3_1_metadata_and_dynamic_pricing_on_enable(admin, monkeypatch):
+    # 1. Kimi K3.1 static KNOWN_MODELS fallback (1M context, vision, Global vs Regional CRIS)
+    global_kimi = bc._enrich_metadata(
+        "global.moonshotai.kimi-k3.1", "Kimi K3.1",
+        input_modalities=["TEXT"], detail_bits=["Global inference profile", "Moonshot AI"],
+    )
+    assert global_kimi["context_length"] == 1_048_576
+    assert global_kimi["max_completion_tokens"] == 131_072
+    assert global_kimi["pricing"] == {"prompt": 4.00, "completion": 20.00, "cache_read": 0.20}
+    assert "vision" in global_kimi["capabilities"]
+
+    us_kimi = bc._enrich_metadata(
+        "us.moonshotai.kimi-k3.1", "Kimi K3.1",
+        input_modalities=["TEXT"], detail_bits=["US inference profile", "Moonshot AI"],
+    )
+    assert us_kimi["pricing"] == {"prompt": 4.40, "completion": 22.00, "cache_read": 0.22}
+
+    in_kimi = bc._enrich_metadata(
+        "in.moonshotai.kimi-k3.1", "Kimi K3.1",
+        input_modalities=["TEXT"], detail_bits=["IN inference profile", "Moonshot AI"],
+    )
+    assert in_kimi["pricing"] == {"prompt": 4.40, "completion": 22.00, "cache_read": 0.22}
+    assert bc._geo_label("in.moonshotai.kimi-k3.1") == "IN"
+
+    # 2. End-to-end admin enable: pre-cached Bedrock catalog lacks pricing for Grok 4.7
+    #    and doesn't list custom id Kimi K3.1; enabling both dynamically fetches AWS
+    #    Price List (for Grok 4.7) and falls back to KNOWN_MODELS (for Kimi K3.1).
+    offers = _sample_aws_offers()
+    pricing_fetches: list[str] = []
+
+    def handler(url, headers):
+        for svc, payload in offers.items():
+            if f"/{svc}/" in url:
+                pricing_fetches.append(svc)
+                return payload
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    _stub_urllib(monkeypatch, handler)
+
+    ip.upsert_instance(_bedrock(region="us-east-1", models=[
+        {"id": "global.xai.grok-4.7", "name": "Grok 4.7", "enabled": True, "pricing": None},
+    ]))
+    ip.write_inference_credentials("bedrock", {"api_key": "ABSK-secret"})
+    # Seed a fresh catalog cache that had Grok 4.7 without pricing
+    bc.BEDROCK_CATALOG_FILE.write_text(json.dumps({
+        "regions": {
+            "us-east-1": {
+                "fetched_at": time.time(),
+                "models": [{
+                    "id": "global.xai.grok-4.7",
+                    "name": "Grok 4.7",
+                    "context_length": None,
+                    "max_completion_tokens": None,
+                    "pricing": None,
+                    "reasoning": None,
+                    "detail": "Global inference profile · xAI",
+                    "capabilities": ["tools"],
+                }],
+            },
+        },
+    }))
+
+    _run(admin.admin_update_inference_instance(
+        "bedrock",
+        admin.InstanceUpdate(models=[
+            admin.InstanceModelUpdate(id="global.xai.grok-4.7", enabled=True),
+            admin.InstanceModelUpdate(id="global.moonshotai.kimi-k3.1", enabled=True),
+            admin.InstanceModelUpdate(id="us.moonshotai.kimi-k3.1", enabled=True),
+        ]),
+        user=ADMIN_USER,
+    ))
+    assert set(pricing_fetches) == set(bp.SERVICE_CODES)
+    stored = {m["id"]: m for m in ip.get_instance("bedrock")["models"]}
+    # Existing Grok 4.7 backfilled dynamically from AWS Price List
+    assert stored["global.xai.grok-4.7"]["pricing"] == {
+        "prompt": 2.0, "completion": 6.0, "cache_read": 0.5,
+    }
+    # Newly enabled custom Kimi K3.1 profiles got limits + Global/Regional pricing
+    assert stored["global.moonshotai.kimi-k3.1"]["context_length"] == 1_048_576
+    assert stored["global.moonshotai.kimi-k3.1"]["pricing"] == {
+        "prompt": 4.0, "completion": 20.0, "cache_read": 0.2,
+    }
+    assert stored["us.moonshotai.kimi-k3.1"]["pricing"] == {
+        "prompt": 4.4, "completion": 22.0, "cache_read": 0.22,
+    }
+

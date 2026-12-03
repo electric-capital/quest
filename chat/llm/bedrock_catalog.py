@@ -18,20 +18,24 @@ Each endpoint is queried best-effort when the other succeeds so an IAM policy
 allowing only one of the two still populates the typeahead; if both fail the
 primary :class:`CatalogError` is raised.
 
-Metadata enrichment: Anthropic Claude ids are matched against
-``MODEL_REGISTRY`` in ``chat/llm/config.py`` (reusing its limits, thinking
-levels and list prices); other widely used Bedrock families (Amazon Ergo,
-Amazon Nova, older Claude 3.5/3.7/4.x, DeepSeek, Llama, GPT-OSS) pull limits
-and list prices from :data:`KNOWN_MODELS`. Unlisted models stay addable with
-Bedrock's own display name and conservative defaults ("no estimate" in cost
-reports).
+Metadata enrichment: live on-demand token prices (separated by ``global`` vs
+``regional`` routing scope) are fetched from the public AWS Price List Bulk
+API via :mod:`chat.llm.bedrock_pricing` (24h per-region cache in
+``data/bedrock_pricing.json``, best-effort). Anthropic Claude ids also borrow
+limits, thinking levels and fallback list prices from ``MODEL_REGISTRY`` in
+``chat/llm/config.py``; other widely used Bedrock families (Amazon Ergo,
+Amazon Nova, Moonshot AI Kimi K3.1, older Claude 3.5/3.7/4.x, DeepSeek,
+Llama, GPT-OSS) pull limits, reasoning config and fallback list prices from
+:data:`KNOWN_MODELS`. Unlisted models with no AWS Price List match stay
+addable with Bedrock's own display name and conservative defaults ("no
+estimate" in cost reports).
 
 Cached per region inside ``data/bedrock_catalog.json``
 (:data:`BEDROCK_CATALOG_FILE`) for 24 hours, with stale-on-failure
 degradation mirroring :mod:`chat.llm.catalog_cache`. Cached rows are
-re-enriched against ``MODEL_REGISTRY`` and :data:`KNOWN_MODELS` on read so
-newly added families or price updates take effect without waiting for the
-cache TTL.
+re-enriched against cached AWS pricing, ``MODEL_REGISTRY`` and
+:data:`KNOWN_MODELS` on read so newly fetched prices, newly added families, or
+static price updates take effect without waiting for the cache TTL.
 """
 
 from __future__ import annotations
@@ -73,10 +77,11 @@ _GEO_LABELS: dict[str, str] = {
     "au": "AU",
     "ca": "CA",
     "uk": "UK",
+    "in": "IN",
 }
-_GEO_PREFIX_RE = re.compile(r"^(global|us-gov|us|eu|apac|jp|au|ca|uk)\.")
-# Trailing Bedrock model version suffix (``-v1:0``, ``-v2:0``, ``-v1``).
-_VERSION_SUFFIX_RE = re.compile(r"-v\d+(?::\d+)?$")
+_GEO_PREFIX_RE = re.compile(r"^(global|us-gov|us|eu|apac|jp|au|ca|uk|in)\.")
+# Trailing Bedrock model version suffix (``-v1:0``, ``-v2:0``, ``-v1``, ``-1:0``).
+_VERSION_SUFFIX_RE = re.compile(r"-(?:v\d+(?::\d+)?|\d+:\d+)$")
 # Trailing 8-digit release date (``-20250929``) before the version suffix.
 _DATE_SUFFIX_RE = re.compile(r"-\d{8}$")
 
@@ -132,6 +137,15 @@ KNOWN_MODELS: dict[str, dict] = {
         "context_length": 1_000_000, "max_completion_tokens": 131_072,
         "pricing": {"prompt": 1.00, "completion": 3.00, "cache_read": 0.03},
         "reasoning": _ERGO_REASONING,
+    },
+    # Moonshot AI Kimi K3.1 Pro - Highspeed (checked against AWS Bedrock
+    # docs 2026-12-03): Global CRIS $4/$20 ($0.20 cache read); US/IN CRIS
+    # +10% ($4.40/$22/$0.22). 1M context, natively multimodal.
+    "moonshotai.kimi-k3.1": {
+        "context_length": 1_048_576, "max_completion_tokens": 131_072,
+        "pricing": {"prompt": 4.00, "completion": 20.00, "cache_read": 0.20},
+        "regional_pricing": {"prompt": 4.40, "completion": 22.00, "cache_read": 0.22},
+        "vision": True,
     },
     "amazon.nova-premier": {
         "context_length": 1_000_000, "max_completion_tokens": 32_000,
@@ -214,6 +228,19 @@ def _foundation_model_id_from_arn(arn: str) -> str:
     return arn[idx + len(marker):].strip() if idx != -1 else ""
 
 
+def known_pricing_for_wire_id(wire_id: str) -> dict | None:
+    """Static fallback pricing ($/1M tokens) from :data:`KNOWN_MODELS` for
+    ``wire_id``, honoring ``regional_pricing`` on non-global geo-prefixed
+    cross-region inference profiles when present."""
+    known = KNOWN_MODELS.get(family_of(wire_id))
+    if known is None:
+        return None
+    geo_match = _GEO_PREFIX_RE.match(wire_id.strip())
+    if geo_match and geo_match.group(1) != "global" and known.get("regional_pricing"):
+        return dict(known["regional_pricing"])
+    return dict(known["pricing"]) if known.get("pricing") else None
+
+
 def _lookup_known_metadata(wire_id: str) -> dict | None:
     """Match ``wire_id`` against ``MODEL_REGISTRY`` (Anthropic Claude) or
     :data:`KNOWN_MODELS`. Returns a partial metadata dict when matched, else
@@ -245,11 +272,28 @@ def _lookup_known_metadata(wire_id: str) -> dict | None:
     return {
         "context_length": known.get("context_length"),
         "max_completion_tokens": known.get("max_completion_tokens"),
-        "pricing": dict(known["pricing"]) if known.get("pricing") else None,
+        "pricing": known_pricing_for_wire_id(wire_id),
         "reasoning": reasoning,
-        "vision": False,
+        "vision": bool(known.get("vision", False)),
         "detail_tag": "reasoning" if reasoning else None,
     }
+
+
+def fallback_snapshot(wire_id: str) -> dict:
+    """Metadata snapshot for a Bedrock wire id not found in the cached catalog
+    (e.g. a custom id or ARN), populated from ``MODEL_REGISTRY`` /
+    :data:`KNOWN_MODELS`."""
+    meta = _lookup_known_metadata(wire_id)
+    if meta is None:
+        return {}
+    snapshot: dict = {
+        "context_length": meta["context_length"],
+        "max_completion_tokens": meta["max_completion_tokens"],
+        "pricing": dict(meta["pricing"]) if meta["pricing"] is not None else None,
+    }
+    if isinstance(meta.get("reasoning"), dict):
+        snapshot["reasoning"] = dict(meta["reasoning"])
+    return snapshot
 
 
 def _enrich_metadata(
@@ -259,14 +303,20 @@ def _enrich_metadata(
     input_modalities: list[str] | None,
     detail_bits: list[str],
     metadata_id: str | None = None,
+    pricing_index: dict | None = None,
 ) -> dict:
-    """Build one OpenRouter-shaped catalog row enriched from MODEL_REGISTRY
-    (for Claude models) or :data:`KNOWN_MODELS`.
+    """Build one OpenRouter-shaped catalog row enriched from live AWS pricing
+    (:mod:`chat.llm.bedrock_pricing`), ``MODEL_REGISTRY`` (for Claude models),
+    and :data:`KNOWN_MODELS`.
 
     When ``wire_id`` itself does not match (for example a custom application
     inference profile ARN/id), falls back to ``metadata_id`` (the profile's
-    underlying foundation model id).
+    underlying foundation model id). Live AWS pricing wins over static
+    fallback pricing when present so region and Global-vs-regional CRIS rates
+    are reflected accurately.
     """
+    from chat.llm.bedrock_pricing import lookup_pricing
+
     capabilities = ["tools"]
     if input_modalities and "IMAGE" in input_modalities:
         capabilities.append("vision")
@@ -301,39 +351,56 @@ def _enrich_metadata(
         if meta["detail_tag"]:
             bits.append(meta["detail_tag"])
 
+    dynamic_pricing = lookup_pricing(
+        pricing_index, wire_id, model_name=name, metadata_id=metadata_id,
+    )
+    if dynamic_pricing is not None:
+        entry["pricing"] = dynamic_pricing
+
     entry["detail"] = " · ".join(b for b in bits if b)
     return entry
 
 
-def _re_enrich_cached_entry(entry: dict) -> dict:
-    """Overlay current ``MODEL_REGISTRY`` / :data:`KNOWN_MODELS` metadata onto
-    a cached catalog row so newly added model families or updated prices take
-    effect immediately without waiting for the 24h cache TTL."""
+def _re_enrich_cached_entry(
+    entry: dict, *, pricing_index: dict | None = None,
+) -> dict:
+    """Overlay cached AWS pricing plus current ``MODEL_REGISTRY`` /
+    :data:`KNOWN_MODELS` metadata onto a cached catalog row so newly fetched
+    prices, newly added model families, or static price updates take effect
+    immediately without waiting for the 24h cache TTL."""
+    from chat.llm.bedrock_pricing import lookup_pricing
+
     meta = _lookup_known_metadata(entry["id"])
-    if meta is None:
+    dynamic_pricing = lookup_pricing(
+        pricing_index, entry["id"], model_name=entry.get("name", ""),
+    )
+    if meta is None and dynamic_pricing is None:
         return entry
     updated = dict(entry)
-    if meta.get("registry_id"):
-        updated["registry_id"] = meta["registry_id"]
-    if meta["context_length"] is not None:
-        updated["context_length"] = meta["context_length"]
-    if meta["max_completion_tokens"] is not None:
-        updated["max_completion_tokens"] = meta["max_completion_tokens"]
-    if meta["pricing"] is not None:
-        updated["pricing"] = dict(meta["pricing"])
-    if meta["reasoning"] is not None:
-        updated["reasoning"] = dict(meta["reasoning"])
-    if meta["vision"]:
-        caps = list(updated.get("capabilities") or [])
-        if "vision" not in caps:
-            caps.append("vision")
-        updated["capabilities"] = caps
-    tag = meta["detail_tag"]
-    if tag:
-        bits = [b for b in (updated.get("detail") or "").split(" · ") if b]
-        if tag not in bits:
-            bits.append(tag)
-        updated["detail"] = " · ".join(bits)
+    if meta is not None:
+        if meta.get("registry_id"):
+            updated["registry_id"] = meta["registry_id"]
+        if meta["context_length"] is not None:
+            updated["context_length"] = meta["context_length"]
+        if meta["max_completion_tokens"] is not None:
+            updated["max_completion_tokens"] = meta["max_completion_tokens"]
+        if meta["pricing"] is not None:
+            updated["pricing"] = dict(meta["pricing"])
+        if meta["reasoning"] is not None:
+            updated["reasoning"] = dict(meta["reasoning"])
+        if meta["vision"]:
+            caps = list(updated.get("capabilities") or [])
+            if "vision" not in caps:
+                caps.append("vision")
+            updated["capabilities"] = caps
+        tag = meta["detail_tag"]
+        if tag:
+            bits = [b for b in (updated.get("detail") or "").split(" · ") if b]
+            if tag not in bits:
+                bits.append(tag)
+            updated["detail"] = " · ".join(bits)
+    if dynamic_pricing is not None:
+        updated["pricing"] = dynamic_pricing
     return updated
 
 
@@ -402,14 +469,20 @@ def fetch_catalog(
     api_key: str,
     region: str = DEFAULT_BEDROCK_REGION,
     project_id: str | None = None,
+    *,
+    pricing_index: dict | None = None,
 ) -> list[dict]:
     """Download and normalize callable Bedrock chat models for ``region``."""
+    from chat.llm.bedrock_pricing import read_cached_region_pricing
+
     if not api_key:
         raise CatalogError("No API key saved yet.")
     clean_region = normalize_aws_region(region)
     if clean_region is None:
         raise CatalogError(f"Invalid AWS region: {region!r}")
     clean_project = normalize_bedrock_project_id(project_id) if project_id else None
+    if pricing_index is None:
+        pricing_index = read_cached_region_pricing(clean_region)
 
     headers = {"Authorization": f"Bearer {api_key}"}
     fm_error: CatalogError | None = None
@@ -486,6 +559,7 @@ def fetch_catalog(
             input_modalities=(underlying or {}).get("inputModalities"),
             detail_bits=detail_bits,
             metadata_id=underlying_id or None,
+            pricing_index=pricing_index,
         ))
 
     # 2. Directly callable ON_DEMAND foundation models
@@ -508,6 +582,7 @@ def fetch_catalog(
             display,
             input_modalities=summary.get("inputModalities"),
             detail_bits=detail_bits,
+            pricing_index=pricing_index,
         ))
 
     if not models:
@@ -538,6 +613,8 @@ def fetch_catalog(
 # ---------------------------------------------------------------------------
 
 def _read_regions_cache() -> dict[str, dict]:
+    from chat.llm.bedrock_pricing import read_cached_region_pricing
+
     try:
         with open(BEDROCK_CATALOG_FILE, "r") as f:
             data = json.load(f)
@@ -557,8 +634,10 @@ def _read_regions_cache() -> dict[str, dict]:
         raw_models = bucket.get("models")
         if not isinstance(fetched_at, (int, float)) or not isinstance(raw_models, list):
             continue
+        region_name = region.split(":", 1)[0] if isinstance(region, str) else DEFAULT_BEDROCK_REGION
+        pricing_index = read_cached_region_pricing(region_name)
         models = [
-            _re_enrich_cached_entry(m)
+            _re_enrich_cached_entry(m, pricing_index=pricing_index)
             for m in (validate_cached_entry(x) for x in raw_models)
             if m
         ]
@@ -574,6 +653,8 @@ def get_catalog(
 ) -> dict:
     """``{"models", "fetched_at", "stale", "error"}`` for ``region`` (and optional
     ``project_id``) (blocking)."""
+    from chat.llm.bedrock_pricing import get_region_pricing
+
     clean_region = normalize_aws_region(region) or DEFAULT_BEDROCK_REGION
     clean_project = normalize_bedrock_project_id(project_id) if project_id else None
     cache_key = f"{clean_region}:{clean_project}" if clean_project else clean_region
@@ -586,7 +667,13 @@ def get_catalog(
     if fresh and not refresh:
         return {**cached, "stale": False, "error": None}
     try:
-        models = fetch_catalog(api_key or "", region=clean_region, project_id=clean_project)
+        pricing_index = get_region_pricing(clean_region, refresh=refresh) if api_key else None
+        models = fetch_catalog(
+            api_key or "",
+            region=clean_region,
+            project_id=clean_project,
+            pricing_index=pricing_index,
+        )
     except CatalogError as exc:
         error = str(exc) or exc.__class__.__name__
         logger.warning("Amazon Bedrock catalog fetch failed (%s): %s", cache_key, error)

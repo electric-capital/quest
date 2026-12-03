@@ -256,8 +256,72 @@ def test_bedrock_rows_fall_back_to_known_models_and_registry(monkeypatch):
         "openrouter", "bedrock:us.anthropic.claude-sonnet-4-5-20250929-v1:0", metrics,
     ) == pytest.approx(18.30)
 
+    # Kimi K3.1 via KNOWN_MODELS: Global CRIS $4/$20 ($0.20 cache read = $24.20),
+    # US/IN CRIS +10% ($4.40/$22/$0.22 = $26.62)
+    assert estimate_cost_usd(
+        "openrouter", "bedrock:global.moonshotai.kimi-k3.1", metrics,
+    ) == pytest.approx(24.20)
+    assert estimate_cost_usd(
+        "openrouter", "bedrock:arn:aws:bedrock:us-east-1::foundation-model/moonshotai.kimi-k3.1", metrics,
+    ) == pytest.approx(24.20)
+    for regional_id in ("bedrock:us.moonshotai.kimi-k3.1", "bedrock:in.moonshotai.kimi-k3.1"):
+        assert estimate_cost_usd("openrouter", regional_id, metrics) == pytest.approx(26.62)
+
     # Unlisted Bedrock model still has no estimate
     assert estimate_cost_usd("openrouter", "bedrock:us.unknown.model-v1:0", metrics) is None
+
+
+def test_bedrock_rows_fall_back_to_cached_aws_price_list(monkeypatch):
+    """When data/bedrock_pricing.json holds cached AWS Price List entries,
+    unlisted Bedrock models and regional-vs-global CRIS profiles price from it
+    without touching the network, while non-Bedrock wire ids never match it."""
+    import json
+    import time
+
+    import chat.llm.bedrock_pricing as bp
+    import config.inference_providers as ip
+
+    monkeypatch.setattr(ip, "instance_model_pricing", lambda wire_id, at=None: None)
+    bp.BEDROCK_PRICING_FILE.write_text(json.dumps({
+        "regions": {
+            "us-east-1": {
+                "fetched_at": time.time(),
+                "by_wire": {
+                    "xai.grok-4.7": {
+                        "global": {"prompt": 2.0, "completion": 6.0, "cache_read": 0.5},
+                        "regional": {"prompt": 2.2, "completion": 6.6, "cache_read": 0.55},
+                    },
+                    "deepseek.v3.2": {
+                        "regional": {"prompt": 0.62, "completion": 1.85},
+                    },
+                },
+                "by_name": {
+                    "anthropicclaudeopus55": {
+                        "global": {"prompt": 4.0, "completion": 20.0, "cache_read": 0.2},
+                        "regional": {"prompt": 4.4, "completion": 22.0, "cache_read": 0.22},
+                    },
+                },
+            },
+        },
+    }))
+
+    metrics = {
+        "prompt_tokens": 2_000_000,
+        "cached_prompt_tokens": 1_000_000,
+        "completion_tokens": 1_000_000,
+    }
+    # Global vs Regional CRIS for unlisted xAI Grok 4.7
+    assert estimate_cost_usd("openrouter", "bedrock:global.xai.grok-4.7", metrics) == pytest.approx(8.50)
+    assert estimate_cost_usd("openrouter", "bedrock:us.xai.grok-4.7", metrics) == pytest.approx(9.35)
+    # Regional-only DeepSeek v3.2 (no cache_read -> cached tokens bill at input rate: 2*0.62 + 1.85 = 3.09)
+    assert estimate_cost_usd("openrouter", "bedrock:deepseek.v3.2", metrics) == pytest.approx(3.09)
+    # Regional Bedrock Claude Opus 5.5 gets AWS's +10% regional rate ($4.40 + $0.22 + $22.00 = $26.62)
+    assert estimate_cost_usd(
+        "openrouter", "bedrock:us.anthropic.claude-opus-5-5-20260922-v1:0", metrics,
+    ) == pytest.approx(26.62)
+    # Non-Bedrock OpenRouter/OpenAI wire ids must NEVER fall through to Bedrock pricing
+    assert estimate_cost_usd("openrouter", "openrouter:anthropic/claude-opus-5.5", metrics) is None
+    assert estimate_cost_usd("openrouter", "openai:gpt-4.1", metrics) is None
 
 
 def test_instance_snapshot_pricing_wins_over_bedrock_fallback(monkeypatch):
