@@ -74,6 +74,7 @@ def _isolated_inference_provider_files():
     """
     import chat.llm.anthropic_catalog as anthropic_catalog
     import chat.llm.bedrock_catalog as bedrock_catalog
+    import chat.llm.bedrock_pricing as bedrock_pricing
     import chat.llm.fireworks_catalog as fireworks_catalog
     import chat.llm.gemini_catalog as gemini_catalog
     import chat.llm.nearai_catalog as nearai_catalog
@@ -96,6 +97,7 @@ def _isolated_inference_provider_files():
         (gemini_catalog, "GEMINI_CATALOG_FILE", session_dir / "gemini_catalog.json"),
         (openai_catalog, "OPENAI_CATALOG_FILE", session_dir / "openai_catalog.json"),
         (bedrock_catalog, "BEDROCK_CATALOG_FILE", session_dir / "bedrock_catalog.json"),
+        (bedrock_pricing, "BEDROCK_PRICING_FILE", session_dir / "bedrock_pricing.json"),
         # Same for the admin Model Selection store (read by public_model_catalog
         # and the turn-level usage check): absent file = historical default
         # top-level picks.

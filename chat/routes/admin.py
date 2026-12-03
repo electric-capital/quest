@@ -2172,18 +2172,41 @@ async def _catalog_snapshots(instance: dict, wire_ids: list[str]) -> dict[str, d
     """
     if not wire_ids:
         return {}
+    import asyncio
+
     from chat.llm.model_setup import fetch_instance_catalog
     from chat.llm.openrouter_catalog import catalog_snapshot
-    from config.inference_providers import INSTANCE_KINDS
+    from config.inference_providers import DEFAULT_BEDROCK_REGION, INSTANCE_KINDS
 
     catalog = await fetch_instance_catalog(instance)
-    if INSTANCE_KINDS[instance["kind"]]["catalog"] == "server":
+    source = INSTANCE_KINDS[instance["kind"]]["catalog"]
+    if source == "server":
         from chat.llm.local_catalog import default_snapshot
 
         return {
             wire_id: catalog_snapshot(catalog["models"], wire_id) or default_snapshot(instance)
             for wire_id in wire_ids
         }
+    if source == "bedrock":
+        from chat.llm.bedrock_catalog import fallback_snapshot
+        from chat.llm.bedrock_pricing import get_region_pricing, lookup_pricing
+
+        region = instance.get("region") or DEFAULT_BEDROCK_REGION
+        pricing_index = await asyncio.to_thread(get_region_pricing, region)
+        out: dict[str, dict] = {}
+        for wire_id in wire_ids:
+            snap = catalog_snapshot(catalog["models"], wire_id)
+            if snap is None:
+                snap = fallback_snapshot(wire_id)
+            else:
+                snap = dict(snap)
+            dynamic_pricing = lookup_pricing(
+                pricing_index, wire_id, model_name=snap.get("name", ""),
+            )
+            if dynamic_pricing is not None:
+                snap["pricing"] = dynamic_pricing
+            out[wire_id] = snap
+        return out
     return {
         wire_id: catalog_snapshot(catalog["models"], wire_id) or {}
         for wire_id in wire_ids
