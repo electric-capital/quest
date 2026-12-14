@@ -142,8 +142,8 @@ export function AdminOpsMenu({ inline = false }: AdminOpsMenuProps = {}) {
                     className="admin-ops-item admin-ops-user-item"
                     onClick={() => handleUserSelect(u)}
                   >
-                    <span className="admin-ops-user-name">{u.name}</span>
-                    <span className="admin-ops-user-email">{u.email}</span>
+                    <span className="admin-ops-user-name" title={u.name}>{u.name}</span>
+                    <span className="admin-ops-user-email" title={u.email}>{u.email}</span>
                   </button>
                 ))}
                 {userList.length === 0 && (
