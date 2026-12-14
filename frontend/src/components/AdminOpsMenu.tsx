@@ -29,9 +29,13 @@ export function AdminOpsMenu({ inline = false }: AdminOpsMenuProps = {}) {
   const [confirmingShutdown, setConfirmingShutdown] = useState(false);
   const [showUserPicker, setShowUserPicker] = useState(false);
   const [userList, setUserList] = useState<UserSearchResult[]>([]);
+  const [userQuery, setUserQuery] = useState('');
+  const [activeUserIndex, setActiveUserIndex] = useState(0);
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const userItemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -42,6 +46,8 @@ export function AdminOpsMenu({ inline = false }: AdminOpsMenuProps = {}) {
         setIsOpen(false);
         setConfirmingShutdown(false);
         setShowUserPicker(false);
+        setUserQuery('');
+        setActiveUserIndex(0);
       }
     }
 
@@ -49,7 +55,25 @@ export function AdminOpsMenu({ inline = false }: AdminOpsMenuProps = {}) {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [isOpen]);
 
+  // Focus the typeahead input when entering the user picker
+  useEffect(() => {
+    if (isOpen && showUserPicker) {
+      searchInputRef.current?.focus();
+    }
+  }, [isOpen, showUserPicker]);
+
   if (!isAdmin && !isImpersonating) return null;
+
+  const trimmedQuery = userQuery.trim().toLowerCase();
+  const filteredUsers = trimmedQuery
+    ? userList.filter(
+        (u) =>
+          u.name.toLowerCase().includes(trimmedQuery) ||
+          u.email.toLowerCase().includes(trimmedQuery),
+      )
+    : userList;
+  const safeActiveIndex =
+    filteredUsers.length > 0 ? Math.min(activeUserIndex, filteredUsers.length - 1) : -1;
 
   const handleShutdownClick = async () => {
     if (!confirmingShutdown) {
@@ -74,6 +98,8 @@ export function AdminOpsMenu({ inline = false }: AdminOpsMenuProps = {}) {
     try {
       const data = await fetchAdminUsers();
       setUserList(data.users);
+      setUserQuery('');
+      setActiveUserIndex(0);
       setShowUserPicker(true);
     } catch (err) {
       console.error('Failed to fetch users:', err);
@@ -107,12 +133,43 @@ export function AdminOpsMenu({ inline = false }: AdminOpsMenuProps = {}) {
     setIsOpen((prev) => !prev);
     setConfirmingShutdown(false);
     setShowUserPicker(false);
+    setUserQuery('');
+    setActiveUserIndex(0);
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown') {
+      if (filteredUsers.length === 0) return;
+      e.preventDefault();
+      const next = (safeActiveIndex + 1) % filteredUsers.length;
+      setActiveUserIndex(next);
+      userItemRefs.current[next]?.scrollIntoView?.({ block: 'nearest' });
+    } else if (e.key === 'ArrowUp') {
+      if (filteredUsers.length === 0) return;
+      e.preventDefault();
+      const next = (safeActiveIndex - 1 + filteredUsers.length) % filteredUsers.length;
+      setActiveUserIndex(next);
+      userItemRefs.current[next]?.scrollIntoView?.({ block: 'nearest' });
+    } else if (e.key === 'Enter') {
+      if (safeActiveIndex >= 0 && filteredUsers[safeActiveIndex]) {
+        e.preventDefault();
+        handleUserSelect(filteredUsers[safeActiveIndex]);
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      if (userQuery) {
+        setUserQuery('');
+        setActiveUserIndex(0);
+      } else {
+        setShowUserPicker(false);
+      }
+    }
   };
 
   return (
     <div className={`admin-ops-container${inline ? ' admin-ops-inline' : ''}`} ref={menuRef}>
       {isOpen && (
-        <div className="admin-ops-dropdown">
+        <div className={`admin-ops-dropdown${showUserPicker ? ' admin-ops-dropdown-picker' : ''}`}>
           {isImpersonating && (
             <>
               <div className="admin-ops-impersonating-info">
@@ -131,24 +188,49 @@ export function AdminOpsMenu({ inline = false }: AdminOpsMenuProps = {}) {
             <>
               <button
                 className="admin-ops-item admin-ops-item-back"
-                onClick={() => setShowUserPicker(false)}
+                onClick={() => {
+                  setShowUserPicker(false);
+                  setUserQuery('');
+                  setActiveUserIndex(0);
+                }}
               >
                 &larr; Back
               </button>
+              <div className="admin-ops-user-search">
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  className="admin-ops-user-search-input"
+                  placeholder="Filter users..."
+                  aria-label="Filter users"
+                  value={userQuery}
+                  onChange={(e) => {
+                    setUserQuery(e.target.value);
+                    setActiveUserIndex(0);
+                  }}
+                  onKeyDown={handleSearchKeyDown}
+                />
+              </div>
               <div className="admin-ops-user-list">
-                {userList.map((u) => (
+                {filteredUsers.map((u, idx) => (
                   <button
                     key={u.id}
-                    className="admin-ops-item admin-ops-user-item"
+                    ref={(el) => {
+                      userItemRefs.current[idx] = el;
+                    }}
+                    className={`admin-ops-item admin-ops-user-item${idx === safeActiveIndex ? ' active' : ''}`}
+                    onMouseEnter={() => setActiveUserIndex(idx)}
                     onClick={() => handleUserSelect(u)}
                   >
-                    <span className="admin-ops-user-name">{u.name}</span>
-                    <span className="admin-ops-user-email">{u.email}</span>
+                    <span className="admin-ops-user-name" title={u.name}>{u.name}</span>
+                    <span className="admin-ops-user-email" title={u.email}>{u.email}</span>
                   </button>
                 ))}
-                {userList.length === 0 && (
+                {userList.length === 0 ? (
                   <div className="admin-ops-no-users">No other users found</div>
-                )}
+                ) : filteredUsers.length === 0 ? (
+                  <div className="admin-ops-no-users">No matching users</div>
+                ) : null}
               </div>
             </>
           ) : isAdmin ? (

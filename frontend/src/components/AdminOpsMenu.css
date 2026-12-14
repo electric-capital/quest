@@ -65,12 +65,12 @@
 }
 
 /* Inline variant - rendered in the sidebar UserInfoBar next to the gear.
-   The dropdown still opens upward, overlaying the sidebar content. */
+   The dropdown opens upward and rightward so it clears the left viewport edge. */
 .admin-ops-container.admin-ops-inline {
   position: relative;
   bottom: auto;
   right: auto;
-  z-index: 20;
+  z-index: 200;
 }
 
 .admin-ops-inline .admin-ops-button {
@@ -103,12 +103,21 @@
   color: #fde68a;
 }
 
-/* Dropdown menu - opens upward from the button */
+/* Dropdown menu - opens upward from the button.
+   Floating variant (bottom-right of viewport) anchors to its right edge;
+   inline sidebar variant overrides horizontal alignment below. */
 .admin-ops-dropdown {
   position: absolute;
   bottom: calc(100% + 0.5rem);
   right: 0;
+  width: max-content;
   min-width: 160px;
+  max-width: min(320px, calc(100vw - 2rem));
+  max-height: calc(100vh - 5rem);
+  max-height: calc(100dvh - 5rem);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
   background-color: #2a2a2a;
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 6px;
@@ -116,16 +125,41 @@
   overflow: hidden;
 }
 
+/* Steady width for the searchable user picker so filtering doesn't jitter the box. */
+.admin-ops-dropdown.admin-ops-dropdown-picker {
+  width: 300px;
+}
+
+/* Inline sidebar button sits near the left edge of the desktop viewport
+   (~212px from left), so anchor to the button's left edge and open rightward
+   instead of letting wide user-picker emails clip past the left edge. */
+.admin-ops-inline .admin-ops-dropdown {
+  left: 0;
+  right: auto;
+}
+
+/* Inside the mobile drawer (width: min(85vw, 320px)), the wrench sits near the
+   right side of the screen; open leftward aligned near the drawer's right edge
+   and cap width to stay inside the drawer without clipping either side. */
+.mobile-drawer .admin-ops-inline .admin-ops-dropdown {
+  left: auto;
+  right: -2.5rem;
+  max-width: calc(min(85vw, 320px) - 1rem);
+}
+
 /* Menu items */
 .admin-ops-item {
   display: block;
   width: 100%;
+  box-sizing: border-box;
+  flex-shrink: 0;
   padding: 0.5rem 0.75rem;
   border: none;
   background: none;
   color: rgba(255, 255, 255, 0.8);
   font-size: 0.85rem;
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.15s, color 0.15s;
 }
@@ -147,10 +181,12 @@
 
 /* Impersonation info row in dropdown */
 .admin-ops-impersonating-info {
+  flex-shrink: 0;
   padding: 0.4rem 0.75rem;
   font-size: 0.8rem;
   color: rgba(255, 255, 255, 0.5);
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  overflow-wrap: anywhere;
 }
 
 .admin-ops-impersonating-info strong {
@@ -181,10 +217,42 @@
   color: rgba(255, 255, 255, 0.5);
 }
 
+/* User picker typeahead search */
+.admin-ops-user-search {
+  flex-shrink: 0;
+  padding: 0.4rem 0.5rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.admin-ops-user-search-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.8rem;
+  font-family: inherit;
+  color: rgba(255, 255, 255, 0.9);
+  background-color: rgba(0, 0, 0, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 4px;
+  outline: none;
+}
+
+.admin-ops-user-search-input::placeholder {
+  color: rgba(255, 255, 255, 0.4);
+}
+
+.admin-ops-user-search-input:focus {
+  border-color: var(--accent, #646cff);
+}
+
 /* User picker scrollable list */
 .admin-ops-user-list {
+  flex: 1 1 auto;
+  min-height: 0;
   max-height: 240px;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
 /* Individual user row */
@@ -193,15 +261,30 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 1px;
+  min-width: 0;
   padding: 0.4rem 0.75rem;
 }
 
+.admin-ops-user-item.active {
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
 .admin-ops-user-name {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 0.85rem;
   font-weight: 500;
 }
 
 .admin-ops-user-email {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 0.75rem;
   color: rgba(255, 255, 255, 0.4);
 }
@@ -298,6 +381,24 @@
   .admin-ops-item-back {
     border-bottom-color: rgba(0, 0, 0, 0.1);
     color: rgba(0, 0, 0, 0.5);
+  }
+
+  .admin-ops-user-search {
+    border-bottom-color: rgba(0, 0, 0, 0.1);
+  }
+
+  .admin-ops-user-search-input {
+    color: rgba(0, 0, 0, 0.87);
+    background-color: rgba(0, 0, 0, 0.03);
+    border-color: rgba(0, 0, 0, 0.18);
+  }
+
+  .admin-ops-user-search-input::placeholder {
+    color: rgba(0, 0, 0, 0.4);
+  }
+
+  .admin-ops-user-item.active {
+    background-color: rgba(0, 0, 0, 0.05);
   }
 
   .admin-ops-user-email {
