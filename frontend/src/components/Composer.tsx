@@ -592,10 +592,15 @@ export function Composer({
     prevStreamingRef.current = isStreaming;
   }, [isStreaming, isMobile]);
 
-  // Focus on mount when there are no messages yet (home screen + fresh chat).
+  // Focus on mount when there are no messages yet (home screen + fresh chat),
+  // unless another control on the page (such as the AutoProject brief editor or
+  // title rename input) already holds focus.
   useEffect(() => {
     if (isFirstMessage && !inputDisabled && !isMobile) {
-      inputRef.current?.focus({ preventScroll: true });
+      const focused = document.activeElement;
+      if (!focused || focused === document.body || rootRef.current?.contains(focused)) {
+        inputRef.current?.focus({ preventScroll: true });
+      }
     }
     // Intentionally mount-only (and on conversation switch via the key below);
     // we don't want to steal focus on every render.

@@ -163,10 +163,18 @@ interface Props {
   openRunConversationId?: string | null;
   openRunSeq?: number | null;
   autoproject?: AutoProject;
+  onViewRun?: (conversationId: string) => void;
   onNewestVisibleChange?: (visible: boolean) => void;
 }
 
-function Column({ runs, openRunConversationId = null, openRunSeq = null, autoproject = AUTOPROJECT, onNewestVisibleChange = () => {} }: Props) {
+function Column({
+  runs,
+  openRunConversationId = null,
+  openRunSeq = null,
+  autoproject = AUTOPROJECT,
+  onViewRun = () => {},
+  onNewestVisibleChange = () => {},
+}: Props) {
   return (
     <AutoProjectMainColumn
       autoprojectId="ap1"
@@ -176,7 +184,7 @@ function Column({ runs, openRunConversationId = null, openRunSeq = null, autopro
       lead={<div>brief</div>}
       openRunConversationId={openRunConversationId}
       openRunSeq={openRunSeq}
-      onViewRun={() => {}}
+      onViewRun={onViewRun}
       onOpenFile={() => {}}
       onNewestVisibleChange={onNewestVisibleChange}
     />
@@ -357,15 +365,19 @@ describe('AutoProjectMainColumn composer routing', () => {
     expect(mocks.startAutoProjectRunFromComposer).not.toHaveBeenCalled();
   });
 
-  it('locks the composer while a run works and stops that run', () => {
+  it('shows active work in the floating dock while a run works and stops that run', () => {
+    const onViewRun = vi.fn();
     const working = run(4, { status: 'running', result: null });
-    render(<Column runs={runsView([...seqs(1, 3), working], { hasOlder: false })} />);
-    expect(screen.getByTestId('composer').textContent).toBe('Working...');
-    expect(mocks.composerProps!.disabled).toBe(true);
+    render(<Column runs={runsView([...seqs(1, 3), working], { hasOlder: false })} onViewRun={onViewRun} />);
+    expect(screen.queryByTestId('composer')).toBeNull();
+    const bar = screen.getByTestId('autoproject-floating-work');
+    expect(bar.textContent).toContain('Thinking');
+    expect(bar.textContent).toContain('Update 4');
 
-    act(() => mocks.composerProps!.onSubmit(submission('ignored')));
-    expect(mocks.startAutoProjectRunFromComposer).not.toHaveBeenCalled();
-    act(() => mocks.composerProps!.onStop!());
+    fireEvent.click(screen.getByRole('button', { name: 'View details' }));
+    expect(onViewRun).toHaveBeenCalledWith('c4');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
     expect(mocks.stopAutoProjectRun).toHaveBeenCalledWith('c4');
   });
 
@@ -377,13 +389,13 @@ describe('AutoProjectMainColumn composer routing', () => {
   });
 });
 
-describe('AutoProjectMainColumn floating composer / working button', () => {
-  function stubScrollBoxes(boxes: { composerTop: number; updates: Record<string, number> }) {
+describe('AutoProjectMainColumn floating composer dock', () => {
+  function stubScrollBoxes(boxes: { dockHeight?: number; updates: Record<string, number> }) {
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
       const box = (top: number, height = 200) =>
         ({ top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
       if (this.classList.contains('autoproject-page-scroller')) return box(0, 600);
-      if (this.classList.contains('autoproject-composer-block')) return box(boxes.composerTop, 120);
+      if (this.classList.contains('autoproject-floating-dock')) return box(600 - (boxes.dockHeight ?? 0), boxes.dockHeight ?? 0);
       const id = (this as HTMLElement).dataset?.runId;
       if (id && id in boxes.updates) return box(boxes.updates[id], 200);
       return box(0, 0);
@@ -399,20 +411,18 @@ describe('AutoProjectMainColumn floating composer / working button', () => {
     return { scroller, scrollTo };
   }
 
-  it('jumps to and focuses the composer when idle', () => {
-    stubScrollBoxes({ composerTop: 820, updates: { r1: 1000 } });
+  it('mounts the composer in the floating dock outside the scroller when idle', () => {
     const { container } = render(<Column runs={runsView([run(1)], { hasOlder: false })} />);
-    const { scrollTo } = setupScroller(container);
-
-    const btn = screen.getByRole('button', { name: 'New Request — jump to composer' });
-    fireEvent.click(btn);
-    // 820 - 12px margin = 808
-    expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 808 }));
-    expect(document.activeElement).toBe(screen.getByLabelText('Composer input'));
+    const scroller = container.querySelector('.autoproject-page-scroller')!;
+    const dock = container.querySelector('.autoproject-floating-dock')!;
+    const composer = screen.getByTestId('composer');
+    expect(dock.contains(composer)).toBe(true);
+    expect(scroller.contains(composer)).toBe(false);
+    expect(screen.queryByRole('button', { name: /New Request/i })).toBeNull();
   });
 
-  it('turns into an animated spinner while a run is working and scrolls to the latest update', () => {
-    stubScrollBoxes({ composerTop: 820, updates: { r1: 1300, r2: 1000 } });
+  it('shows the active-work bar with animated Quest logo while running and scrolls to the latest update', () => {
+    stubScrollBoxes({ updates: { r1: 1300, r2: 1000 } });
     const running = run(2, { status: 'running', result: null, finished_at: null });
     const { container } = render(
       <Column
@@ -422,18 +432,18 @@ describe('AutoProjectMainColumn floating composer / working button', () => {
     );
     const { scrollTo } = setupScroller(container);
 
-    const btn = screen.getByRole('button', { name: 'Working — jump to latest update' });
-    expect(btn.textContent).toBe('Working');
-    expect(btn.querySelector('.quest-logo--animated')).toBeTruthy();
-    fireEvent.click(btn);
+    const bar = screen.getByTestId('autoproject-floating-work');
+    expect(bar.querySelector('.quest-logo--animated')).toBeTruthy();
+    const jumpBtn = screen.getByRole('button', { name: 'Thinking — jump to update 2' });
+    fireEvent.click(jumpBtn);
     // Recent first: r2 is at the top (1000 - 12 = 988).
     expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 988 }));
   });
 
-  it('scrolls to the newest update in oldest-first order when working', () => {
+  it('scrolls to the newest update in oldest-first order when clicking the active-work bar', () => {
     localStorage.setItem('quest_autoproject_updates_order', 'oldest');
     // The mock renders recent-first in DOM, so the last article is r1; oldest-first treats last DOM element as newest.
-    stubScrollBoxes({ composerTop: 820, updates: { r2: 1000, r1: 1500 } });
+    stubScrollBoxes({ updates: { r2: 1000, r1: 1500 } });
     const running = run(2, { status: 'running', result: null, finished_at: null });
     const { container } = render(
       <Column
@@ -443,45 +453,56 @@ describe('AutoProjectMainColumn floating composer / working button', () => {
     );
     const { scrollTo } = setupScroller(container);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Working — jump to latest update' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Thinking — jump to update 2' }));
     expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 1488 }));
   });
 
-  it('turns into the spinner while a fallback active_run is running before the run loads', () => {
-    stubScrollBoxes({ composerTop: 820, updates: { r1: 1000 } });
+  it('shows active work for a fallback active_run before the run loads', () => {
+    stubScrollBoxes({ updates: { r1: 1000 } });
     render(
       <Column
         runs={runsView([run(1)], { hasOlder: false })}
         autoproject={{ ...AUTOPROJECT, active_run: { id: 'r9', seq: 9, status: 'running' } } as AutoProject}
       />,
     );
-    expect(screen.getByRole('button', { name: 'Working — jump to latest update' })).toBeTruthy();
+    const bar = screen.getByTestId('autoproject-floating-work');
+    expect(bar.textContent).toContain('Working...');
+    expect(bar.textContent).toContain('Update 9');
   });
 
-  it('jumps to the composer when waiting on a pending question, and to the latest update when waiting on a card', () => {
+  it('keeps the floating composer for a pending question and shows the waiting bar for a card', () => {
     const question: AutoProjectQuestion = {
       handle_id: 'h1', question: 'Which option?', options: [], answer: null, status: 'pending', asked_at: null, answered_at: null,
     };
-    stubScrollBoxes({ composerTop: 820, updates: { r2: 1050 } });
+    stubScrollBoxes({ updates: { r2: 1050 } });
     const waitingQuestion = run(2, { status: 'waiting', result: null, questions: [question] });
     const { container, rerender } = render(
       <Column runs={runsView([waitingQuestion], { hasOlder: false })} />,
     );
     const { scrollTo } = setupScroller(container);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Jump to composer to answer' }));
-    expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 808 }));
-    expect(document.activeElement).toBe(screen.getByLabelText('Composer input'));
+    expect(screen.getByTestId('composer')).toBeTruthy();
+    expect(screen.queryByTestId('autoproject-floating-work')).toBeNull();
+    expect(screen.getByText('Answering the question')).toBeTruthy();
 
-    scrollTo.mockClear();
     const waitingCard = run(2, { status: 'waiting', result: null, questions: [] });
     rerender(<Column runs={runsView([waitingCard], { hasOlder: false })} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Jump to latest update (needs your input)' }));
+    expect(screen.queryByTestId('composer')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Review' }));
     expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 1038 }));
   });
 
-  it('omits the floating button on archived AutoProjects', () => {
-    render(<Column runs={runsView([run(1)], { hasOlder: false })} autoproject={{ ...AUTOPROJECT, archived: true }} />);
-    expect(screen.queryByRole('button', { name: /composer|latest update/i })).toBeNull();
+  it('treats an update hidden behind the floating dock as off screen for read state', () => {
+    // Scroller is 0..600, floating dock covers the bottom 120px (visible bottom = 480).
+    // Update r2 starts at y=500 (behind the floating dock).
+    stubScrollBoxes({ dockHeight: 120, updates: { r2: 500 } });
+    const onNewestVisibleChange = vi.fn();
+    render(
+      <Column
+        runs={runsView(seqs(1, 2), { hasOlder: false })}
+        onNewestVisibleChange={onNewestVisibleChange}
+      />,
+    );
+    expect(onNewestVisibleChange.mock.calls).toEqual([[false]]);
   });
 });

@@ -161,11 +161,15 @@ describe('AutoProject page composer', () => {
       expect.objectContaining({ text: 'Draft the summary' }),
       expect.anything(),
     );
-    // The optimistic entry shows at once and the composer locks without Stop.
+    // The optimistic entry shows at once and the floating dock switches to the
+    // active-work bar ("Starting", no Stop yet).
     const pending = screen.getByRole('article', { name: 'New update' });
     expect(within(pending).getByText('Draft the summary')).toBeTruthy();
-    expect(prompt().disabled).toBe(true);
-    expect(prompt().placeholder).toBe('Starting...');
+    const floatingWork = screen.getByTestId('autoproject-floating-work');
+    expect(within(floatingWork).getByText('Starting')).toBeTruthy();
+    expect(within(floatingWork).getByText('New update')).toBeTruthy();
+    expect(within(floatingWork).getByText('Draft the summary')).toBeTruthy();
+    expect(screen.queryByRole('form', { name: 'Composer' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
 
     finish({ conversationId: 'conv-2' });
@@ -179,33 +183,42 @@ describe('AutoProject page composer', () => {
     expect(screen.getByText('Write a prompt first.')).toBeTruthy();
   });
 
-  it('shows "Working..." with Stop on the running update\'s conversation', () => {
+  it('shows live activity with Stop in the floating dock on a running update', () => {
     mocks.stopAutoProjectRun.mockReturnValue(true);
     const running = makeRun(2, { status: 'running', result: null, finished_at: null });
     renderColumn({ ...AP, active_run: { id: 'run-2', seq: 2, status: 'running' } }, makeRunsView([makeRun(1), running]));
-    expect(prompt().placeholder).toBe('Working...');
-    expect(prompt().disabled).toBe(true);
+    expect(screen.queryByRole('form', { name: 'Composer' })).toBeNull();
 
-    const composer = screen.getByRole('form', { name: 'Composer' });
-    fireEvent.click(within(composer).getByRole('button', { name: 'Stop' }));
+    const floatingWork = screen.getByTestId('autoproject-floating-work');
+    expect(floatingWork.dataset.mode).toBe('working');
+    expect(within(floatingWork).getByText('Reading files')).toBeTruthy();
+    expect(within(floatingWork).getByText('Update 2')).toBeTruthy();
+    fireEvent.click(within(floatingWork).getByRole('button', { name: 'Stop' }));
     expect(mocks.stopAutoProjectRun).toHaveBeenCalledWith('conv-2');
-    expect(screen.getByRole('button', { name: 'Stopping...' })).toBeTruthy();
+    expect(within(floatingWork).getByRole('button', { name: 'Stopping...' })).toBeTruthy();
   });
 
-  it('locks with Stop while an update waits on something other than a question', () => {
+  it('shows waiting status with Review and Stop while an update waits on something other than a question', () => {
     // The approval / connect wording is autoprojectComposerState's (its own tests).
     const waiting = makeRun(2, { status: 'waiting', result: null });
     renderColumn({ ...AP, active_run: { id: 'run-2', seq: 2, status: 'waiting' } }, makeRunsView([waiting]));
-    expect(prompt().placeholder).toBe('Waiting for you');
-    expect(prompt().disabled).toBe(true);
-    expect(within(screen.getByRole('form', { name: 'Composer' })).getByRole('button', { name: 'Stop' })).toBeTruthy();
+    expect(screen.queryByRole('form', { name: 'Composer' })).toBeNull();
+
+    const floatingWork = screen.getByTestId('autoproject-floating-work');
+    expect(floatingWork.dataset.mode).toBe('waiting');
+    expect(within(floatingWork).getByText('Waiting for you')).toBeTruthy();
+    expect(within(floatingWork).getByRole('button', { name: 'Review' })).toBeTruthy();
+    expect(within(floatingWork).getByRole('button', { name: 'Stop' })).toBeTruthy();
     expect(screen.queryByText(/Answering/)).toBeNull();
   });
 
-  it('locks without Stop while the active update is not loaded yet', () => {
+  it('shows Working... without Stop while the active update is not loaded yet', () => {
     renderColumn({ ...AP, active_run: { id: 'run-9', seq: 9, status: 'running' } }, makeRunsView([makeRun(1)]));
-    expect(prompt().placeholder).toBe('Working...');
-    expect(prompt().disabled).toBe(true);
+    expect(screen.queryByRole('form', { name: 'Composer' })).toBeNull();
+
+    const floatingWork = screen.getByTestId('autoproject-floating-work');
+    expect(within(floatingWork).getByText('Working...')).toBeTruthy();
+    expect(within(floatingWork).getByText('Update 9')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
   });
 

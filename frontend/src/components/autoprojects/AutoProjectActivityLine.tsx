@@ -82,14 +82,16 @@ export function AutoProjectActivityLine({
   )
 }
 
-/** Whole seconds since `startedAt`, re-rendering every second. */
-function useElapsedSeconds(startedAt: string): number {
-  const startMs = parseUTCTimestamp(startedAt).getTime()
+/** Whole seconds since `startedAt`, re-rendering every second (0 when null/invalid). */
+export function useElapsedSeconds(startedAt: string | null): number {
+  const startMs = startedAt ? parseUTCTimestamp(startedAt).getTime() : Number.NaN
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
+    if (!startedAt || Number.isNaN(startMs)) return
+    setNow(Date.now())
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [])
+  }, [startedAt, startMs])
   if (Number.isNaN(startMs)) return 0
   return Math.max(0, Math.floor((now - startMs) / 1000))
 }

@@ -28,7 +28,6 @@ function buildColumn(opts: { brief?: string; updates?: string; artifacts?: boole
     </section>
     <section class="autoproject-card autoproject-files"><h2 class="autoproject-card-title">AutoProject files</h2></section>
     ${opts.artifacts ? '<section class="autoproject-card autoproject-artifacts"><h2 class="autoproject-card-title">Docs and tables</h2></section>' : ''}
-    <div class="autoproject-composer-block"></div>
     <section class="autoproject-card autoproject-updates">
       <h2 class="autoproject-card-title">Updates</h2>
       <div class="autoproject-updates-list">${opts.updates ?? ''}</div>

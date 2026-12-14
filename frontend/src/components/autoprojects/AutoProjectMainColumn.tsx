@@ -23,7 +23,7 @@ import { errorMessage } from '../../utils/errorMessage'
 import { DocConfirmDialog } from '../docs/DocConfirmDialog'
 import { UploadProgress, type UploadStatus } from '../UploadProgress'
 import { AutoProjectComposer } from './AutoProjectComposer'
-import { AutoProjectFloatingButton, type AutoProjectFloatingButtonMode } from './AutoProjectFloatingButton'
+import { AutoProjectFloatingWork } from './AutoProjectFloatingWork'
 import { AutoProjectHeader, type AutoProjectHeaderJump, type AutoProjectHeaderJumpTarget } from './AutoProjectHeader'
 import { AutoProjectNotice } from './AutoProjectNotice'
 import { AutoProjectOutline, useAutoProjectOutlineShown } from './AutoProjectOutline'
@@ -85,20 +85,25 @@ function newestElement(section: HTMLElement | null, order: AutoProjectUpdatesOrd
 
 /**
  * The AutoProject page's main column (AutoProjectPage), on every screen size: the
- * header, the page's notice, and one scroller holding the `lead` content
- * (the Brief and AutoProject files cards, from AutoProjectPage), the composer in the page
- * flow, and the Updates card (AutoProjectUpdates) under it. Nothing is pinned to
- * the bottom. The page opens at the TOP, on the brief. While the scroller is
- * wide enough (useAutoProjectOutlineShown) the outline (AutoProjectOutline, a
- * table of contents of the column) sits sticky left of the column, the pair
- * centred.
+ * header, the page's notice, one scroller holding the `lead` content
+ * (the Brief, Agent Brief, AutoProject files and Docs and tables cards, from
+ * AutoProjectPage) and the Updates card (AutoProjectUpdates) under it, and a
+ * floating composer dock hovering over the bottom of the scroller. The page opens
+ * at the TOP, on the brief. While the scroller is wide enough
+ * (useAutoProjectOutlineShown) the outline (AutoProjectOutline, a table of
+ * contents of the column) sits sticky left of the column, the pair centred; the
+ * floating dock mirrors that grid so it centres over the cards and stays clear of
+ * the outline.
  *
  * It owns the run side of the page: the composer's state
  * (deriveAutoProjectComposerState: start a run, answer the pending question, or
- * locked with Stop; an archived AutoProject gets an Unarchive notice instead), the
- * optimistic entry of a run being started, Stop, the delete-entry confirm,
+ * locked with Stop; an archived AutoProject gets a compact Unarchive bar instead),
+ * the optimistic entry of a run being started, Stop, the delete-entry confirm,
  * the activity of the active run (useAutoProjectRunActivity, once, for that run
- * only) and the approval / connect cards kept for it.
+ * only) and the approval / connect cards kept for it. While a run is starting,
+ * working, or waiting on an approval/connect card, the floating dock switches to
+ * AutoProjectFloatingWork so the user can always see the current work, jump to
+ * the active update, open its details, or stop it from anywhere on the page.
  *
  * Cards: `open_requests` lists only OPEN cards, so a card resolved here
  * would vanish on the next refresh. The column keeps every card it has seen
@@ -120,23 +125,15 @@ function newestElement(section: HTMLElement | null, order: AutoProjectUpdatesOrd
  *   scrolling its top into view, with a working mark while a run is active
  *   and an unread mark while the AutoProject is unread; otherwise "Brief" once
  *   scrolled down, scrolling back to the top; no button with both in view.
- * - Bottom-left floating button (AutoProjectFloatingButton, absent while
- *   archived): jumps to the in-flow composer and focuses it while idle or
- *   answering a question; turns into an animated spinner while a run works
- *   (or a start/answer is in flight) that scrolls to the newest update; shows
- *   "Needs you" jumping to the newest update while waiting on an approval or
- *   connect card.
  * - `onNewestVisibleChange` reports whether the newest update reaches into
- *   the view, for the page's mark-as-read rule.
- * - Sending a prompt or an answer shows the newest update. Oldest first
+ *   the unobstructed view (above the floating dock), for the page's mark-as-read
+ *   rule.
+ * - Sending a prompt or an answer brings the newest update into view. Oldest first
  *   that is the end, and the column then follows growth at the bottom (the
  *   run's activity, its result) for as long as the user stays there; recent
- *   first it is the top of the Updates card, right under the composer, so
- *   the view moves only to keep the composer and the update together.
- *   Opening at the top never pins it.
- * - While a question waits, the composer's "Answering the question" label
- *   quotes it and offers "Show question", which scrolls its card into view
- *   (oldest first it can be far below the composer).
+ *   first it is the top of the Updates card. Opening at the top never pins it.
+ * - While a question waits, the floating composer's "Answering the question"
+ *   header quotes it and offers "Show question", which scrolls its card into view.
  * - "Show earlier updates" sits at the old end. Oldest first it keeps the
  *   previously first update where it was on screen once the older page is
  *   prepended (measured before and after in a layout effect; the browser's
@@ -315,7 +312,7 @@ export function AutoProjectMainColumn({
   const columnRef = useRef<HTMLDivElement>(null)
   const outlineShown = useAutoProjectOutlineShown(scrollerRef)
   const updatesRef = useRef<HTMLElement>(null)
-  const composerBlockRef = useRef<HTMLDivElement>(null)
+  const floatingDockRef = useRef<HTMLDivElement>(null)
   // Following the end: only after the user scrolled there or sent something.
   const pinnedRef = useRef(false)
   // The first update before an older page is prepended, to keep it in place.
@@ -345,11 +342,17 @@ export function AutoProjectMainColumn({
     pinnedRef.current = true
   }, [])
 
+  /** Bottom edge of the scroller that is unobstructed by the floating composer dock. */
+  const visibleBottom = useCallback((scroller: HTMLElement): number => {
+    const view = scroller.getBoundingClientRect()
+    const dockHeight = floatingDockRef.current?.getBoundingClientRect().height ?? 0
+    return view.bottom - dockHeight
+  }, [])
+
   /**
    * After a send: oldest first, to the end (and follow it). Recent first the
-   * new update sits right under the composer: keep both in view, moving
-   * only when the update's top would be under the bottom edge (then the
-   * composer goes to the top of the view).
+   * new update sits at the top of the Updates card: move only when it is off
+   * screen or behind the floating composer dock.
    */
   const scrollToNewest = useCallback(() => {
     const scroller = scrollerRef.current
@@ -359,13 +362,15 @@ export function AutoProjectMainColumn({
       return
     }
     pinnedRef.current = false
-    const newest = newestElement(updatesRef.current, 'recent')
-    const block = composerBlockRef.current
-    if (!newest || !block) return
+    const newest = newestElement(updatesRef.current, 'recent') ?? updatesRef.current
+    if (!newest) return
     const view = scroller.getBoundingClientRect()
-    if (newest.getBoundingClientRect().top < view.bottom - REVEAL_MIN_VISIBLE_PX) return
-    scroller.scrollTop = Math.max(0, contentTop(block, scroller) - REVEAL_MARGIN_PX)
-  }, [scrollToEnd])
+    const bottom = visibleBottom(scroller)
+    const rect = newest.getBoundingClientRect()
+    if (rect.top >= view.top && rect.top < bottom - REVEAL_MIN_VISIBLE_PX) return
+    const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+    scroller.scrollTop = Math.max(0, Math.min(max, contentTop(newest, scroller) - REVEAL_MARGIN_PX))
+  }, [scrollToEnd, visibleBottom])
 
   /** "Show question": the pending question's card on the active update. */
   const showQuestion = useCallback(() => {
@@ -377,16 +382,17 @@ export function AutoProjectMainColumn({
     card?.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
   }, [])
 
-  // Where the newest update is relative to the view, and what follows from it.
+  // Where the newest update is relative to the unobstructed view, and what follows from it.
   const sync = useCallback(() => {
     const scroller = scrollerRef.current
     if (!scroller) return
     const view = scroller.getBoundingClientRect()
+    const bottom = visibleBottom(scroller)
     const newestEl = newestElement(updatesRef.current, orderRef.current)
     const newest = newestEl ? newestEl.getBoundingClientRect() : null
     const newestVisible =
-      newest !== null && newest.top < view.bottom - VISIBLE_SLACK_PX && newest.bottom > view.top + VISIBLE_SLACK_PX
-    const newestBelow = newest !== null && newest.top >= view.bottom - VISIBLE_SLACK_PX
+      newest !== null && newest.top < bottom - VISIBLE_SLACK_PX && newest.bottom > view.top + VISIBLE_SLACK_PX
+    const newestBelow = newest !== null && newest.top >= bottom - VISIBLE_SLACK_PX
     const newestAbove = newest !== null && newest.bottom <= view.top + VISIBLE_SLACK_PX
     setJumpTarget(
       newestBelow || newestAbove ? 'latest' : scroller.scrollTop > BRIEF_JUMP_AFTER_PX ? 'brief' : null,
@@ -396,7 +402,7 @@ export function AutoProjectMainColumn({
       newestVisibleRef.current = newestVisible
       onNewestVisibleRef.current(newestVisible)
     }
-  }, [])
+  }, [visibleBottom])
 
   useEffect(() => {
     const scroller = scrollerRef.current
@@ -439,6 +445,7 @@ export function AutoProjectMainColumn({
           })
     observer?.observe(column)
     observer?.observe(scroller)
+    if (floatingDockRef.current) observer?.observe(floatingDockRef.current)
     return () => {
       scroller.removeEventListener('scroll', onScroll)
       window.removeEventListener('resize', schedule)
@@ -501,9 +508,10 @@ export function AutoProjectMainColumn({
     if (el) {
       revealRef.current = null
       const view = scroller.getBoundingClientRect()
+      const bottom = visibleBottom(scroller)
       const rect = el.getBoundingClientRect()
-      // Barely peeking in at an edge counts as off screen.
-      if (rect.bottom <= view.top + REVEAL_MIN_VISIBLE_PX || rect.top >= view.bottom - REVEAL_MIN_VISIBLE_PX) {
+      // Barely peeking in at an edge (or behind the floating dock) counts as off screen.
+      if (rect.bottom <= view.top + REVEAL_MIN_VISIBLE_PX || rect.top >= bottom - REVEAL_MIN_VISIBLE_PX) {
         anchorRef.current = null
         scroller.scrollTop = Math.max(0, contentTop(el, scroller) - REVEAL_MARGIN_PX)
       }
@@ -516,20 +524,7 @@ export function AutoProjectMainColumn({
       return
     }
     revealRef.current = null
-  }, [runList, runsLoading, hasOlder, loadingOlder, loadOlder, openRunConversationId, openRunSeq])
-
-  const handleJumpToComposer = useCallback(() => {
-    const scroller = scrollerRef.current
-    const block = composerBlockRef.current
-    if (!scroller || !block) return
-    pinnedRef.current = false
-    const behavior: ScrollBehavior = prefersReducedMotion() ? 'auto' : 'smooth'
-    const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
-    const top = Math.max(0, Math.min(max, contentTop(block, scroller) - REVEAL_MARGIN_PX))
-    scroller.scrollTo({ top, behavior })
-    const textarea = block.querySelector<HTMLTextAreaElement>('textarea:not(:disabled)')
-    textarea?.focus({ preventScroll: true })
-  }, [])
+  }, [runList, runsLoading, hasOlder, loadingOlder, loadOlder, openRunConversationId, openRunSeq, visibleBottom])
 
   const handleJumpToLatest = useCallback(() => {
     const scroller = scrollerRef.current
@@ -758,18 +753,38 @@ export function AutoProjectMainColumn({
     !runList.some((run) => run.id === autoproject.active_run!.id)
       ? autoproject.active_run
       : null
-  const activeStatus = activeRun?.status ?? fallbackActiveRun?.status ?? null
-  const agentWorking = pendingVisible || answeringHandleId !== null || activeStatus === 'running'
-  const floatingMode: AutoProjectFloatingButtonMode | null =
-    composer.mode === 'archived'
-      ? null
-      : agentWorking
-        ? 'working'
-        : composer.mode === 'answer'
-          ? 'answer'
-          : activeStatus === 'waiting'
-            ? 'waiting'
-            : 'composer'
+  const showFloatingWork =
+    composer.mode === 'locked' || (composer.mode === 'start' && pendingVisible)
+  const floatingWork = showFloatingWork
+    ? activeRun
+      ? {
+          mode: (activeRun.status === 'waiting' ? 'waiting' : 'working') as 'working' | 'waiting',
+          label: activeActivity?.label ?? composer.placeholder,
+          seq: activeRun.seq,
+          prompt: activeRun.prompt,
+          startedAt: activeRun.started_at,
+          onViewDetails: () => onViewRun(activeRun.conversation_id),
+          detailsOpen: openRunConversationId === activeRun.conversation_id,
+          onStop: stopConversationId ? handleComposerStop : undefined,
+          stopping: stopping === activeRun.conversation_id,
+          stopError,
+        }
+      : fallbackActiveRun
+        ? {
+            mode: (fallbackActiveRun.status === 'waiting' ? 'waiting' : 'working') as 'working' | 'waiting',
+            label: composer.placeholder,
+            seq: fallbackActiveRun.seq,
+            prompt: null,
+            startedAt: null,
+          }
+        : {
+            mode: 'working' as const,
+            label: 'Starting',
+            seq: null,
+            prompt: pendingStart?.prompt ?? null,
+            startedAt: pendingStart?.startedAt ?? null,
+          }
+    : null
   const jump: AutoProjectHeaderJump | undefined = jumpTarget
     ? {
         target: jumpTarget,
@@ -788,65 +803,6 @@ export function AutoProjectMainColumn({
           {outlineShown && <AutoProjectOutline scrollerRef={scrollerRef} columnRef={columnRef} />}
           <div className="autoproject-page-column" ref={columnRef}>
             {lead}
-            <div className="autoproject-composer-block" ref={composerBlockRef}>
-              {composer.mode === 'archived' ? (
-                <div className="autoproject-composer-archived">
-                  <span>This AutoProject is archived.</span>
-                  <button
-                    type="button"
-                    className="autoproject-ctl-button"
-                    onClick={() => void handleUnarchive()}
-                    disabled={unarchiving}
-                  >
-                    {unarchiving ? 'Unarchiving...' : 'Unarchive'}
-                  </button>
-                  {unarchiveError && (
-                    <div className="autoproject-composer-archived-error">
-                      <AutoProjectNotice message={unarchiveError} onDismiss={() => setUnarchiveError(null)} />
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <>
-                  {composer.label && (
-                    <div className="autoproject-composer-label">
-                      <span className="autoproject-composer-label-main">{composer.label}</span>
-                      {composer.question && (
-                        <span className="autoproject-composer-label-question" title={composer.question.question}>
-                          {composer.question.question}
-                        </span>
-                      )}
-                      {composer.question && (
-                        <button type="button" className="autoproject-composer-label-show" onClick={showQuestion}>
-                          Show question
-                        </button>
-                      )}
-                    </div>
-                  )}
-                  {notice && (
-                    <div className="autoproject-composer-notice">
-                      <AutoProjectNotice message={notice} onDismiss={() => setNotice(null)} />
-                    </div>
-                  )}
-                  {uploadStatus && (
-                    <div className="autoproject-composer-upload">
-                      <UploadProgress status={uploadStatus} />
-                    </div>
-                  )}
-                  <AutoProjectComposer
-                    draftKey={draftKey}
-                    onSubmit={handleSubmit}
-                    busy={composer.busy}
-                    disabled={composer.disabled}
-                    onStop={composer.disabled && stopConversationId ? handleComposerStop : undefined}
-                    placeholder={composer.placeholder}
-                    initialModel={autoproject.model}
-                    initialThinkingEffort={autoproject.thinking_effort}
-                    onModelChange={handleModelChange}
-                  />
-                </>
-              )}
-            </div>
             <AutoProjectUpdates
               ref={updatesRef}
               autoprojectId={autoprojectId}
@@ -873,13 +829,84 @@ export function AutoProjectMainColumn({
         </div>
       </div>
 
-      {floatingMode && (
-        <AutoProjectFloatingButton
-          mode={floatingMode}
-          onJumpToComposer={handleJumpToComposer}
-          onJumpToLatest={handleJumpToLatest}
-        />
-      )}
+      <div
+        ref={floatingDockRef}
+        className={`autoproject-floating-dock${outlineShown ? ' has-outline' : ''}`}
+      >
+        <div className="autoproject-floating-dock-inner">
+          {composer.mode === 'archived' ? (
+            <>
+              {unarchiveError && (
+                <div className="autoproject-composer-notice">
+                  <AutoProjectNotice message={unarchiveError} onDismiss={() => setUnarchiveError(null)} />
+                </div>
+              )}
+              <div className="autoproject-composer-archived">
+                <span>This AutoProject is archived.</span>
+                <button
+                  type="button"
+                  className="autoproject-ctl-button"
+                  onClick={() => void handleUnarchive()}
+                  disabled={unarchiving}
+                >
+                  {unarchiving ? 'Unarchiving...' : 'Unarchive'}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              {notice && (
+                <div className="autoproject-composer-notice">
+                  <AutoProjectNotice message={notice} onDismiss={() => setNotice(null)} />
+                </div>
+              )}
+              {uploadStatus && (
+                <div className="autoproject-composer-upload">
+                  <UploadProgress status={uploadStatus} />
+                </div>
+              )}
+              {floatingWork ? (
+                <AutoProjectFloatingWork
+                  {...floatingWork}
+                  onJumpToUpdate={handleJumpToLatest}
+                />
+              ) : (
+                <div
+                  className={`autoproject-floating-composer-shell${composer.label ? ' has-banner' : ''}`}
+                >
+                  {composer.label && (
+                    <div className="autoproject-composer-label">
+                      <span className="autoproject-floating-work-dot" aria-hidden="true" />
+                      <span className="autoproject-composer-label-main">{composer.label}</span>
+                      {composer.question && (
+                        <span className="autoproject-composer-label-question" title={composer.question.question}>
+                          {composer.question.question}
+                        </span>
+                      )}
+                      {composer.question && (
+                        <button type="button" className="autoproject-composer-label-show" onClick={showQuestion}>
+                          Show question
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  <AutoProjectComposer
+                    draftKey={draftKey}
+                    onSubmit={handleSubmit}
+                    busy={composer.busy}
+                    disabled={composer.disabled}
+                    onStop={composer.disabled && stopConversationId ? handleComposerStop : undefined}
+                    placeholder={composer.placeholder}
+                    initialModel={autoproject.model}
+                    initialThinkingEffort={autoproject.thinking_effort}
+                    onModelChange={handleModelChange}
+                  />
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
 
       <DocConfirmDialog
         isOpen={deleteTarget !== null}

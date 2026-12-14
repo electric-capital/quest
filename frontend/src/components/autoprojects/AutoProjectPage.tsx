@@ -46,15 +46,16 @@ interface ViewerFile {
  * moving between the two keeps the page).
  *
  * The main column (AutoProjectMainColumn) holds, top to bottom: the header, then
- * four cards: the Brief, the page's main content (AutoProjectBrief, edited in
- * place), AutoProject files (a compact FileBrowser over the AutoProject workspace whose
- * toolbar is the card's header row), Docs and tables (AutoProjectArtifacts: the
- * Quest Docs and Quest Tables this AutoProject owns; absent while both gates
- * are closed) and Updates (one per run, in the
- * viewer's sort order, AutoProjectUpdates), with the composer in the page flow
- * between the Docs and tables and Updates cards. The page opens at the top. Without a
- * detail view the column takes the whole width at the chat's reading
- * measure, centred.
+ * the cards: the Brief, the page's main content (AutoProjectBrief, edited in
+ * place), Agent brief (AutoProjectAgentBrief, collapsed by default), AutoProject
+ * files (a compact FileBrowser over the AutoProject workspace whose toolbar is
+ * the card's header row), Docs and tables (AutoProjectArtifacts: the Quest Docs
+ * and Quest Tables this AutoProject owns; absent while both gates are closed)
+ * and Updates (one per run, in the viewer's sort order, AutoProjectUpdates). A
+ * floating composer dock hovers over the bottom of the column, doubling as a
+ * live active-work bar while a run is working or waiting on a card. The page
+ * opens at the top. Without a detail view the column takes the whole width at
+ * the chat's reading measure, centred.
  *
  * The detail panel (AutoProjectDetailPanel) is closed by default and shows one of
  * two views at a time, beside the main column on desktop and as a
