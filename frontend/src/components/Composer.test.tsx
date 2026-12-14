@@ -173,4 +173,21 @@ describe('Composer refocus when streaming ends', () => {
     expect(document.activeElement).toBe(other);
     expect(document.activeElement).not.toBe(composerInput(container));
   });
+
+  it('does not steal focus on first-message mount when another input already holds focus', () => {
+    const { rerender } = render(
+      <ConversationModelsProvider>
+        <input aria-label="Brief editor" />
+      </ConversationModelsProvider>,
+    );
+    const other = screen.getByRole('textbox', { name: 'Brief editor' });
+    other.focus();
+    rerender(
+      <ConversationModelsProvider>
+        <input aria-label="Brief editor" />
+        <Composer conversationId="c1" onSend={() => {}} isFirstMessage />
+      </ConversationModelsProvider>,
+    );
+    expect(document.activeElement).toBe(other);
+  });
 });

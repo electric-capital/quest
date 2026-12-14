@@ -6,12 +6,14 @@
  * 44% of the page on desktop, a full-screen view over the page on phones).
  * The main column is a flex column on every screen size: the header
  * (AutoProjectHeader.css), the router-state notice, ONE scroller holding the
- * Brief, AutoProject files and Updates cards in a centred column that grows with
- * the pane up to 1080px plus gutters (one and a half times the chat's 720px
- * reading measure), with the composer in the flow between the AutoProject
- * files and Updates cards; nothing is pinned to the bottom. The browser's
- * own scroll anchoring is off on the scroller: AutoProjectMainColumn keeps the
- * position across a prepended page of older updates itself.
+ * Brief, Agent brief, AutoProject files, Docs and tables, and Updates cards in
+ * a centred column that grows with the pane up to 1080px plus gutters (one and
+ * a half times the chat's 720px reading measure), and a floating composer dock
+ * (.autoproject-floating-dock) hovering over the bottom of the scroller so the
+ * composer (or active work status) stays easy to reach from anywhere on the
+ * page. The browser's own scroll anchoring is off on the scroller:
+ * AutoProjectMainColumn keeps the position across a prepended page of older
+ * updates itself.
  *
  * Card chrome (.autoproject-card-*) is shared by the Brief, AutoProject files and
  * Updates cards (AutoProjectUpdates.css styles the updates themselves). */
@@ -42,6 +44,8 @@
   overflow-x: hidden;
   overflow-y: auto;
   overflow-anchor: none;
+  /* Keep scrollIntoView targets clear of the floating composer dock. */
+  scroll-padding-bottom: 10rem;
   /* Insets the scrollbar from the column edge, as .messages-container. */
   border-right: 6px solid transparent;
 }
@@ -54,9 +58,9 @@
   width: 100%;
   max-width: calc(1080px + 4rem);
   margin: 0 auto;
-  /* Extra bottom room so the end of the last card can scroll clear of the
-     bottom-left floating composer button on narrow viewports. */
-  padding: 1.25rem 2rem 4.5rem;
+  /* Bottom room so the end of the last card scrolls clear of the floating
+     composer dock. */
+  padding: 1.25rem 2rem 10rem;
 }
 
 /* The outline (AutoProjectOutline.css) and the column, side by side while the
@@ -259,39 +263,120 @@
   padding: 0.75rem 1.25rem 0.875rem;
 }
 
-/* --- Composer (in the page flow, between AutoProject files and Updates) ------ */
+/* --- Floating composer dock (hovers over the bottom of the scroller) --------- */
 
-/* The shared composer as one more block in the column: no strip around
-   it, the bubble at the cards' width with the cards' radius, border and
-   shadow, so it reads as part of the page rather than a floating chat box.
-   Its label, notices and the archived line sit just above it. */
-.autoproject-composer-block {
+/* Positioned against .autoproject-page-main (z-index 15: above scrolled
+   content, below the header's z-index 20, header dropdown menus at 30, and
+   the full-screen phone detail panel at 40). pointer-events stays none on the
+   transparent dock strip so clicks and wheel scroll pass through to the cards
+   and outline around the bubble; interactive children opt back in. */
+.autoproject-floating-dock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 15;
   display: flex;
-  flex-direction: column;
-  min-width: 0;
+  justify-content: center;
+  box-sizing: border-box;
+  border-right: 6px solid transparent;
+  padding: 0 2rem 1.25rem;
+  pointer-events: none;
 }
 
-.autoproject-composer-block .input-area.composer {
+/* While the page outline is shown, mirror .autoproject-page-layout.has-outline
+   so the floating composer centres over the cards column and never covers the
+   left-side outline. */
+.autoproject-floating-dock.has-outline {
+  display: grid;
+  justify-content: center;
+  grid-template-columns: 15rem minmax(0, calc(1080px + 4rem));
   padding: 0;
 }
 
-.autoproject-composer-block .composer-bubble {
-  max-width: none;
-  border-radius: 12px;
-  box-shadow: var(--shadow-card);
+.autoproject-floating-dock-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 720px;
+  min-width: 0;
+  pointer-events: none;
 }
 
-.autoproject-composer-label,
+.autoproject-floating-dock.has-outline > .autoproject-floating-dock-inner {
+  grid-column: 2;
+  max-width: calc(720px + 4rem);
+  margin: 0 auto;
+  padding: 0 2rem 1.25rem;
+}
+
+.autoproject-floating-composer-shell {
+  pointer-events: auto;
+  min-width: 0;
+}
+
+.autoproject-floating-dock .input-area.composer {
+  padding: 0;
+  background: transparent;
+  border-top: none;
+}
+
+/* Floating bubble: elevated overlay ground (one step above the cards'
+   --surface-raised) and floating shadow so it separates cleanly from cards
+   scrolling behind it in both dark and light themes. */
+.autoproject-floating-dock .composer-bubble {
+  max-width: none;
+  border-radius: 22px;
+  background-color: var(--surface-overlay);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+.autoproject-floating-dock .composer:focus-within .composer-bubble {
+  border-color: rgb(var(--accent-rgb) / 0.55);
+}
+
+/* Answering a pending question: the question header and composer share one
+   unified floating card (overflow stays visible so the upward model menu is
+   never clipped). */
+.autoproject-floating-composer-shell.has-banner {
+  border: 1px solid rgb(var(--accent-rgb) / 0.45);
+  border-radius: 22px;
+  background-color: var(--surface-overlay);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.28);
+  transition: border-color 0.15s;
+}
+
+.autoproject-floating-composer-shell.has-banner:focus-within {
+  border-color: rgb(var(--accent-rgb) / 0.72);
+}
+
+.autoproject-floating-composer-shell.has-banner .composer-bubble {
+  border: none;
+  border-radius: 0 0 21px 21px;
+  background-color: transparent;
+  box-shadow: none;
+}
+
 .autoproject-composer-notice,
 .autoproject-composer-upload {
-  margin-bottom: 0.375rem;
+  pointer-events: auto;
+}
+
+.autoproject-composer-notice .autoproject-notice,
+.autoproject-composer-upload .upload-progress {
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
 }
 
 .autoproject-composer-label {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 0.5rem;
   min-width: 0;
+  padding: 0.5rem 0.9rem;
+  border-bottom: 1px solid var(--border);
   font-size: 0.8125rem;
 }
 
@@ -319,6 +404,7 @@
   font-family: inherit;
   font-size: inherit;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -327,30 +413,101 @@
 }
 
 .autoproject-composer-archived {
+  pointer-events: auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.75rem;
-  padding: 0.75rem 1rem 0.75rem 1.25rem;
-  border: 1px dashed var(--border-strong);
-  border-radius: 12px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 0.5rem 0.75rem 0.5rem 1.125rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background-color: var(--surface-overlay);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.28);
   font-size: 0.875rem;
   color: var(--text-secondary);
 }
 
-.autoproject-composer-archived-error {
-  flex-basis: 100%;
+@media (prefers-color-scheme: light) {
+  .autoproject-floating-dock .composer-bubble,
+  .autoproject-floating-composer-shell.has-banner,
+  .autoproject-composer-archived {
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.08);
+  }
+
+  .autoproject-floating-composer-shell.has-banner .composer-bubble {
+    box-shadow: none;
+  }
+
+  .autoproject-composer-notice .autoproject-notice,
+  .autoproject-composer-upload .upload-progress {
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  }
 }
 
 @media (max-width: 768px) {
   .autoproject-page-scroller {
     border-right: none;
+    scroll-padding-bottom: calc(8.5rem + env(safe-area-inset-bottom, 0px));
   }
 
   .autoproject-page-column {
     gap: 0.875rem;
     max-width: none;
-    padding: 1rem 16px calc(4.5rem + env(safe-area-inset-bottom, 0px));
+    padding: 1rem 16px calc(9.5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .autoproject-floating-dock {
+    border-right: none;
+    padding: 0 0.625rem calc(0.5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .autoproject-floating-dock-inner {
+    max-width: none;
+  }
+
+  .autoproject-floating-dock .composer-bubble {
+    border-radius: 26px;
+    padding: 0.3rem 0.85rem;
+  }
+
+  .autoproject-floating-dock .composer.composer-expanded .composer-bubble {
+    border-radius: 22px;
+    padding: 0.5rem 0.6rem 0.4rem 0.85rem;
+  }
+
+  .autoproject-floating-composer-shell.has-banner .composer-bubble,
+  .autoproject-floating-composer-shell.has-banner .composer.composer-expanded .composer-bubble {
+    border-radius: 0 0 21px 21px;
+  }
+
+  /* Phones: let the quoted question take its own line under the header row so
+     it stays readable instead of squeezing down to a few characters. */
+  .autoproject-composer-label {
+    flex-wrap: wrap;
+    row-gap: 0.2rem;
+    padding: 0.5rem 0.85rem;
+  }
+
+  .autoproject-composer-label-show {
+    margin-left: auto;
+  }
+
+  .autoproject-composer-label-question {
+    flex: 1 0 100%;
+    order: 3;
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .autoproject-composer-archived {
+    border-radius: 16px;
+    justify-content: center;
   }
 
   .autoproject-page-notice {
