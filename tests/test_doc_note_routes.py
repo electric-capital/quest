@@ -39,7 +39,6 @@ from chat.docs.constants import (
     DOC_MAX_MEMORIES,
     DOC_MEMORY_MAX_CHARS,
     doc_not_found_message,
-    doc_notes_disabled_message,
 )
 from db import doc_memory_store
 from tests.test_docs_service import (  # noqa: F401  (docs_env is a fixture)
@@ -87,10 +86,8 @@ def _run(coro):
 
 @pytest.fixture()
 def env(request):
-    """``docs_env`` with the ``doc_notes`` gate open for everyone and a
-    fourth user, dave."""
+    """``docs_env`` with a fourth user, dave."""
     e = request.getfixturevalue("docs_env")
-    e.fg.set_feature_enabled(e.fg.FEATURE_DOC_NOTES, True)
     e.users["dave"] = {"id": add_user(e, "dave@example.com"), "email": "dave@example.com"}
     return e
 
@@ -281,46 +278,6 @@ class TestAuth:
             assert detail(resp)["error"] == "not_authenticated"
         assert snapshot(env, doc) == before
         assert env.published == []
-
-
-class TestGate:
-    @pytest.mark.parametrize("closed", ["doc_notes", "docs"])
-    def test_every_route_403s_when_closed(self, env, closed):
-        doc = new_doc(env, shares=[("bob", "write")])
-        memory = add_memory(env, doc, "A fact.")
-        before = snapshot(env, doc)
-        env.fg.set_feature_enabled(closed, False)
-        missing = str(uuid.uuid4())
-        for who in ("alice", "bob", "carol"):
-            c = client(env, who)
-            # The gate comes before the doc lookup: a missing id 403s too.
-            for doc_id in (doc, missing):
-                for method, url, body in calls(doc_id, memory["id"]):
-                    resp = send(c, method, url, body)
-                    assert resp.status_code == 403, (who, method, url)
-                    assert resp.json() == {"detail": {
-                        "error": "doc_notes_disabled",
-                        "message": doc_notes_disabled_message(),
-                    }}
-        assert snapshot(env, doc) == before
-        assert env.published == []
-
-    def test_gate_per_user(self, env):
-        doc = new_doc(env, shares=[("bob", "write"), ("carol", "write")])
-        memory = add_memory(env, doc, "A fact.")
-        fg = env.fg
-        fg.set_feature_allowed_users(fg.FEATURE_DOC_NOTES, [env.users["bob"]["email"]])
-        for who in ("alice", "carol"):
-            resp = client(env, who).get(f"/app/api/docs/{doc}/notes")
-            assert resp.status_code == 403
-            assert detail(resp)["error"] == "doc_notes_disabled"
-            resp = client(env, who).delete(f"/app/api/docs/{doc}/memories/{memory['id']}")
-            assert resp.status_code == 403
-        assert memories(doc) == [memory]
-        bob = client(env, "bob")
-        assert bob.get(f"/app/api/docs/{doc}/notes").status_code == 200
-        resp = bob.post(f"/app/api/docs/{doc}/memories", json={"content": "Bob's fact."})
-        assert resp.status_code == 201
 
 
 # ---------------------------------------------------------------------------

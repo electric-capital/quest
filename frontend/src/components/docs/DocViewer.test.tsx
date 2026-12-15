@@ -412,21 +412,14 @@ describe('DocViewer', () => {
       expect(screen.queryByRole('textbox', { name: 'Instructions' })).toBeNull();
     });
 
-    it('stays out when the notes are gone (404) or refused with doc_notes_disabled', () => {
-      const refused = new ApiClientError('Doc notes are not available', 403, 'doc_notes_disabled');
-      for (const view of [
-        notesView({ enabled: true, notFound: true }),
-        notesView({ enabled: true, error: refused }),
-      ]) {
-        mocks.notesView = view;
-        setView({ doc: doc() });
-        const { container } = renderViewer();
-        expect(screen.queryByRole('region', { name: 'Notes' })).toBeNull();
-        expect(container.querySelector('[class*="doc-notes-"]')).toBeNull();
-        expect(viewerRoot(container).classList.contains('doc-viewer--notes')).toBe(false);
-        expect(within(asideOf(container)).getByRole('region', { name: 'Assets' })).toBeTruthy();
-        cleanup();
-      }
+    it('stays out when the notes are gone (404)', () => {
+      mocks.notesView = notesView({ enabled: true, notFound: true });
+      setView({ doc: doc() });
+      const { container } = renderViewer();
+      expect(screen.queryByRole('region', { name: 'Notes' })).toBeNull();
+      expect(container.querySelector('[class*="doc-notes-"]')).toBeNull();
+      expect(viewerRoot(container).classList.contains('doc-viewer--notes')).toBe(false);
+      expect(within(asideOf(container)).getByRole('region', { name: 'Assets' })).toBeTruthy();
     });
   });
 

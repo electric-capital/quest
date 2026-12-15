@@ -45,7 +45,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from chat.docs import files
-from chat.docs.constants import doc_not_found_message, docs_disabled_message
+from chat.docs.constants import doc_not_found_message
 from tests.test_docs_service import (  # noqa: F401  (docs_env is a fixture)
     GIF,
     PNG,
@@ -944,20 +944,6 @@ def _all_routes(c, doc_id, rev_id, tok):
 
 
 class TestAccess:
-    def test_gate_closed(self, env):
-        doc = seed_doc(env, "Gated", "a\n")
-        files.write_body(doc["id"], "b\n", write_source="ui")
-        (rev,) = rev_ids(doc["id"])
-        tok = token(env, doc["id"])
-        env.fg.set_feature_enabled(env.fg.FEATURE_DOCS, False)
-        for resp in _all_routes(client(env), doc["id"], rev, tok):
-            assert resp.status_code == 403
-            assert detail(resp) == {
-                "error": "docs_disabled", "message": docs_disabled_message(),
-            }
-        assert body(doc["id"]) == "b\n"
-        assert len(doc_dirs(env)) == 1
-
     def test_stranger_hidden_equals_missing(self, env):
         doc = seed_doc(env, "Secret", "classified\n")
         files.write_body(doc["id"], "classified v2\n", write_source="ui")

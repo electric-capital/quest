@@ -92,10 +92,9 @@ from chat.docs import files as doc_files
 from chat.docs import service as doc_service
 from chat.docs import ui_writes
 from chat.docs.access import DocAccess, effective_share, resolve_doc_access
-from chat.docs.constants import doc_not_found_message, docs_disabled_message
+from chat.docs.constants import doc_not_found_message
 from chat.file_routes import _INLINE_IMAGE_MIMES
 from db.project_store import get_project
-from config.feature_gates import docs_enabled_for
 from db import action_request_store, doc_store, user_store
 
 logger = logging.getLogger(__name__)
@@ -155,12 +154,6 @@ def _http_error(status_code: int, code: str, message: str) -> HTTPException:
     return HTTPException(
         status_code=status_code, detail={"error": code, "message": message},
     )
-
-
-def _require_docs_enabled(user: dict) -> None:
-    """403 ``docs_disabled`` unless the docs gate is open for this user."""
-    if not docs_enabled_for(user.get("email") or ""):
-        raise _http_error(403, "docs_disabled", docs_disabled_message())
 
 
 def _ui_caller(user: dict) -> doc_service.Caller:
@@ -484,8 +477,6 @@ async def _get_doc_for_ui(user: dict, doc_id: str) -> tuple[dict, DocAccess]:
     """``(doc, access)`` for a doc the user may see, else 404 doc_not_found."""
     try:
         return await doc_service.get_visible_doc(_ui_caller(user), doc_id)
-    except doc_service.DocDisabled:
-        raise _http_error(403, "docs_disabled", docs_disabled_message())
     except doc_service.DocError:
         raise _doc_not_found(doc_id)
 
@@ -678,7 +669,6 @@ async def list_user_docs(
     Returns:
         ``{"docs": [row, ...], "has_more": bool, "next_cursor": str | None}``.
     """
-    _require_docs_enabled(user)
     project_id = project_id or None
     autoproject_id = autoproject_id or None
     if shared and (project_id is not None or autoproject_id is not None):
@@ -727,7 +717,6 @@ async def create_ui_doc(
     409 ``duplicate_title``, 400 ``invalid_title`` / ``invalid_description``
     / ``invalid_mode``. Returns the row (201).
     """
-    _require_docs_enabled(user)
     project_id = body.project_id or None
     if project_id is not None:
         await _require_visible_project(user, project_id)
@@ -740,8 +729,6 @@ async def create_ui_doc(
         raise _http_error(
             _REQUEST_ERROR_STATUS.get(exc.code, 400), exc.code, str(exc),
         )
-    except doc_service.DocDisabled:
-        raise _http_error(403, "docs_disabled", docs_disabled_message())
     except doc_service.DocError as exc:
         raise _http_error(500, "doc_storage_error", str(exc))
     return await _ui_row(user, doc)
@@ -771,7 +758,6 @@ async def get_ui_doc(
 
     404 ``doc_not_found`` for a missing or hidden doc (identical bodies).
     """
-    _require_docs_enabled(user)
     doc, access = await _get_doc_for_ui(user, doc_id)
     content = await _doc_files_call(doc_files.read_body, doc["id"])
     assets = await _doc_files_call(doc_files.list_assets, doc["id"])
@@ -862,7 +848,6 @@ async def update_ui_doc(
     403 ``forbidden`` for a visible doc the user does not own. A change
     publishes ``doc_list_changed`` + ``doc_changed`` to the doc's audience.
     """
-    _require_docs_enabled(user)
     doc, _access = await _get_doc_for_ui(user, doc_id)
     _require_owner(user, doc, "change it")
     try:
@@ -910,7 +895,6 @@ async def set_ui_doc_mode(
     project doc (its mode is the project's). Nothing changes and no event
     is sent. Kept registered so an old client gets a clear error.
     """
-    _require_docs_enabled(user)
     doc, _access = await _get_doc_for_ui(user, doc_id)
     _require_owner(user, doc, "change its mode")
     _raise_request_error(doc_service.mode_switch_refusal(doc), doc_id)
@@ -933,7 +917,6 @@ async def get_ui_doc_asset(
     bytes on the way in); the doc directory is never mounted into a
     sandbox.
     """
-    _require_docs_enabled(user)
     doc, access = await _get_doc_for_ui(user, doc_id)
     if not _sees_all_assets(access):
         try:
@@ -978,7 +961,6 @@ async def download_ui_doc(
     when the doc directory holds a symlink or special file (or the body is
     missing).
     """
-    _require_docs_enabled(user)
     doc, access = await _get_doc_for_ui(user, doc_id)
     if download_format not in DOWNLOAD_FORMATS:
         raise _http_error(
@@ -1016,14 +998,11 @@ async def delete_ui_doc(
     directory (best-effort, logged), then ``doc_list_changed`` to the owner
     and every share recipient (captured before the delete). 403
     ``forbidden`` for a non-owner."""
-    _require_docs_enabled(user)
     await _get_doc_for_ui(user, doc_id)
     try:
         await doc_service.delete_doc_from_ui(user, doc_id)
     except doc_service.DocRequestError as exc:
         _raise_request_error(exc, doc_id)
-    except doc_service.DocDisabled:
-        raise _http_error(403, "docs_disabled", docs_disabled_message())
     except doc_service.DocError:
         raise _doc_not_found(doc_id)
     return {"deleted": True}

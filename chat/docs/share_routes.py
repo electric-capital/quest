@@ -124,7 +124,6 @@ async def add_doc_share(
     """Share a doc with one Quest user (by email) or with everyone, or
     change that recipient's permission (owner only). Returns the owner's
     row. Errors in the module docstring."""
-    doc_routes._require_docs_enabled(user)
     doc, _access = await doc_routes._get_doc_for_ui(user, doc_id)
     doc_routes._require_owner(user, doc, "manage its sharing")
     body = body or AddDocShareRequest()
@@ -192,7 +191,6 @@ async def remove_doc_share(
     once (a ``write_doc`` card they proposed is refused at approve time).
     Returns the owner's row. 404 ``share_not_found`` for a malformed id or
     a share of another doc."""
-    doc_routes._require_docs_enabled(user)
     doc, _access = await doc_routes._get_doc_for_ui(user, doc_id)
     doc_routes._require_owner(user, doc, "manage its sharing")
     if not _SHARE_ID_RE.fullmatch(share_id):

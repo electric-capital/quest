@@ -18,12 +18,8 @@ import { RequestsView, isInboxPath } from './components/RequestsView'
 import { MobileShell } from './components/MobileShell'
 import { DocsListView } from './components/docs/DocsListView'
 import { DocViewer } from './components/docs/DocViewer'
-import { DocsGateClosed } from './components/docs/DocsGateClosed'
-import { DOCS_FEATURE } from './api/docsApi'
-import { TablesGateClosed } from './components/tables/TablesGateClosed'
 import { TableViewer } from './components/tables/TableViewer'
 import { TablesListView } from './components/tables/TablesListView'
-import { TABLES_FEATURE } from './api/tablesApi'
 import { AutoProjectsMain } from './components/autoprojects/AutoProjectsMain'
 import { AUTOPROJECTS_FEATURE } from './api/autoprojectsApi'
 import { useIsMobile } from './hooks/useIsMobile'
@@ -65,11 +61,9 @@ function AppContent() {
   // main pane like the requests inbox. The URL is the only state: no
   // NavigationContext flag, and activeConversationId is null on these routes.
   const docsRoute = parseDocsRoute(location.pathname, location.search)
-  const docsEnabled = enabledFeatures.includes(DOCS_FEATURE)
   // Quest Tables views (/tables, /tables?project=<id>, /tables/<id>): the
   // same URL-only main-pane takeover as the docs views.
   const tablesRoute = parseTablesRoute(location.pathname, location.search)
-  const tablesEnabled = enabledFeatures.includes(TABLES_FEATURE)
   // AutoProjects views (/autoprojects, /autoprojects/new, /autoprojects/<id>, and a run open in
   // the AutoProject page's detail panel /autoprojects/<id>/runs/<conversation id>): the
   // same URL-only takeover. A run's conversation id is not mirrored into
@@ -185,9 +179,7 @@ function AppContent() {
         onProjectIdLoaded={handleProjectIdLoaded}
         onAutoProjectIdLoaded={handleAutoProjectIdLoaded}
         docsRoute={docsRoute}
-        docsEnabled={docsEnabled}
         tablesRoute={tablesRoute}
-        tablesEnabled={tablesEnabled}
         autoprojectsRoute={autoprojectsRoute}
         autoprojectsEnabled={autoprojectsEnabled}
       />
@@ -206,9 +198,7 @@ function AppContent() {
       ) : docsRoute ? (
         // Full takeover like RequestsView: no RightPanel beside a docs view.
         <div className="main-content docs-main">
-          {!docsEnabled ? (
-            <DocsGateClosed />
-          ) : docsRoute.kind === 'list' ? (
+          {docsRoute.kind === 'list' ? (
             <DocsListView projectId={docsRoute.projectId} />
           ) : (
             <DocViewer docId={docsRoute.docId} />
@@ -217,9 +207,7 @@ function AppContent() {
       ) : tablesRoute ? (
         // Full takeover like the docs views: no RightPanel beside a table.
         <div className="main-content docs-main tables-main">
-          {!tablesEnabled ? (
-            <TablesGateClosed />
-          ) : tablesRoute.kind === 'list' ? (
+          {tablesRoute.kind === 'list' ? (
             <TablesListView projectId={tablesRoute.projectId} />
           ) : (
             <TableViewer

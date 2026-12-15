@@ -348,17 +348,6 @@ describe('DocHistory', () => {
       expect(mocks.fetchDocRevisions).toHaveBeenCalledTimes(2);
     });
 
-    it('does not treat a docs_disabled 403 as lost access', async () => {
-      mocks.fetchDocRevisions.mockRejectedValue(
-        new ApiClientError('Docs are turned off.', 403, 'docs_disabled'),
-      );
-      renderHistory();
-
-      expect(await screen.findByText('Docs are turned off.')).toBeTruthy();
-      expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
-      expect(screen.queryByText(NO_ACCESS_TEXT)).toBeNull();
-    });
-
     it('refetches the list when the doc gets a new updated_at', async () => {
       const { rerenderDoc } = renderHistory();
       await findEntry(CURRENT);

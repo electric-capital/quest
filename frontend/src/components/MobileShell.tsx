@@ -13,9 +13,7 @@ import { RightPanel } from './RightPanel'
 import { SettingsModal } from './SettingsModal'
 import { DocsListView } from './docs/DocsListView'
 import { DocViewer } from './docs/DocViewer'
-import { DocsGateClosed } from './docs/DocsGateClosed'
 import type { DocsRoute } from '../utils/docsRoute'
-import { TablesGateClosed } from './tables/TablesGateClosed'
 import { TableViewer } from './tables/TableViewer'
 import { TablesListView } from './tables/TablesListView'
 import type { TablesRoute } from '../utils/tablesRoute'
@@ -32,12 +30,8 @@ interface MobileShellProps {
   onAutoProjectIdLoaded: (conversationId: string, autoprojectId: string) => void
   /** Parsed /docs URL (parseDocsRoute), or null off the docs routes. */
   docsRoute: DocsRoute | null
-  /** Whether the `docs` feature gate is open for the current user. */
-  docsEnabled: boolean
   /** Parsed /tables URL (parseTablesRoute), or null off the tables routes. */
   tablesRoute: TablesRoute | null
-  /** Whether the `tables` feature gate is open for the current user. */
-  tablesEnabled: boolean
   /** Parsed /autoprojects URL (parseAutoProjectsRoute), or null off the AutoProjects routes. */
   autoprojectsRoute: AutoProjectsRoute | null
   /** Whether the `autoprojects` feature gate is open for the current user. */
@@ -67,9 +61,7 @@ export function MobileShell({
   onProjectIdLoaded,
   onAutoProjectIdLoaded,
   docsRoute,
-  docsEnabled,
   tablesRoute,
-  tablesEnabled,
   autoprojectsRoute,
   autoprojectsEnabled,
 }: MobileShellProps) {
@@ -280,9 +272,7 @@ export function MobileShell({
           <RequestsView />
         ) : docsRoute ? (
           <div className="main-content docs-main">
-            {!docsEnabled ? (
-              <DocsGateClosed />
-            ) : docsRoute.kind === 'list' ? (
+            {docsRoute.kind === 'list' ? (
               <DocsListView projectId={docsRoute.projectId} />
             ) : (
               <DocViewer docId={docsRoute.docId} />
@@ -290,9 +280,7 @@ export function MobileShell({
           </div>
         ) : tablesRoute ? (
           <div className="main-content docs-main tables-main">
-            {!tablesEnabled ? (
-              <TablesGateClosed />
-            ) : tablesRoute.kind === 'list' ? (
+            {tablesRoute.kind === 'list' ? (
               <TablesListView projectId={tablesRoute.projectId} />
             ) : (
               <TableViewer

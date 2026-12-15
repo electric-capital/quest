@@ -131,7 +131,7 @@ From `frontend/`, `npm run test:e2e` builds the app and runs the suite. Playwrig
 
 The launcher (`frontend/e2e/server.py`) snapshots tracked source and non-ignored additions into a temporary runtime with its own database, files, configuration, and home directory. It excludes developer credentials and sanitizes the process environment, then runs real migrations and `scripts/seed_local.py --minimal` (seeding canned accounts and sample conversations while skipping bulk local-demo fixtures). It bypasses `run.py` to avoid shared dev-config imports and container builds; shutdown removes the runtime. Ignored source files are not staged. `QUEST_E2E_PORT` selects a dedicated loopback port (with its adjacent sandbox port); Playwright refuses to reuse an existing server.
 
-Mutation fixtures use unique accounts; seeded content supports transcript/search tests. The launcher's fixed per-user gates let enabled and denied Docs/Tables tests run concurrently without changing global settings. Tests exercise persistence through reloads and real API requests rather than intercepting them. They do not validate Google OAuth, live model generation, external connectors, or sandbox execution; those require a separate credentialed integration environment.
+Mutation fixtures use unique accounts; seeded content supports transcript/search tests. Tests exercise persistence through reloads and real API requests rather than intercepting them. They do not validate Google OAuth, live model generation, external connectors, or sandbox execution; those require a separate credentialed integration environment.
 
 ## Dependency Audits
 

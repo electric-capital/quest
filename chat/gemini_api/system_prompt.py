@@ -8,8 +8,6 @@ here. Instead, the prompt enumerates available "system skills" via
 the relevant skill(s) on demand through the existing ``load_skills`` tool.
 """
 
-from chat.docs.constants import DOC_NOTES_SERVICE_KEY, DOCS_SERVICE_KEY
-from chat.tables.constants import TABLES_SERVICE_KEY
 from chat.gemini_api.constants import (
     MAX_PARALLEL_TASKS,
     MAX_PARALLEL_TEMPLATE_TASKS,
@@ -44,12 +42,19 @@ def _tools_for_service(service_key: str) -> frozenset[str]:
     )
 
 
+def _tools_for_skill(skill_id: str) -> frozenset[str]:
+    return frozenset(
+        name for name, spec in TOOL_CALL_REGISTRY.items()
+        if spec.get("skill") == skill_id
+    )
+
+
 def _doc_tool_names() -> frozenset[str]:
-    return _tools_for_service(DOCS_SERVICE_KEY)
+    return _tools_for_skill("system:quest_docs")
 
 
 def _doc_note_tool_names() -> frozenset[str]:
-    return _tools_for_service(DOC_NOTES_SERVICE_KEY)
+    return _tools_for_skill("system:doc_notes")
 
 
 def _browser_tool_names() -> frozenset[str]:
@@ -57,7 +62,7 @@ def _browser_tool_names() -> frozenset[str]:
 
 
 def _table_tool_names() -> frozenset[str]:
-    return _tools_for_service(TABLES_SERVICE_KEY)
+    return _tools_for_skill("system:tables")
 
 
 def _doc_write_tool_names() -> frozenset[str]:
@@ -123,13 +128,6 @@ _PUBLIC_TABLES_SECTION = """
 **Quest Tables:** Tables are typed record tables kept inside Quest; later conversations can find them again. This conversation sees only PUBLIC tables, which are this project's tables; private tables (every user table included) are invisible here. Find tables with `list_tables` (no table titles are listed in this prompt), read a table's columns and first rows with `get_table`, and read rows with `query_rows`. When `writable` is `free`, write rows directly, with no approval step: `insert_rows`, `update_rows` (by `_id`, taken from a query), `upsert_rows` (matched on a unique key column, so re-running a sync never duplicates rows) and `delete_rows`. When a row write refuses with `approval_required` (the owner requires approval for every change), forward its `suggested_request` unchanged as `create_action_request(request_type="write_table_rows", ...)`.
 Creating a table and changing its columns always go through an approval card: `create_action_request(request_type="create_table", params={"title": "...", "description": "...", "target": "project", "columns": [{"name": "Name", "type": "text", "required": true}, {"name": "Status", "type": "enum", "options": ["Open", "Done"], "default": "Open"}]}, reasoning="...")` creates a public table of this project (`target` must be `"project"`: user tables are always private), and `create_action_request(request_type="change_table_schema", params={"table_id": "...", "operations": [{"op": "add_column", "column": {"name": "Notes", "type": "text"}}], "expected_schema_version": <from get_table>}, reasoning="...")` changes columns (operations name columns by name; the tool description lists them). Restoring an earlier version is the user's job in the Quest UI (Tables). Keep new structured records in tables rather than the project database; if no suitable table exists, propose one with `create_table`.
 """
-
-
-def _tables_open(connected_services: dict[str, bool] | None) -> bool:
-    """Whether a prompt built for *connected_services* offers Quest Tables:
-    the ``tables`` pseudo-key is truthy, or the map is ``None`` (unknown
-    caller context shows everything, as ``tool_is_advertised`` does)."""
-    return connected_services is None or bool(connected_services.get(TABLES_SERVICE_KEY))
 
 
 def _project_db_open(connected_services: dict[str, bool] | None) -> bool:
@@ -817,9 +815,7 @@ Facts the user has saved about themselves and how they want you to work, newest 
     project_extras = ""
     if has_project:
         if _project_db_open(connected_services):
-            project_extras = _PROJECT_DB_PARAGRAPH + (
-                _PROJECT_DB_TABLES_NOTE if _tables_open(connected_services) else ""
-            )
+            project_extras = _PROJECT_DB_PARAGRAPH + _PROJECT_DB_TABLES_NOTE
         project_extras += _project_files_section(
             legacy_shared_workspace, converted_from_standalone,
         ) + _project_memories_section(
@@ -1273,9 +1269,6 @@ def get_public_project_system_prompt(
     user_email: str = "",
     project_guide: str = "",
     is_routine: bool = False,
-    docs_enabled: bool = False,
-    doc_notes_enabled: bool = False,
-    tables_enabled: bool = False,
     browser_enabled: bool = False,
     project_db_enabled: bool = False,
     legacy_shared_workspace: bool = False,
@@ -1294,40 +1287,16 @@ def get_public_project_system_prompt(
 
     Keeps: the user's identity, the project instructions (``projects.guide``
     -- user-authored for this specific project), workspace/tool docs for the
-    public subset, and an explicit Boundaries block so the model can explain
-    the restrictions instead of flailing against them.
+    public subset, Quest Docs (with doc notes) and Quest Tables sections, and
+    an explicit Boundaries block so the model can explain the restrictions
+    instead of flailing against them.
 
     ``is_routine`` marks a routine run (scheduled or one-click): as in
     get_system_prompt(), the conversation is already named after its routine,
-    so the first-reply naming instruction and its tool are left out.
+    so the first-reply naming instruction and its tool are left out, and
+    routine runs read doc notes without suggesting them.
 
-    ``docs_enabled`` is whether the Quest Docs feature gate is open for the
-    user (``config.feature_gates.docs_enabled_for``). This prompt is built
-    without a connected-services map, so the ``requires_service`` gating
-    of the other builders does not apply here: while False (the default)
-    the seven doc tools are excluded from the Dynamic Tools section and the
-    "Quest Docs" paragraph is omitted; while True the tools are listed and
-    the paragraph follows the Boundaries block (it stands in for the
-    ``system:quest_docs`` skill, since this prompt carries no skills).
-
-    ``doc_notes_enabled`` is the same switch for the Quest Doc notes gate
-    (``config.feature_gates.doc_notes_enabled_for``, true only while the
-    Quest Docs gate is open too): while False (the default), or while
-    ``docs_enabled`` is False, the two notes tools (``list_doc_notes`` /
-    ``suggest_doc_note``) are excluded from the Dynamic Tools section;
-    while both are True they are listed in full and the "Quest Docs"
-    paragraph ends with a line on notes (``_public_doc_notes_line()``,
-    standing in for the ``system:doc_notes`` skill). A routine run reads
-    notes but never suggests one, as in get_system_prompt(), and its notes
-    line does not name ``suggest_doc_note``.
-
-    ``tables_enabled`` is the same switch for the Quest Tables gate
-    (``config.feature_gates.tables_enabled_for``): while False the table
-    tools are excluded from the Dynamic Tools section and the "Quest
-    Tables" paragraph is omitted; while True both are present (the
-    paragraph stands in for the ``system:tables`` skill).
-
-    ``browser_enabled`` is the same switch for the browser gate
+    ``browser_enabled`` is the switch for the browser gate
     (``config.feature_gates.browser_enabled_for``). The browser tools are
     never inlined: they are documented by the ``system:browser`` skill,
     one of the public system skills (``PUBLIC_SYSTEM_SKILLS``). While
@@ -1397,9 +1366,6 @@ def get_public_project_system_prompt(
     # supplied explicitly as feature flags (no internal connectors). Derived
     # from the single RunProfile + ToolRegistry policy resolver.
     public_services = {
-        DOCS_SERVICE_KEY: docs_enabled,
-        DOC_NOTES_SERVICE_KEY: docs_enabled and doc_notes_enabled,
-        TABLES_SERVICE_KEY: tables_enabled,
         PROJECT_DB_SERVICE_KEY: project_db_enabled,
         BROWSER_SERVICE_KEY: browser_enabled,
     }
@@ -1416,10 +1382,8 @@ def get_public_project_system_prompt(
     dynamic_tools_section = _build_dynamic_tools_section(
         exclude=public_exclude, core_only=profile.core_only_prompt,
     )
-    docs_section = _PUBLIC_DOCS_SECTION if docs_enabled else ""
-    if docs_enabled and doc_notes_enabled:
-        docs_section += _public_doc_notes_line(is_routine)
-    tables_section = _PUBLIC_TABLES_SECTION if tables_enabled else ""
+    docs_section = _PUBLIC_DOCS_SECTION + _public_doc_notes_line(is_routine)
+    tables_section = _PUBLIC_TABLES_SECTION
 
     # Public system skills (PUBLIC_SYSTEM_SKILLS, gated like any other
     # skill through the public connected-services map): the one place a
@@ -1482,7 +1446,7 @@ Use the time information to answer time-sensitive questions correctly without ne
 1. **tool_call(tool_name, arguments?)** -- Execute a tool by name. See the 'Dynamic Tools' section below for available tools and their parameters.
 2. **run_script(path, args?, timeout?)** -- Run a script from the workspace inside a sandboxed container with Python 3.12 and **internet access**. Returns stdout, stderr, exit code. Default timeout is {SCRIPT_RUNNER_TIMEOUT} seconds (max {SCRIPT_RUNNER_MAX_TIMEOUT}).
 3. **run_python(script, args?, timeout?)** -- Run inline Python in the same internet-enabled sandboxed container. For one-off tasks (no file written).
-4. **create_action_request(request_type, params, reasoning)** -- Propose a change to one of this project's docs or tables that needs the user's approval (the only request types here are `write_doc`, `create_table`, `change_table_schema` and `write_table_rows`; the docs and tables paragraphs below, present while each feature is enabled, say when to use each). The card shows Approve / Revise / Stop buttons and nothing is written until the user approves. This call BLOCKS until they resolve it; the return value carries the verdict (`executed`, `denied` with optional revise `feedback`, or `stopped`, which halts the conversation until the user's next message) so you continue on the same turn. Several independent requests may be issued in one response, each on its own card.{load_skills_line}
+4. **create_action_request(request_type, params, reasoning)** -- Propose a change to one of this project's docs or tables that needs the user's approval (the only request types here are `write_doc`, `create_table`, `change_table_schema` and `write_table_rows`; the docs and tables paragraphs below say when to use each). The card shows Approve / Revise / Stop buttons and nothing is written until the user approves. This call BLOCKS until they resolve it; the return value carries the verdict (`executed`, `denied` with optional revise `feedback`, or `stopped`, which halts the conversation until the user's next message) so you continue on the same turn. Several independent requests may be issued in one response, each on its own card.{load_skills_line}
 
 {dynamic_tools_section}
 {public_skills_block}
@@ -1615,9 +1579,7 @@ def get_sub_agent_system_prompt(
     project_extras = ""
     if has_project:
         if _project_db_open(connected_services):
-            project_extras = _PROJECT_DB_PARAGRAPH + (
-                _SUB_AGENT_PROJECT_DB_TABLES_NOTE if _tables_open(connected_services) else ""
-            )
+            project_extras = _PROJECT_DB_PARAGRAPH + _SUB_AGENT_PROJECT_DB_TABLES_NOTE
         project_extras += _project_files_section(
             legacy_shared_workspace, converted_from_standalone,
         ) + _project_memories_section(can_suggest=False)

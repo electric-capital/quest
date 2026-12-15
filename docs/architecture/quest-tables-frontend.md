@@ -8,7 +8,7 @@ The UI at `/tables`: the sidebar Tables blocks, All Tables with its New Table di
 
 | File | Role |
 |------|------|
-| `api/tablesApi.ts` | Client for `/app/api/tables*`, the download URL builder, `TABLES_FEATURE`, and accessors for the structured error extras (the flat 409 `stale_update`, `staleSchemaCurrent()`, `rowsViolation()`, `filterErrorPath()`) |
+| `api/tablesApi.ts` | Client for `/app/api/tables*`, the download URL builder, and accessors for the structured error extras (the flat 409 `stale_update`, `staleSchemaCurrent()`, `rowsViolation()`, `filterErrorPath()`) |
 | `api/types.ts` | `TableListRow`, `TableDetail`, `TableColumn`, `TableAccess`, the filter, sort, schema-operation and change-log types, `TableRowsPage`, the card payloads (`TableSchemaDiff`, `TableRowsDiff`) |
 | `utils/tablesRoute.ts` | `parseTablesRoute()` and the tables path and query builders |
 | `hooks/useTables.ts` / `hooks/useProjectTablesIndex.ts` / `hooks/useTable.ts` / `hooks/useTableRows.ts` / `hooks/useTableChanges.ts` | One keyset-paged list; the per-project fan-out for All Tables; one table's detail for the viewer; one grid page; the History change log |
@@ -21,12 +21,11 @@ The UI at `/tables`: the sidebar Tables blocks, All Tables with its New Table di
 | `components/tables/TableShareDialog.tsx` + `utils/tableSharing.ts` | The owner's Share dialog (built on `components/docs/ArtifactShareDialog.tsx`) and the table sharing notes |
 | `components/tables/TableColumnsPreview.tsx`, `TableSchemaDiffPreview.tsx`, `TableRowsDiffPreview.tsx` + `components/SpreadsheetDiffPreview.tsx` | The card previews, shared with History; the `rows` variant of the spreadsheet diff grid |
 | `components/ActionRequestPreviewFields.tsx` | Hands the three table field types to their previews |
-| `components/tables/TablesGateClosed.tsx` | Shown on a `/tables*` URL while the gate is closed |
 | `App.tsx`, `components/MobileShell.tsx`, `components/Sidebar.tsx`, `components/sidebar/ProjectPanel.tsx` | Route rendering and sidebar mounting |
 
 ## Routes and State
 
-`/tables` is All Tables, `/tables?project=<id>` the same view filtered to one project, and `/tables/<id>` the viewer, which also takes `?filter=<JSON>&sort=<JSON>`. As for docs, the URL is the only state: `App.tsx`, `MobileShell.tsx` and the Sidebar run `parseTablesRoute()` on every render, and a tables route is a full main-pane takeover with no RightPanel. While `tables` is missing from `enabledFeatures` the route renders `TablesGateClosed` and nothing is fetched, and the Sidebar mounts no Tables blocks. `MobileShell` closes its drawers when the route arrives at a list or a table, but not when only the viewer's filter or sort changes. `serve_spa_tables` in `quest.py` serves the deep links ([Quest Tables API -- SPA Routes](../api/tables-api.md#spa-routes)).
+`/tables` is All Tables, `/tables?project=<id>` the same view filtered to one project, and `/tables/<id>` the viewer, which also takes `?filter=<JSON>&sort=<JSON>`. As for docs, the URL is the only state: `App.tsx`, `MobileShell.tsx` and the Sidebar run `parseTablesRoute()` on every render, and a tables route is a full main-pane takeover with no RightPanel. `MobileShell` closes its drawers when the route arrives at a list or a table, but not when only the viewer's filter or sort changes. `serve_spa_tables` in `quest.py` serves the deep links ([Quest Tables API -- SPA Routes](../api/tables-api.md#spa-routes)).
 
 ## Lists
 

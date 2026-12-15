@@ -1562,7 +1562,6 @@ export interface AcceptDocNoteSuggestionRequest {
  * dependency's 401 / 403 `access_denied` aside).
  */
 export type DocNotesErrorCode =
-  | 'doc_notes_disabled'
   | 'doc_not_found'
   | 'forbidden'
   | 'invalid_instructions'

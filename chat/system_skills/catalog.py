@@ -41,11 +41,9 @@ from chat.docs.constants import (
     DOC_MEMORY_MAX_CHARS,
     DOC_NOTE_MAX_PENDING_PER_CONVERSATION,
     DOC_NOTE_MAX_PENDING_PER_DOC,
-    DOC_NOTES_SERVICE_KEY,
     DOC_READ_MAX_CHARS,
     DOC_REVISION_MAX_COUNT,
     DOC_REVISION_RETENTION_DAYS,
-    DOCS_SERVICE_KEY,
 )
 from chat.tables.constants import (
     TABLE_FILTER_IN_MAX_VALUES,
@@ -54,7 +52,6 @@ from chat.tables.constants import (
     TABLE_QUERY_MAX_ROWS,
     TABLE_SORT_MAX_KEYS,
     TABLE_WRITE_MAX_ROWS,
-    TABLES_SERVICE_KEY,
 )
 from chat.autoprojects.constants import (
     AUTOPROJECT_AGENT_BRIEF_MAX_CHARS,
@@ -2249,29 +2246,25 @@ _register(SystemSkill(
     content_builder=_user_subagents_content,
 ))
 
-# Gated on the "docs" connected-services pseudo-key (the per-user Quest Docs
-# feature gate, see api/instructions.py PSEUDO_SERVICE_KEYS) like the seven
-# doc tools. Not "system:docs": that id is the Google Docs skill.
+# Not "system:docs": that id is the Google Docs skill.
 _register(SystemSkill(
     id="system:quest_docs",
     name="Quest Docs",
     description="Persistent Quest Docs: list/search/read/create/edit/append docs, embed images; shared-doc changes via write_doc.",
     when_to_load="Load when the user wants something kept as a doc, asks about their docs, or a routine maintains a running log.",
-    requires=DOCS_SERVICE_KEY,
+    requires=None,
     content_builder=_quest_docs_content,
     autoproject_run_note=_QUEST_DOCS_AUTOPROJECT_RUN_NOTE,
 ))
 
-# Gated on the "doc_notes" connected-services pseudo-key (the per-user Quest
-# Doc notes gate, which requires Quest Docs) like list_doc_notes and
-# suggest_doc_note. Its description and when_to_load never name
-# suggest_doc_note: routine and read-only prompts list this line too.
+# Its description and when_to_load never name suggest_doc_note: routine and
+# read-only prompts list this line too.
 _register(SystemSkill(
     id="system:doc_notes",
     name="Quest Doc notes",
     description="A Quest Doc's notes: follow its owner's instructions, use its memories, the doc_notes_unseen retry, suggest changes.",
     when_to_load="Load when a doc result carries doc_notes or doc_notes_unseen, the user asks about a doc's notes, instructions or memories, or gives a doc a standing rule or a fact to keep.",
-    requires=DOC_NOTES_SERVICE_KEY,
+    requires=None,
     content_builder=_doc_notes_content,
 ))
 
@@ -2294,14 +2287,12 @@ _register(SystemSkill(
     content_builder=_autoprojects_content,
 ))
 
-# Gated on the "tables" connected-services pseudo-key (the per-user Quest
-# Tables feature gate) like the table tools.
 _register(SystemSkill(
     id="system:tables",
     name="Quest Tables",
     description="Typed record tables: query and write rows, upsert syncs; create_table / change_table_schema / write_table_rows cards.",
     when_to_load="Load when the user wants structured records kept, tracked or refreshed in Quest, or asks about their tables.",
-    requires=TABLES_SERVICE_KEY,
+    requires=None,
     content_builder=_tables_content,
     autoproject_run_note=_TABLES_AUTOPROJECT_RUN_NOTE,
 ))

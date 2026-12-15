@@ -38,7 +38,7 @@ from chat.tables.access import (
     DENY_READ_ONLY_SHARE,
     DENY_SCHEMA_SLACK,
 )
-from chat.tables.constants import table_not_found_message, tables_disabled_message
+from chat.tables.constants import table_not_found_message
 from tests.test_table_service import (  # noqa: F401  (env is a fixture)
     convo,
     env,
@@ -237,25 +237,6 @@ class TestValidateParams:
 
 
 class TestPrecardRefusals:
-    def test_gate_closed_before_any_db_work(self, env, monkeypatch):
-        import chat.action_request_types.table_precard as table_precard
-        import db.project_store as project_store
-
-        table = make(env)
-        env.fg.set_feature_enabled(env.fg.FEATURE_TABLES, False)
-
-        async def boom(*_a, **_k):
-            raise AssertionError("DB touched with the gate closed")
-
-        monkeypatch.setattr(env.store, "get_table", boom)
-        monkeypatch.setattr(project_store, "get_project", boom)
-        monkeypatch.setattr(project_store, "list_doc_source_project_ids", boom)
-        monkeypatch.setattr(table_precard, "project_is_public", boom)
-        for caller in (convo(env), convo(env, project=env.private_project)):
-            assert refusal(caller, params(table, RENAME)) == (
-                f"tables_disabled: {tables_disabled_message()}"
-            )
-
     def test_missing_and_hidden_byte_equal(self, env):
         table = make(env)
         missing = str(uuid.uuid4())
@@ -801,15 +782,6 @@ class TestExecute:
             execute(validated, caller)
         assert str(exc.value) == f"denied: {DENY_PUBLIC_TABLE_FROM_PRIVATE}"
         assert current(env, table)["schema_version"] == 1
-
-    def test_gate_closed_at_approve(self, env):
-        table = make(env)
-        caller = convo(env)
-        validated = propose(caller, params(table, RENAME))
-        env.fg.set_feature_enabled(env.fg.FEATURE_TABLES, False)
-        with pytest.raises(RuntimeError) as exc:
-            execute(validated, caller)
-        assert str(exc.value) == f"tables_disabled: {tables_disabled_message()}"
 
     def test_operation_error_at_approve(self, env):
         table = make(env)

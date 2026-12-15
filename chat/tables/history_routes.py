@@ -122,7 +122,6 @@ from chat.tables.routes import (
     _get_table_for_ui,
     _http_error,
     _raise_table_error,
-    _require_tables_enabled,
     _ui_detail,
 )
 from chat.tables.schema import Column, TableSchemaError, from_storage, load_schema
@@ -491,7 +490,6 @@ async def list_table_changes(
     user: dict = Depends(get_current_user_cookie_or_apikey_checked),
 ):
     """A page of the change log, newest first (module docstring)."""
-    _require_tables_enabled(user)
     table, _access = await _editable_table(user, table_id)
     if limit is None or limit == "":
         page_size = CHANGES_DEFAULT_LIMIT
@@ -540,7 +538,6 @@ async def get_table_change(
     user: dict = Depends(get_current_user_cookie_or_apikey_checked),
 ):
     """One change with bounded images (module docstring, Detail fields)."""
-    _require_tables_enabled(user)
     table, _access = await _editable_table(user, table_id)
     if not _INT_RE.fullmatch(change_id) or int(change_id) < 1:
         raise _unknown_change(change_id)
@@ -571,7 +568,6 @@ async def restore_table(
 ):
     """Restore the table to the state right after ``change_id`` (editors
     only; module docstring)."""
-    _require_tables_enabled(user)
     table, _access = await _editable_table(user, table_id)
     change_id = body.change_id if body is not None else None
     if isinstance(change_id, bool) or not isinstance(change_id, int):

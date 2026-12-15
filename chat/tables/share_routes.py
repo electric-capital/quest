@@ -54,7 +54,6 @@ from chat.tables.routes import (
     _http_error,
     _raise_table_error,
     _require_owner,
-    _require_tables_enabled,
     _ui_row,
 )
 from db import user_store
@@ -115,7 +114,6 @@ async def add_table_share(
     """Share a table with one Quest user (by email) or with everyone, or
     change that recipient's permission (owner only). Returns the owner's
     row. Errors in the module docstring."""
-    _require_tables_enabled(user)
     table, _access = await _get_table_for_ui(user, table_id)
     _require_owner(user, table, "manage its sharing")
     body = body or AddTableShareRequest()
@@ -161,7 +159,6 @@ async def remove_table_share(
     """Remove one share row (owner only); the recipient loses access at
     once. Returns the owner's row. 404 ``share_not_found`` for a malformed
     id or a share of another table."""
-    _require_tables_enabled(user)
     table, _access = await _get_table_for_ui(user, table_id)
     _require_owner(user, table, "manage its sharing")
     if not _SHARE_ID_RE.fullmatch(share_id):

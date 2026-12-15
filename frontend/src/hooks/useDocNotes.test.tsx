@@ -3,7 +3,6 @@ import { StrictMode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type AcceptDocNoteSuggestionOptions,
-  DOC_NOTES_FEATURE,
   duplicateMemoryId,
   isStaleInstructionsError,
   staleInstructionsCurrent,
@@ -34,7 +33,6 @@ const mocks = vi.hoisted(() => ({
     vi.fn<(id: string, opts?: AcceptDocNoteSuggestionOptions) => Promise<AcceptDocNoteSuggestionResponse>>(),
   dismissDocNoteSuggestion: vi.fn<(id: string) => Promise<DismissDocNoteSuggestionResponse>>(),
   global: new Set<(event: { type: string; [key: string]: unknown }) => void>(),
-  enabledFeatures: ['doc_notes'] as string[],
 }));
 
 vi.mock('../api/docsApi', async (importOriginal) => ({
@@ -47,10 +45,6 @@ vi.mock('../api/docsApi', async (importOriginal) => ({
   deleteDocMemory: mocks.deleteDocMemory,
   acceptDocNoteSuggestion: mocks.acceptDocNoteSuggestion,
   dismissDocNoteSuggestion: mocks.dismissDocNoteSuggestion,
-}));
-
-vi.mock('../contexts/AuthContext', () => ({
-  useAuth: () => ({ enabledFeatures: mocks.enabledFeatures }),
 }));
 
 vi.mock('../services/PersistentWebSocket', () => ({
@@ -174,17 +168,13 @@ describe('useDocNotes', () => {
     mocks.fetchDocNotes.mockImplementation(async (docId) => notes(docId));
     mocks.fetchDocNoteSuggestions.mockImplementation(async () => list());
     mocks.global.clear();
-    mocks.enabledFeatures = [DOC_NOTES_FEATURE];
   });
 
-  it('does nothing while the gate is closed and loads once it opens', async () => {
-    mocks.enabledFeatures = [];
-    const { result, rerender } = renderNotes('d1');
-
+  it.each([null, undefined, ''])('does nothing for an empty doc id (%j)', async (docId) => {
+    const { result } = renderNotes(docId);
     expect(result.current.enabled).toBe(false);
-    expect(result.current.notes).toBeNull();
-    expect(result.current.suggestions).toEqual([]);
     expect(result.current.loading).toBe(false);
+    expect(result.current.notes).toBeNull();
     await act(async () => {
       await result.current.reload();
     });
@@ -196,51 +186,8 @@ describe('useDocNotes', () => {
       () => result.current.acceptSuggestion('s1'),
       () => result.current.dismissSuggestion('s1'),
     ]) {
-      expect((await rejectionOf(call())).errorCode).toBe('doc_notes_disabled');
+      expect((await rejectionOf(call())).errorCode).toBe('doc_not_found');
     }
-    for (const fn of [
-      mocks.fetchDocNotes,
-      mocks.fetchDocNoteSuggestions,
-      mocks.saveDocInstructions,
-      mocks.addDocMemory,
-      mocks.updateDocMemory,
-      mocks.deleteDocMemory,
-      mocks.acceptDocNoteSuggestion,
-      mocks.dismissDocNoteSuggestion,
-    ]) {
-      expect(fn).not.toHaveBeenCalled();
-    }
-    expect(mocks.global.size).toBe(0);
-
-    mocks.enabledFeatures = [DOC_NOTES_FEATURE];
-    rerender('d1');
-    expect(result.current.enabled).toBe(true);
-    expect(result.current.loading).toBe(true);
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(mocks.fetchDocNotes).toHaveBeenCalledWith('d1');
-    expect(mocks.fetchDocNoteSuggestions).toHaveBeenCalledWith('d1');
-    expect(result.current.notes?.doc_id).toBe('d1');
-    expect(mocks.global.size).toBe(1);
-
-    // Closing it again drops what was shown and the subscription.
-    mocks.enabledFeatures = [];
-    rerender('d1');
-    expect(result.current.enabled).toBe(false);
-    expect(result.current.notes).toBeNull();
-    expect(mocks.global.size).toBe(0);
-  });
-
-  it.each([null, undefined, ''])('does nothing for an empty doc id (%j)', async (docId) => {
-    const { result } = renderNotes(docId);
-    expect(result.current.enabled).toBe(false);
-    expect(result.current.loading).toBe(false);
-    expect(result.current.notes).toBeNull();
-    await act(async () => {
-      await result.current.reload();
-    });
-    expect((await rejectionOf(result.current.addMemory('x'))).errorCode).toBe(
-      'doc_notes_disabled',
-    );
     expect(mocks.fetchDocNotes).not.toHaveBeenCalled();
     expect(mocks.fetchDocNoteSuggestions).not.toHaveBeenCalled();
     expect(mocks.addDocMemory).not.toHaveBeenCalled();
@@ -281,11 +228,11 @@ describe('useDocNotes', () => {
     expect(result.current.notes).toBeNull();
     expect(result.current.error).toBeNull();
 
-    mocks.fetchDocNotes.mockRejectedValueOnce(new ApiClientError('off', 403, 'doc_notes_disabled'));
+    mocks.fetchDocNotes.mockRejectedValueOnce(new ApiClientError('boom', 500));
     const { result: failed } = renderNotes('d1');
     await waitFor(() => expect(failed.current.loading).toBe(false));
     expect(failed.current.notFound).toBe(false);
-    expect(failed.current.error?.errorCode).toBe('doc_notes_disabled');
+    expect(failed.current.error?.statusCode).toBe(500);
 
     mocks.fetchDocNotes.mockRejectedValueOnce(new TypeError('network down'));
     const { result: offline } = renderNotes('d2');
@@ -302,22 +249,6 @@ describe('useDocNotes', () => {
     });
     expect(result.current.notes?.doc_id).toBe('d1');
     expect(result.current.error).toBeNull();
-  });
-
-  it('hides the notes when a background refresh answers doc_notes_disabled', async () => {
-    const { result } = await renderLoaded('d1');
-    expect(result.current.notes).not.toBeNull();
-
-    const disabled = new ApiClientError('off', 403, 'doc_notes_disabled');
-    mocks.fetchDocNotes.mockRejectedValueOnce(disabled);
-    await act(async () => {
-      emit({ type: 'doc_notes_changed', doc_id: 'd1', instructions_version: 2, memories_version: 1 });
-    });
-    await waitFor(() => expect(result.current.notes).toBeNull());
-    expect(result.current.error).toBe(disabled);
-    expect(result.current.error?.errorCode).toBe('doc_notes_disabled');
-    expect(result.current.notFound).toBe(false);
-    expect(result.current.loading).toBe(false);
   });
 
   it('keeps the suggestions and reports suggestionsError when their load fails', async () => {
@@ -700,7 +631,7 @@ describe('useDocNotes', () => {
     expect(mocks.fetchDocNotes).toHaveBeenCalledTimes(3);
   });
 
-  it('memory write errors reject unchanged; a 403 forbidden or doc_notes_disabled, 404 or 409 re-fetches the notes', async () => {
+  it('memory write errors reject unchanged; a 403 forbidden, 404 or 409 re-fetches the notes', async () => {
     const { result } = await renderLoaded('d1');
     const shown = result.current.notes;
 
@@ -749,19 +680,6 @@ describe('useDocNotes', () => {
     expect(err).toBe(invalid);
     expect(mocks.fetchDocNotes).toHaveBeenCalledTimes(5);
     expect(result.current.notes).toEqual(shown);
-
-    // The gate closed server-side: the re-fetch answers the same 403 and
-    // hides the notes.
-    const closed = new ApiClientError('off', 403, 'doc_notes_disabled');
-    mocks.addDocMemory.mockRejectedValueOnce(closed);
-    mocks.fetchDocNotes.mockRejectedValueOnce(closed);
-    await act(async () => {
-      err = await rejectionOf(result.current.addMemory('x'));
-    });
-    expect(err).toBe(closed);
-    expect(mocks.fetchDocNotes).toHaveBeenCalledTimes(6);
-    expect(result.current.notes).toBeNull();
-    expect(result.current.error?.errorCode).toBe('doc_notes_disabled');
   });
 
   it('acceptSuggestion passes the options, removes the row and re-fetches both', async () => {
@@ -940,11 +858,10 @@ describe('useDocNotes', () => {
   });
 
   it('renders no more than the mount while disabled', async () => {
-    mocks.enabledFeatures = [];
     let renders = 0;
     renderHook(() => {
       renders += 1;
-      return useDocNotes('d1');
+      return useDocNotes(null);
     });
     await act(async () => {});
     // The mount effect's reset commits the initial state, which bails out.
@@ -954,7 +871,7 @@ describe('useDocNotes', () => {
     renderHook(
       () => {
         strictRenders += 1;
-        return useDocNotes('d1');
+        return useDocNotes(null);
       },
       { wrapper: StrictMode },
     );

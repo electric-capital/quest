@@ -96,11 +96,6 @@ def main() -> None:
         subprocess.run(
             [sys.executable, "scripts/seed_local.py", "--minimal"], check=True,
         )
-        # Alice can exercise enabled views; everyone else tests closed gates.
-        from config.feature_gates import set_feature_allowed_users, set_feature_enabled
-        for feature in ("docs", "tables"):
-            set_feature_enabled(feature, True)
-            set_feature_allowed_users(feature, ["alice@quest.local"])
 
         import uvicorn
         uvicorn.run("quest:app", host="127.0.0.1", port=args.port, log_level="warning")

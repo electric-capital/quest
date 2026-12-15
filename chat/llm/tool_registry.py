@@ -23,10 +23,8 @@ import json
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
-from chat.docs.constants import DOCS_SERVICE_KEY
 from chat.llm.base import ToolSpec
 from chat.llm.run_profiles import RunProfile
-from chat.tables.constants import TABLES_SERVICE_KEY
 
 
 ToolRouting = Literal["tool_call", "tool_call_direct", "direct", "loop"]
@@ -53,12 +51,12 @@ PUBLIC_ALLOWLIST_MIGRATED_TOOLS: frozenset[str] = frozenset({
     "send_slack_dm_to_self",
 })
 
-# Service keys whose mutating tools are Quest artifact writes (Quest Docs and
+# System skills whose mutating tools are Quest artifact writes (Quest Docs and
 # Quest Tables), hidden from read_only_artifacts profiles (sub-agents, scripts,
 # inference_api, user_subagent).
-_ARTIFACT_WRITE_SERVICES: frozenset[str] = frozenset({
-    DOCS_SERVICE_KEY,
-    TABLES_SERVICE_KEY,
+_ARTIFACT_WRITE_SKILLS: frozenset[str] = frozenset({
+    "system:quest_docs",
+    "system:tables",
 })
 
 
@@ -359,7 +357,7 @@ class ToolRegistry:
         if (
             profile.read_only_artifacts
             and spec.get("mutating")
-            and spec.get("requires_service") in _ARTIFACT_WRITE_SERVICES
+            and spec.get("skill") in _ARTIFACT_WRITE_SKILLS
         ):
             return False
 

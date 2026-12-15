@@ -42,12 +42,11 @@ from chat.auth import get_current_user_cookie_or_apikey_checked
 from chat.docs import files as doc_files
 from chat.docs import history
 from chat.docs import service as doc_service
-from chat.docs.constants import doc_not_found_message, docs_disabled_message
+from chat.docs.constants import doc_not_found_message
 from chat.docs.routes import (
     _doc_not_found,
     _get_doc_for_ui,
     _http_error,
-    _require_docs_enabled,
     _stale_conflict,
     _ui_row,
 )
@@ -97,8 +96,6 @@ async def _call(doc_id: str, fn, *args, **kwargs):
     """
     try:
         return await fn(*args, **kwargs)
-    except doc_service.DocDisabled:
-        raise _http_error(403, "docs_disabled", docs_disabled_message())
     except doc_service.DocRequestError as exc:
         raise _http_error(
             _REQUEST_ERROR_STATUS.get(exc.code, 400), exc.code, str(exc),
@@ -128,7 +125,6 @@ async def list_doc_revisions(
     ``DOC_REVISION_MAX_COUNT``, so unpaged). Labels are per viewer; only
     the owner gets raw ``source`` and ``conversation``. 403 ``forbidden``
     for a read-only viewer."""
-    _require_docs_enabled(user)
     doc, access = await _editable_doc(user, doc_id)
     return await _call(doc["id"], history.list_versions, user, doc, access)
 
@@ -148,7 +144,6 @@ async def get_doc_revision(
     ``forbidden`` for a read-only viewer; 404 ``revision_not_found`` for a
     malformed or missing id.
     """
-    _require_docs_enabled(user)
     doc, access = await _editable_doc(user, doc_id)
     if diff is not None and diff not in DIFF_TARGETS:
         raise _http_error(
@@ -184,7 +179,6 @@ async def restore_doc_revision(
     Returns:
         The row plus ``content`` (the body as stored) and ``changed``.
     """
-    _require_docs_enabled(user)
     doc, access = await _editable_doc(user, doc_id)
     token = body.expected_updated_at if body is not None else None
     try:
@@ -217,7 +211,6 @@ async def copy_doc_revision(
     the copied body references are copied under the same names. Returns the
     new doc's row (201) and sends ``doc_list_changed`` to the caller.
     """
-    _require_docs_enabled(user)
     doc, access = await _editable_doc(user, doc_id)
     title = body.title if body is not None else None
     new_doc = await _call(

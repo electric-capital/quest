@@ -45,7 +45,7 @@ from chat.docs import routes
 from chat.docs import service as doc_service
 from chat.docs import ui_writes
 from chat.docs.access import DENY_UI_READ_ONLY
-from chat.docs.constants import doc_not_found_message, docs_disabled_message
+from chat.docs.constants import doc_not_found_message
 from db import doc_store
 
 logger = logging.getLogger(__name__)
@@ -176,8 +176,6 @@ def _service_error(exc: doc_service.DocError, doc_id: str, doc: dict) -> HTTPExc
         return routes._http_error(
             _REQUEST_ERROR_STATUS.get(exc.code, 400), exc.code, str(exc),
         )
-    if isinstance(exc, doc_service.DocDisabled):
-        return routes._http_error(403, "docs_disabled", docs_disabled_message())
     if str(exc) in (doc_not_found_message(doc_id), doc_not_found_message(doc["id"])):
         return routes._doc_not_found(doc_id)
     return routes._http_error(500, "doc_storage_error", str(exc))
@@ -219,7 +217,6 @@ async def replace_doc_content(
         The row (``routes._ui_row``) plus ``content`` (the body as stored)
         and ``changed`` (whether anything was written).
     """
-    routes._require_docs_enabled(user)
     doc, access = await routes._get_doc_for_ui(user, doc_id)
     _require_can_edit(access)
     payload = await _read_json_object(request)
@@ -344,7 +341,6 @@ async def upload_doc_asset(
         "previous_updated_at"}`` -- the editor adopts ``updated_at`` as its
         token iff ``previous_updated_at`` equals the token it holds.
     """
-    routes._require_docs_enabled(user)
     doc, access = await routes._get_doc_for_ui(user, doc_id)
     _require_can_edit(access)
     filename, data, alt = await _read_upload(request)
@@ -378,7 +374,6 @@ async def delete_doc_asset(
         ``{"deleted": true, "asset_count", "updated_at",
         "previous_updated_at"}``.
     """
-    routes._require_docs_enabled(user)
     doc, _access = await routes._get_doc_for_ui(user, doc_id)
     routes._require_owner(user, doc, "delete its images")
     try:

@@ -27,14 +27,13 @@ from tests.db_support import isolated_db_context
 
 from chat.tables import service, storage
 from chat.tables.access import DENY_READ_ONLY_SHARE, DENY_SUB_AGENT
-from chat.tables.constants import table_not_found_message, tables_disabled_message
+from chat.tables.constants import table_not_found_message
 from chat.tables.schema import load_schema
 from chat.tables.service import (
     Caller,
     StaleSchema,
     TableApprovalRequired,
     TableDenied,
-    TableDisabled,
     TableForbidden,
     TableNotFound,
     caller_for_ui,
@@ -81,7 +80,6 @@ def env(tmp_path, monkeypatch):
     from chat.realtime import bus
 
     monkeypatch.setattr(fg, "FEATURE_GATES_FILE", tmp_path / "feature_gates.json")
-    fg.set_feature_enabled(fg.FEATURE_TABLES, True)
 
     dirs = {name: tmp_path / name for name in ("chats", "projects", "docs", "tables")}
     for path in dirs.values():
@@ -165,34 +163,7 @@ def uid(env, who):
 # ---------------------------------------------------------------------------
 
 
-class TestGateAndVisibility:
-    def test_gate_closed_before_any_db_work(self, env, monkeypatch):
-        table = make_table(env)
-        env.fg.set_feature_enabled(env.fg.FEATURE_TABLES, False)
-
-        async def boom(*_a, **_k):
-            raise AssertionError("DB touched with the gate closed")
-
-        monkeypatch.setattr(env.store, "get_table", boom)
-        monkeypatch.setattr(env.store, "list_accessible_tables", boom)
-        caller = convo(env)
-        calls = [
-            service.get_visible_table(caller, table["id"]),
-            service.list_visible_tables(caller),
-            service.query_rows(caller, table["id"]),
-            service.sample_rows(caller, table["id"]),
-            service.apply_row_write(caller, table["id"], "insert", {"rows": [{"Name": "x"}]}),
-            service.apply_schema_change(caller, table["id"], [], expected_schema_version=1),
-            service.apply_restore(ui(env), table["id"], 1),
-            service.create_table(ui(env), title="T", columns=COLUMNS),
-            service.delete_table(ui(env), table["id"]),
-        ]
-        for coro in calls:
-            with pytest.raises(TableDisabled) as exc:
-                _run(coro)
-            assert exc.value.code == "tables_disabled"
-            assert str(exc.value) == tables_disabled_message()
-
+class TestVisibility:
     def test_hidden_and_missing_byte_equal(self, env, monkeypatch):
         table = make_table(env)
         calls = {"get": 0}

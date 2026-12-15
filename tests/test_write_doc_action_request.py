@@ -35,7 +35,7 @@ from chat.docs.access import (
     DENY_PUBLIC_DOC_FROM_PRIVATE,
     DENY_READ_ONLY_SHARE,
 )
-from chat.docs.constants import doc_not_found_message, docs_disabled_message
+from chat.docs.constants import doc_not_found_message
 from tests.test_docs_service import (  # noqa: F401  (docs_env is a fixture)
     PNG,
     body,
@@ -459,13 +459,6 @@ class TestPrecard:
         params = propose(make_caller(docs_env, who="bob"), append_params(doc["id"]))
         assert params["current_title"] == "Notes" and "content_diff" in params
 
-    def test_gate_closed(self, docs_env):
-        doc = shared_doc(docs_env)
-        docs_env.fg.set_feature_enabled(docs_env.fg.FEATURE_DOCS, False)
-        with pytest.raises(ValueError) as exc:
-            propose(make_caller(docs_env), append_params(doc["id"]))
-        assert str(exc.value) == docs_disabled_message()
-
     def test_require_approval_doc_gets_a_card_without_shares(self, docs_env):
         """Rule 7: the owner's unshared doc is proposable once the switch is
         on; the pre-card injects the flag (and an empty share summary) so
@@ -620,16 +613,6 @@ class TestExecute:
         execute(params, caller, request_id=45)
         assert body(doc["id"]) == SHARED_BODY + "\nentry\n"
         assert _run(docs_env.doc_store.get_doc(doc["id"]))["last_write_source"] == "action_request:45"
-
-    def test_gate_closed_at_approve(self, docs_env):
-        doc = shared_doc(docs_env)
-        caller = make_caller(docs_env)
-        params = propose(caller, append_params(doc["id"]))
-        docs_env.fg.set_feature_enabled(docs_env.fg.FEATURE_DOCS, False)
-        with pytest.raises(RuntimeError) as exc:
-            execute(params, caller)
-        assert str(exc.value) == docs_disabled_message()
-        assert body(doc["id"]) == SHARED_BODY
 
     def test_deleted_doc(self, docs_env):
         doc = shared_doc(docs_env)

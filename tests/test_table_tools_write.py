@@ -51,9 +51,7 @@ from chat.tables.access import (
 )
 from chat.tables.constants import (
     TABLE_WRITE_MAX_ROWS,
-    TABLES_SERVICE_KEY,
     table_not_found_message,
-    tables_disabled_message,
 )
 from chat.tables.schema import load_schema
 from chat.tables.service import Caller
@@ -216,7 +214,6 @@ def _build_world_template(root: Path) -> SimpleNamespace:
     try:
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(fg, "FEATURE_GATES_FILE", fg_path)
-            fg.set_feature_enabled(fg.FEATURE_TABLES, True)
 
             models.Base.metadata.create_all(sync_engine)
             for mod in store_modules:
@@ -318,7 +315,6 @@ def world(tmp_path, tmp_path_factory, monkeypatch):
     store_modules = [importlib.import_module(name) for name in _WORLD_STORE_MODULES]
 
     fg_path = tmp_path / "feature_gates.json"
-    shutil.copyfile(tpl.fg_path, fg_path)
     monkeypatch.setattr(fg, "FEATURE_GATES_FILE", fg_path)
 
     db_path = tmp_path / "quest.db"
@@ -384,7 +380,7 @@ class TestRegistry:
             spec = TOOL_CALL_REGISTRY[name]
             assert spec["name"] == name
             assert spec["mutating"] is True
-            assert spec["requires_service"] == TABLES_SERVICE_KEY
+            assert not spec.get("requires_service")
             assert spec["skill"] == "system:tables"
             assert name in TOOL_CALL_HANDLERS
             assert name in PUBLIC_TOOL_CALL_ALLOWLIST
@@ -925,20 +921,6 @@ class TestValidation:
             assert '"key"' not in out
             for key in keys:
                 assert key not in out, out
-
-    def test_gate_closed_before_any_db_work(self, world, monkeypatch):
-        tid = world.t["mine"]["id"]
-        world.fg.set_feature_enabled(world.fg.FEATURE_TABLES, False)
-
-        async def boom(*_a, **_k):
-            raise AssertionError("DB touched with the gate closed")
-
-        monkeypatch.setattr(world.store, "get_table", boom)
-        expected = {"error": "tables_disabled", "message": tables_disabled_message()}
-        for tool in WRITE_TOOLS:
-            assert _dispatch(world, tool, _args(tool, tid)) == expected
-            assert _dispatch(world, tool, {"table_id": tid, "rows": "junk"}) == expected
-            assert _dispatch(world, tool, _args(tool, tid), **_kw(world, "public")) == expected
 
 
 # ---------------------------------------------------------------------------

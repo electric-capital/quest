@@ -26,7 +26,6 @@ from fastapi.testclient import TestClient
 from chat.docs import files
 from chat.docs.constants import (
     doc_not_found_message,
-    docs_disabled_message,
     user_doc_mode_private_message,
 )
 from tests.test_docs_service import (  # noqa: F401  (docs_env is a fixture)
@@ -91,48 +90,6 @@ def doc_dirs(env):
 
 def uid(env, who):
     return env.users[who]["id"]
-
-
-# ---------------------------------------------------------------------------
-# Gate
-# ---------------------------------------------------------------------------
-
-
-class TestGate:
-    def test_every_route_403s_when_closed(self, docs_env):
-        doc = seed_doc(docs_env)
-        files.add_asset(doc["id"], "chart.png", PNG)
-        docs_env.fg.set_feature_enabled(docs_env.fg.FEATURE_DOCS, False)
-        c = client(docs_env)
-        d = doc["id"]
-        calls = [
-            ("get", "/app/api/docs", None),
-            ("post", "/app/api/docs", {"title": "New"}),
-            ("get", f"/app/api/docs/{d}", None),
-            ("put", f"/app/api/docs/{d}", {"title": "Renamed"}),
-            ("put", f"/app/api/docs/{d}/mode", {"mode": "public"}),
-            ("get", f"/app/api/docs/{d}/assets/chart.png", None),
-            ("get", f"/app/api/docs/{d}/download?format=md", None),
-            ("delete", f"/app/api/docs/{d}", None),
-        ]
-        for method, url, payload in calls:
-            kwargs = {"json": payload} if payload is not None else {}
-            resp = getattr(c, method)(url, **kwargs)
-            assert resp.status_code == 403, (method, url)
-            assert detail(resp) == {
-                "error": "docs_disabled", "message": docs_disabled_message(),
-            }
-        # Nothing changed.
-        row = _run(docs_env.doc_store.get_doc(d))
-        assert row["title"] == "Notes" and row["mode"] == "private"
-        assert doc_dirs(docs_env) == [d]
-        assert docs_env.published == []
-
-    def test_gate_per_user(self, docs_env):
-        fg = docs_env.fg
-        fg.set_feature_allowed_users(fg.FEATURE_DOCS, [docs_env.users["bob"]["email"]])
-        assert client(docs_env, "alice").get("/app/api/docs").status_code == 403
-        assert client(docs_env, "bob").get("/app/api/docs").status_code == 200
 
 
 # ---------------------------------------------------------------------------

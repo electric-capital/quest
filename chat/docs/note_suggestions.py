@@ -68,7 +68,6 @@ from chat.docs.constants import (
     DOC_NOTE_MAX_PENDING_PER_DOC,
     DOC_NOTE_SUGGESTION_KINDS,
     doc_not_found_message,
-    doc_notes_disabled_message,
 )
 from chat.docs.service import Caller, DocError, DocNotesUnseen
 from db import doc_memory_store, doc_store, user_store
@@ -433,10 +432,7 @@ async def register_suggestion(
             f"A {caller.run_kind} caller needs a conversation_id to register a suggestion."
         )
 
-    # 1. Gates, argument shape, visibility.
-    service.require_enabled(caller)
-    if not service.notes_enabled(caller):
-        raise NoteSuggestionError("doc_notes_disabled", doc_notes_disabled_message())
+    # 1. Argument shape, visibility.
     replaces = _check_arguments(kind, content, reasoning, replaces_memory_id)
     doc, access = await service.get_visible_doc(caller, doc_id)
 

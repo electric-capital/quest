@@ -99,14 +99,6 @@ TABLE_ROWS_VIOLATE_MAX_IDS = 20
 # The log itself is kept in full (no pruning).
 TABLE_CHANGE_MAX_BYTES = 5 * 1024 * 1024
 
-# --- Feature gate ----------------------------------------------------------
-
-# The connected-services pseudo-key (api/instructions.py
-# PSEUDO_SERVICE_KEYS) that hides the table tools and the system skill from
-# prompts while the ``tables`` gate (config/feature_gates.py
-# FEATURE_TABLES) is closed for the user.
-TABLES_SERVICE_KEY = "tables"
-
 
 def table_not_found_message(table_id: str) -> str:
     """The ONE not-found text.
@@ -117,13 +109,6 @@ def table_not_found_message(table_id: str) -> str:
     """
     return f"Table not found: {table_id}"
 
-
-def tables_disabled_message() -> str:
-    """Model/user-facing text when the ``tables`` feature gate is closed."""
-    return (
-        "Quest Tables is not enabled for this user. An admin can enable it "
-        "in Settings > Features."
-    )
 
 # --- History detail (GET /tables/{id}/changes/{change_id}) -----------------
 

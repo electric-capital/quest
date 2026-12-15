@@ -659,13 +659,11 @@ async def list_versions(user: dict, doc: dict, access: DocAccess) -> dict:
     unknown source, its real size). Editors only (owner or write share).
 
     Raises:
-        DocDisabled: gate closed.
         DocRequestError: ``forbidden`` for a read-only viewer (also when the
             share was downgraded while the request ran).
         DocError: the doc became invisible while the request ran.
         DocFileError: ``doc.md`` missing, a symlink, or not a regular file.
     """
-    service.require_enabled(ui_writes.ui_caller(user))
     require_history_access(access)
     current, revisions = await asyncio.to_thread(_list_versions_sync, doc["id"])
     fresh = await _recheck_history_access(user, doc["id"])
@@ -688,14 +686,12 @@ async def read_version(
     doc's file lock, so the diff compares two bodies of the same moment.
 
     Raises:
-        DocDisabled: gate closed.
         DocRequestError: ``forbidden`` for a read-only viewer (also when the
             share was downgraded while the request ran).
         RevisionNotFound: malformed or missing id.
         DocError: the doc became invisible while the request ran.
         DocFileError: the current body is unreadable (diff only).
     """
-    service.require_enabled(ui_writes.ui_caller(user))
     require_history_access(access)
     raw, content, current = await asyncio.to_thread(
         _read_revision_sync, doc["id"], rev_id,
@@ -743,12 +739,11 @@ async def restore_revision(
         ``(doc, body, changed)`` as ``replace_body_from_ui``.
 
     Raises:
-        DocDisabled; DocRequestError (``forbidden`` / ``invalid_request`` /
+        DocRequestError (``forbidden`` / ``invalid_request`` /
         ``revision_not_found`` / ``content_too_large``); DocFileError
         (broken ``doc.md``); doc_store.StaleDocError (carries the current
         row); DocError (the doc vanished or its storage failed).
     """
-    service.require_enabled(ui_writes.ui_caller(user))
     require_history_access(access)
     if not isinstance(expected_updated_at, str) or not expected_updated_at:
         raise service.DocRequestError("invalid_request", "expected_updated_at is required.")
@@ -862,12 +857,11 @@ async def copy_revision(
         The store's doc dict of the new doc (with ``shares: []``).
 
     Raises:
-        DocDisabled; DocRequestError (``forbidden`` / ``invalid_title`` /
+        DocRequestError (``forbidden`` / ``invalid_title`` /
         ``revision_not_found`` / ``content_too_large`` / ``duplicate_title``
         / ``invalid_request``); DocError (the source became invisible while
         the request ran, or a storage failure creating the copy).
     """
-    service.require_enabled(ui_writes.ui_caller(user))
     require_history_access(access)
     explicit_title = None
     if title is not None:

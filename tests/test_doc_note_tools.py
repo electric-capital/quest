@@ -72,7 +72,6 @@ from chat.docs import notes as notes_mod
 from chat.docs.access import DENY_READ_ONLY_SHARE
 from chat.docs.constants import (
     DOC_NOTES_DELIVERY_MAX_CHARS,
-    DOC_NOTES_SERVICE_KEY,
     doc_not_found_message,
 )
 from db import doc_memory_store
@@ -150,10 +149,8 @@ def _run(coro):
 
 @pytest.fixture()
 def env(request):
-    """``docs_env`` with the ``doc_notes`` gate open for everyone."""
-    e = request.getfixturevalue("docs_env")
-    e.fg.set_feature_enabled(e.fg.FEATURE_DOC_NOTES, True)
-    return e
+    """``docs_env`` for doc-note tool tests."""
+    return request.getfixturevalue("docs_env")
 
 
 # ---------------------------------------------------------------------------
@@ -302,7 +299,7 @@ class TestRegistry:
         for name in NOTES_TOOLS:
             spec = TOOL_CALL_REGISTRY[name]
             assert spec["name"] == name
-            assert spec["requires_service"] == DOC_NOTES_SERVICE_KEY == "doc_notes"
+            assert not spec.get("requires_service")
             assert spec["skill"] == "system:doc_notes" and "core" not in spec
             assert "mutating" not in spec
             assert name not in CORE_TOOL_CALL_TOOLS
@@ -374,56 +371,6 @@ class TestRegistry:
         )
         # A routine run stays top-level (it records deliveries).
         assert routine.run_kind == "top_level"
-
-
-# ---------------------------------------------------------------------------
-# 2. Gate closed
-# ---------------------------------------------------------------------------
-
-
-def _close(env, which):
-    if which == "doc_notes":
-        env.fg.set_feature_enabled(env.fg.FEATURE_DOC_NOTES, False)
-    else:
-        # doc_notes stays on, but it requires docs.
-        env.fg.set_feature_enabled(env.fg.FEATURE_DOCS, False)
-
-
-class TestGateClosed:
-    @pytest.mark.parametrize("which", ["doc_notes", "docs"])
-    @pytest.mark.parametrize("run", list(RUNS))
-    @pytest.mark.parametrize("tool", NOTES_TOOLS)
-    def test_disabled_body_for_every_run_kind(self, env, which, run, tool):
-        project = env.public_project if run == "public" else None
-        doc = noted_doc(env, project=project, mode="public" if project else "private")
-        cid = conv(env, project=project)
-        _close(env, which)
-        arguments = {"doc_id": doc["id"], "kind": "memory", "content": "A fact."}
-        raw = call_raw(env, tool, arguments, cid=cid, run=run)
-        assert raw == json.dumps(DISABLED)
-        assert not seen_file(env, cid).exists()
-        assert all_rows(env) == 0
-
-    @pytest.mark.parametrize("which", ["doc_notes", "docs"])
-    def test_gate_before_arguments_backstop_and_visibility(self, env, which):
-        cid = conv(env)
-        _close(env, which)
-        missing = str(uuid.uuid4())
-        assert call(env, "list_doc_notes", {"doc_id": missing, "memory_offset": "x"},
-                    cid=cid) == DISABLED
-        assert call(env, "suggest_doc_note", {"doc_id": missing, "kind": "bogus"},
-                    cid=cid) == DISABLED
-        for run in NO_SUGGEST_RUNS:
-            assert call(env, "suggest_doc_note", {"doc_id": missing}, cid=cid, run=run) == DISABLED
-
-    def test_gate_is_the_callers(self, env):
-        # Open for bob only: bob reads the notes of alice's shared doc,
-        # alice is refused on her own doc.
-        doc = noted_doc(env, shares=[("bob", "read")])
-        env.fg.set_feature_allowed_users(env.fg.FEATURE_DOC_NOTES, ["bob@example.com"])
-        assert call(env, "list_doc_notes", {"doc_id": doc["id"]}, cid=conv(env)) == DISABLED
-        listed = call(env, "list_doc_notes", {"doc_id": doc["id"]}, cid=conv(env, "bob"), who="bob")
-        assert listed["doc_notes"]["instructions"] == INSTRUCTIONS
 
 
 # ---------------------------------------------------------------------------

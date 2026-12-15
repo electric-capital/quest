@@ -56,9 +56,7 @@ interface ProjectPanelProps {
   updateConversations: (updater: (prev: Conversation[]) => Conversation[]) => void;
   // A row was archived (the Sidebar deselects it if it was active).
   onArchived: (conversationId: string) => void;
-  // The project's Docs block, rendered between Routines and Conversations
-  // while `showDocs` (the Quest Docs feature gate is open for the user).
-  showDocs?: boolean;
+  // The project's Docs block, rendered between Routines and Conversations.
   docs?: Doc[];
   docsLoading?: boolean;
   // The project's first docs page failed to load.
@@ -70,9 +68,7 @@ interface ProjectPanelProps {
   onOpenAllDocs?: () => void;
   // That filtered All Docs view is the one showing.
   docsHeaderActive?: boolean;
-  // The project's Tables block, rendered right under the Docs block while
-  // `showTables` (the Quest Tables feature gate is open for the user).
-  showTables?: boolean;
+  // The project's Tables block, rendered right under the Docs block.
   tables?: TableListRow[];
   tablesLoading?: boolean;
   // The project's first tables page failed to load.
@@ -112,7 +108,6 @@ export function ProjectPanel({
   onSelect,
   updateConversations,
   onArchived,
-  showDocs = false,
   docs = NO_DOCS,
   docsLoading = false,
   docsError = null,
@@ -120,7 +115,6 @@ export function ProjectPanel({
   onOpenDoc = noop,
   onOpenAllDocs = noop,
   docsHeaderActive = false,
-  showTables = false,
   tables = NO_TABLES,
   tablesLoading = false,
   tablesError = null,
@@ -189,30 +183,26 @@ export function ProjectPanel({
               onRun={onRunRoutine}
             />
 
-            {showDocs && (
-              <DocsSection
-                docs={docs}
-                loading={docsLoading}
-                error={docsError}
-                activeDocId={activeDocId}
-                onOpenDoc={onOpenDoc}
-                onOpenAll={onOpenAllDocs}
-                headerActive={docsHeaderActive}
-              />
-            )}
+            <DocsSection
+              docs={docs}
+              loading={docsLoading}
+              error={docsError}
+              activeDocId={activeDocId}
+              onOpenDoc={onOpenDoc}
+              onOpenAll={onOpenAllDocs}
+              headerActive={docsHeaderActive}
+            />
 
-            {showTables && (
-              <TablesSection
-                tables={tables}
-                loading={tablesLoading}
-                error={tablesError}
-                activeTableId={activeTableId}
-                onOpenTable={onOpenTable}
-                onOpenAll={onOpenAllTables}
-                headerActive={tablesHeaderActive}
-                publicProject={Boolean(project.public)}
-              />
-            )}
+            <TablesSection
+              tables={tables}
+              loading={tablesLoading}
+              error={tablesError}
+              activeTableId={activeTableId}
+              onOpenTable={onOpenTable}
+              onOpenAll={onOpenAllTables}
+              headerActive={tablesHeaderActive}
+              publicProject={Boolean(project.public)}
+            />
 
             {/* Conversations section header */}
             <div className="section-header">

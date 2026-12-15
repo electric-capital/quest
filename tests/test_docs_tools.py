@@ -30,7 +30,7 @@ from chat.docs.access import (
     DENY_SUB_AGENT,
     DENY_USER_SUBAGENT,
 )
-from chat.docs.constants import DOCS_SERVICE_KEY, doc_not_found_message, docs_disabled_message
+from chat.docs.constants import doc_not_found_message
 from tests.test_docs_service import (  # noqa: F401  (docs_env is a fixture)
     PNG,
     body,
@@ -91,7 +91,7 @@ class TestRegistry:
         for name in DOC_TOOLS:
             spec = TOOL_CALL_REGISTRY[name]
             assert spec["name"] == name
-            assert spec["requires_service"] == DOCS_SERVICE_KEY == "docs"
+            assert not spec.get("requires_service")
             assert name in TOOL_CALL_HANDLERS
 
     def test_mutating_classification(self):
@@ -165,16 +165,14 @@ class TestRegistry:
 
         assert set(DOC_TOOLS) & SCRIPT_TOOL_CALL_ALLOWLIST == READ_TOOLS
 
-    def test_prompt_hides_doc_tools_without_the_docs_key(self):
+    def test_prompt_always_enumerates_doc_tools(self):
         # Skill-documented tools: offered by name on the system:quest_docs
-        # enumeration line, which the docs pseudo-key gates.
+        # enumeration line even with no services connected.
         from chat.system_skills import build_system_skills_enumeration
         from tests.prompt_support import named_under_skill
 
-        hidden = build_system_skills_enumeration(connected_services={})
-        shown = build_system_skills_enumeration(connected_services={"docs": True})
+        shown = build_system_skills_enumeration(connected_services={})
         for name in DOC_TOOLS:
-            assert not named_under_skill(hidden, "system:quest_docs", name)
             assert named_under_skill(shown, "system:quest_docs", name)
 
 
@@ -320,29 +318,6 @@ class TestToolsEndToEnd:
             "content": "more", "ensure_blank_line": False,
         }
         assert body(doc["id"]) == "alpha\n"
-
-    def test_gate_closed_every_tool_disabled_without_db(self, docs_env, monkeypatch):
-        doc = seed_doc(docs_env)
-        docs_env.fg.set_feature_enabled(docs_env.fg.FEATURE_DOCS, False)
-
-        async def _boom(*_a, **_k):
-            raise AssertionError("DB touched while the gate is closed")
-
-        for name in ("get_doc", "list_accessible_docs", "create_doc", "update_after_write"):
-            monkeypatch.setattr(docs_env.doc_store, name, _boom)
-        arguments = {
-            "list_docs": {"limit": "not-a-number"},
-            "search_docs": {"query": "x"},
-            "read_doc": {"doc_id": doc["id"]},
-            "create_doc": {"title": "T", "content": "x"},
-            "edit_doc": {"doc_id": doc["id"], "old_string": "a", "new_string": "b"},
-            "append_to_doc": {"doc_id": doc["id"], "content": "x"},
-            "add_doc_image": {"doc_id": doc["id"], "workspace_path": "a.png"},
-        }
-        for tool in DOC_TOOLS:
-            assert _dispatch(docs_env, tool, arguments[tool]) == {
-                "error": "docs_disabled", "message": docs_disabled_message(),
-            }, tool
 
 
 # ---------------------------------------------------------------------------
@@ -535,19 +510,4 @@ class TestTiers:
 # ---------------------------------------------------------------------------
 
 
-class TestFeatureGate:
-    def test_registered_off_by_default_and_per_user(self, tmp_path, monkeypatch):
-        import config.feature_gates as fg
 
-        monkeypatch.setattr(fg, "FEATURE_GATES_FILE", tmp_path / "feature_gates.json")
-        assert fg.FEATURE_DOCS == "docs"
-        assert fg.FEATURE_DOCS in fg.KNOWN_FEATURES
-        assert fg.FEATURE_DOCS in fg.PER_USER_ACCESS_FEATURES
-        assert fg.FEATURE_LABELS[fg.FEATURE_DOCS]["label"] == "Quest Docs"
-        assert not fg.docs_enabled_for("user@example.com")
-
-        fg.set_feature_enabled(fg.FEATURE_DOCS, True)
-        assert fg.docs_enabled_for("anyone@example.com")
-        fg.set_feature_allowed_users(fg.FEATURE_DOCS, ["User@Example.com"])
-        assert fg.docs_enabled_for("user@example.com")
-        assert not fg.docs_enabled_for("other@example.com")

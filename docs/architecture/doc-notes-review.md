@@ -41,7 +41,7 @@ A registration publishes `doc_note_suggestions_changed` for its conversation and
 
 ## Review
 
-`accept_suggestion()`, `dismiss_suggestion()` and `review_rows()` in `chat/docs/note_suggestions.py` serve only the suggestion's own user; neither they nor their routes are gated, by `doc_notes` or `docs`.
+`accept_suggestion()`, `dismiss_suggestion()` and `review_rows()` in `chat/docs/note_suggestions.py` serve only the suggestion's own user.
 
 - **Accept re-checks access** on a freshly loaded doc row: a memory needs the UI verdict `free` (`can_edit`), instructions need ownership; anything else is `forbidden`. **Dismiss** needs nothing but ownership of the suggestion, so a recipient whose share was revoked or downgraded can still clear their rows.
 - **One transaction, claim first**: the store's `accept_suggestion()` claims the row (`pending` -> `accepted`), which takes the write lock, then writes the notes through the `*_in_session` writers ([Doc Notes -- Concurrency](doc-notes.md#concurrency)). Any refusal rolls the claim back with the write, so the row stays pending and the notes unchanged; an accept or dismiss that lost the claim gets `suggestion_resolved`.
@@ -60,7 +60,7 @@ Review refusals are `NoteSuggestionError` codes too; `HTTP_STATUS` maps them to 
 
 ## Counts, Inbox and Report
 
-`GET /conversations/{id}` carries `pending_doc_note_suggestions`. The inbox routes (`chat/memory_routes.py`, merged by `chat/memory_inbox.py`) list the user's suggestions as the `doc` kind beside the memory suggestions, each as its [review row](#review), for the [Memories tab](memory-suggestions.md#the-inboxs-memories-tab), and the [Slack reminder](slack-pending-request-notifier.md) counts them with the rest, whatever the user's gates ([Design Decisions](#design-decisions)). The admin Memories report counts doc memories per doc owner and doc note suggestions per reviewer ([Admin System Reports -- Docs, Tables and Memories Sections](admin-system-monitor.md#docs-tables-and-memories-sections)).
+`GET /conversations/{id}` carries `pending_doc_note_suggestions`. The inbox routes (`chat/memory_routes.py`, merged by `chat/memory_inbox.py`) list the user's suggestions as the `doc` kind beside the memory suggestions, each as its [review row](#review), for the [Memories tab](memory-suggestions.md#the-inboxs-memories-tab), and the [Slack reminder](slack-pending-request-notifier.md) counts them with the rest. The admin Memories report counts doc memories per doc owner and doc note suggestions per reviewer ([Admin System Reports -- Docs, Tables and Memories Sections](admin-system-monitor.md#docs-tables-and-memories-sections)).
 
 ## Frontend
 
@@ -68,7 +68,6 @@ Doc note suggestions are reviewed on three surfaces: the conversation's doc bubb
 
 - **One row, one set of helpers.** Every surface renders `MemorySuggestionRow` with kind `doc` ([Memory Suggestions -- Design Decisions](memory-suggestions.md#design-decisions)), whose header comment gives what a doc row adds, and accepts through the helpers of `frontend/src/components/docNoteReview.ts`. Accept all, in the bubble and the inbox, skips a doc row its own Accept refuses. The calls are in `frontend/src/api/docsApi.ts`.
 - **Stale instructions.** The client side of a 409 `stale_instructions` ([Review](#review)) is `rebaseOnStale()` in `frontend/src/components/docNoteReview.ts`; each surface's header comment gives its re-fetch.
-- **Gate.** The Notes panel's block shows only while the `doc_notes` gate is open, since `useDocNotes` is gated.
 - **Doc links.** A row links its doc's viewer through `DocTitleLink`, with no link while the doc is gone or hidden. Following it from the inbox closes the inbox view first (`RequestsView.tsx`), since `showRequestsView` wins over a docs route.
 
 ## Lifecycle
@@ -87,9 +86,7 @@ Doc note suggestions are reviewed on three surfaces: the conversation's doc bubb
 
 **Why a per-user lock around the registration checks?** A model can issue several suggest calls in one response, and they run concurrently: without the lock each would read the counts and the pending texts before either inserts, so both could pass a cap or the duplicate guard. One `asyncio.Lock` per user closes that within the one process and event loop ([Known Limitations](#known-limitations)); the supersede rule needs no lock, being enforced under the database write lock.
 
-**Why is suggestion review never gated, when the notes routes are?** A person accepting is a person acting, which the gate's promise that model tools behave as without notes does not cover, and a pending row filed while the gate was open must stay answerable when it closes. Hiding the rows was rejected because closing the gate deletes nothing, so they would linger unanswerable while the inbox and the Slack reminder still counted them. Reading and editing the notes is the feature itself, so those routes stay gated.
-
-**Why does an accept advance the seen record only when unedited, and regardless of the gate?** An unedited accept puts into the notes exactly what the model proposed, so re-arming its conversation would refuse its next write for its own rule; an edited text is not what the model saw, so it must meet it on its next read. Advancing only from a record that was current just before the accept never credits a change the model has not seen. The record is read only while the gate is open, so writing it while closed is harmless and keeps it right if the gate reopens.
+**Why does an accept advance the seen record only when unedited?** An unedited accept puts into the notes exactly what the model proposed, so re-arming its conversation would refuse its next write for its own rule; an edited text is not what the model saw, so it must meet it on its next read. Advancing only from a record that was current just before the accept never credits a change the model has not seen.
 
 **Why does a suggestion row send `note_kind` rather than `kind`?** The inbox tags every row's `kind` with its family (`user`, `project`, `doc`), which a doc row's own kind would collide with. `public_suggestion()` renames it on every route, so the per-doc list, the conversation list and the inbox share one row shape; renaming it in the inbox alone was rejected as one row in two shapes.
 

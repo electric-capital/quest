@@ -38,9 +38,7 @@ from chat.tables.access import (
     DENY_USER_SUBAGENT,
 )
 from chat.tables.constants import (
-    TABLES_SERVICE_KEY,
     table_not_found_message,
-    tables_disabled_message,
 )
 from tests.test_table_service import (  # noqa: F401  (env is a fixture)
     env,
@@ -117,7 +115,7 @@ class TestRegistry:
         for name in READ_TOOLS:
             spec = TOOL_CALL_REGISTRY[name]
             assert spec["name"] == name
-            assert spec["requires_service"] == TABLES_SERVICE_KEY == "tables"
+            assert not spec.get("requires_service")
             assert spec["skill"] == "system:tables"
             assert not spec.get("core")
             assert name in TOOL_CALL_HANDLERS
@@ -161,23 +159,14 @@ class TestRegistry:
         assert set(READ_TOOLS) <= PUBLIC_TOOL_CALL_ALLOWLIST
         assert set(READ_TOOLS) <= SCRIPT_TOOL_CALL_ALLOWLIST
 
-    def test_requires_service_hides_the_tools(self):
+    def test_always_advertised_in_prompt_enumeration(self):
         from chat.llm.tool_schemas import TOOL_CALL_REGISTRY, tool_is_advertised
-
-        for name in READ_TOOLS:
-            spec = TOOL_CALL_REGISTRY[name]
-            assert not tool_is_advertised(spec, {})
-            assert not tool_is_advertised(spec, {TABLES_SERVICE_KEY: False})
-            assert tool_is_advertised(spec, {TABLES_SERVICE_KEY: True})
-
-    def test_prompt_enumeration_follows_the_tables_key(self):
         from chat.system_skills import build_system_skills_enumeration
         from tests.prompt_support import named_under_skill
 
-        hidden = build_system_skills_enumeration(connected_services={})
         for name in READ_TOOLS:
-            assert name not in hidden
-        shown = build_system_skills_enumeration(connected_services={TABLES_SERVICE_KEY: True})
+            assert tool_is_advertised(TOOL_CALL_REGISTRY[name], {})
+        shown = build_system_skills_enumeration(connected_services={})
         for name in READ_TOOLS:
             assert named_under_skill(shown, "system:tables", name)
 
@@ -618,28 +607,4 @@ class TestScripts:
             assert row["writable"] == "denied" and row["write_note"] == DENY_SCRIPT
 
 
-# ---------------------------------------------------------------------------
-# 7. Gate closed
-# ---------------------------------------------------------------------------
 
-
-class TestGateClosed:
-    def test_tables_disabled_before_any_db_work(self, world, monkeypatch):
-        tid = world.t["user"]["id"]
-        world.fg.set_feature_enabled(world.fg.FEATURE_TABLES, False)
-
-        async def boom(*_a, **_k):
-            raise AssertionError("DB touched with the gate closed")
-
-        monkeypatch.setattr(world.store, "get_table", boom)
-        monkeypatch.setattr(world.store, "list_accessible_tables", boom)
-        expected = {"error": "tables_disabled", "message": tables_disabled_message()}
-        for tool, args in (
-            ("list_tables", {"limit": "nonsense"}),
-            ("get_table", {"table_id": tid}),
-            ("query_rows", {"table_id": tid, "filter": "not json"}),
-        ):
-            assert _dispatch(world, tool, args) == expected, tool
-            assert _dispatch(world, tool, args, project_id=world.public_project,
-                             is_public=True) == expected, tool
-            assert _dispatch(world, tool, args, cid=None, is_script=True) == expected, tool

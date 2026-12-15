@@ -193,7 +193,6 @@ async def replace_body_from_ui(
         write, the body as stored, and whether anything was written.
 
     Raises:
-        DocDisabled: gate closed.
         DocError: ``doc_not_found_message`` (missing or hidden), or a
             storage failure.
         DocRequestError: ``invalid_request`` / ``content_too_large`` /
@@ -202,7 +201,6 @@ async def replace_body_from_ui(
         doc_store.StaleDocError: token mismatch (carries the current row).
     """
     caller = ui_caller(user)
-    service.require_enabled(caller)
     normalized = _check_content(content)
     if not isinstance(expected_updated_at, str) or not expected_updated_at:
         raise service.DocRequestError(
@@ -326,12 +324,11 @@ async def add_asset_from_ui(
         editor holding exactly that token may adopt ``updated_at``.
 
     Raises:
-        DocDisabled; DocError (missing/hidden, storage failure);
+        DocError (missing/hidden, storage failure);
         DocRequestError ``forbidden`` / ``invalid_request`` /
         ``invalid_image`` / ``image_too_large`` / ``asset_limit``.
     """
     caller = ui_caller(user)
-    service.require_enabled(caller)
     doc, access = await _get_ui_doc(caller, doc_id)
     _require_ui_write(access)
     ext = _check_upload(data)
@@ -451,12 +448,11 @@ async def delete_asset_from_ui(user: dict, doc_id: str, name) -> dict:
         :func:`add_asset_from_ui`).
 
     Raises:
-        DocDisabled; DocError (missing/hidden, storage failure);
+        DocError (missing/hidden, storage failure);
         DocRequestError ``forbidden`` / ``asset_not_found`` /
         ``asset_in_use`` / ``invalid_doc_files`` (unreadable ``doc.md``).
     """
     caller = ui_caller(user)
-    service.require_enabled(caller)
     doc, _access = await _get_ui_doc(caller, doc_id)
     _require_owner(user, doc, "delete its images")
     try:

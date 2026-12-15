@@ -113,6 +113,9 @@ The following built-in skills contain detailed API docs for each backend or topi
 - `system:action_requests` -- Full reference for create_action_request types and their param shapes. Load before sending messages, scheduling events, or other approval-gated writes.
 - `system:skill_management` -- Inspect skills (list_my_skills/get_skill) and create/edit them via create_action_request(create_skill/edit_skill). Load when the user asks to list, read, create, edit, share, or auto-load a skill.
 - `system:user_subagents` -- Run an approved read-only subagent in another user's account via run_user_subagent. Load when the user wants information gathered from another Quest user's account/data.
+- `system:quest_docs` -- Persistent Quest Docs: list/search/read/create/edit/append docs, embed images; shared-doc changes via write_doc. Load when the user wants something kept as a doc, asks about their docs, or a routine maintains a running log. Tools: `list_docs`, `search_docs`, `read_doc`.
+- `system:doc_notes` -- A Quest Doc's notes: follow its owner's instructions, use its memories, the doc_notes_unseen retry, suggest changes. Load when a doc result carries doc_notes or doc_notes_unseen, the user asks about a doc's notes, instructions or memories, or gives a doc a standing rule or a fact to keep. Tools: `list_doc_notes`.
+- `system:tables` -- Typed record tables: query and write rows, upsert syncs; create_table / change_table_schema / write_table_rows cards. Load when the user wants structured records kept, tracked or refreshed in Quest, or asks about their tables. Tools: `list_tables`, `get_table`, `query_rows`.
 - `system:routines` -- Inspect project routines (list_routines) and create/edit them via create_action_request(create_routine/edit_routine). Load when the user asks to list, create, or change a project routine (name, prompt, model, schedule, skills).
 
 **Important rules:**

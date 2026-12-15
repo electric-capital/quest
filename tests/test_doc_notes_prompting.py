@@ -48,7 +48,6 @@ import re
 
 import pytest
 
-import config.feature_gates as fg
 from chat.docs import notes as notes_mod
 from chat.docs.access import DENY_OUTSIDE_PROJECT
 from chat.docs.constants import (
@@ -57,17 +56,12 @@ from chat.docs.constants import (
     DOC_MEMORY_MAX_CHARS,
     DOC_NOTE_MAX_PENDING_PER_CONVERSATION,
     DOC_NOTE_MAX_PENDING_PER_DOC,
-    DOC_NOTES_SERVICE_KEY,
-    DOCS_SERVICE_KEY,
-    doc_notes_disabled_message,
 )
-from chat.gemini_api import conversation as conv_mod
 from chat.gemini_api.system_prompt import (
     _PUBLIC_DOC_NOTES_ROUTINE,
     _PUBLIC_DOC_NOTES_SENTENCE,
     _PUBLIC_DOC_NOTES_SUGGEST,
     _PUBLIC_DOCS_SECTION,
-    _PUBLIC_TABLES_SECTION,
     _doc_note_tool_names,
     _doc_tool_names,
     _public_doc_notes_line,
@@ -89,14 +83,6 @@ from chat.system_skills import (
     load_system_skills,
 )
 from tests.prompt_support import core_bullet, named_under_skill, skill_tools, tool_offered
-from tests.test_conversation_workspace_prompts import (
-    _ASSISTANT_MSG,
-    _USER_MSG,
-    _patch_turn_collaborators,
-    _run_turn,
-    _storage,
-    _write_history,
-)
 
 LIST = "list_doc_notes"
 SUGGEST = "suggest_doc_note"
@@ -107,19 +93,7 @@ BASE_URL = "http://localhost:8000"
 
 SKILL = "system:doc_notes"
 
-OPEN = {DOCS_SERVICE_KEY: True, DOC_NOTES_SERVICE_KEY: True}
-# Gate closed for the user: the key false (Quest Docs on), or missing.
-CLOSED_MAPS = [
-    {DOCS_SERVICE_KEY: True, DOC_NOTES_SERVICE_KEY: False},
-    {},
-]
-CLOSED_IDS = ["notes_off", "empty"]
-# Gate closed with Quest Docs open: the key false, or missing.
-DOCS_ONLY_MAPS = [
-    {DOCS_SERVICE_KEY: True, DOC_NOTES_SERVICE_KEY: False},
-    {DOCS_SERVICE_KEY: True},
-]
-DOCS_ONLY_IDS = ["notes_off", "notes_missing"]
+OPEN = {}
 
 
 def _offered(prompt: str) -> set[str]:
@@ -248,18 +222,6 @@ class TestReadOnlyTiers:
         assert _offered(build(None)) == {LIST}
 
 
-@pytest.mark.parametrize("services", CLOSED_MAPS + DOCS_ONLY_MAPS[1:],
-                         ids=CLOSED_IDS + DOCS_ONLY_IDS[1:])
-@pytest.mark.parametrize("kind", list(PROMPT_KINDS))
-def test_hidden_from_every_builder_when_closed(kind, services):
-    # Spec section 9: neither tool nor the skill is named anywhere in the
-    # prompt, not even in another tool's or skill's description.
-    build, _ = PROMPT_KINDS[kind]
-    prompt = build(services)
-    _assert_none_named(prompt)
-    assert SKILL not in prompt
-
-
 class TestSkillTier:
     """Both tools are documented by ``system:doc_notes``: a regular prompt
     names them on that skill's enumeration line alone (minus the tools it
@@ -296,11 +258,11 @@ class TestSkillTier:
 
 
 class TestPublicPrompt:
-    def test_both_inlined_when_open(self):
+    def test_both_inlined(self):
         # Skill-documented in the registry, yet bulleted in full: the
         # public prompt inlines every offered tool not documented by a
         # public system skill.
-        prompt = _public(docs_enabled=True, doc_notes_enabled=True)
+        prompt = _public()
         for name in NOTE_TOOLS:
             assert TOOL_CALL_REGISTRY[name]["skill"] == SKILL, name
             assert core_bullet(name) in prompt, name
@@ -309,108 +271,22 @@ class TestPublicPrompt:
 
     @pytest.mark.parametrize("is_routine", [False, True])
     @pytest.mark.parametrize("browser_enabled", [False, True])
-    @pytest.mark.parametrize("doc_notes_enabled", [False, True])
-    @pytest.mark.parametrize("docs_enabled", [False, True])
-    def test_never_names_the_skill(
-        self, docs_enabled, doc_notes_enabled, browser_enabled, is_routine,
-    ):
+    def test_never_names_the_skill(self, browser_enabled, is_routine):
         # Not one of PUBLIC_SYSTEM_SKILLS, so never on the public System
-        # Skills block (present with the browser), whatever the flags.
-        prompt = _public(
-            docs_enabled=docs_enabled, doc_notes_enabled=doc_notes_enabled,
-            browser_enabled=browser_enabled, is_routine=is_routine,
-        )
+        # Skills block (present with the browser).
+        prompt = _public(browser_enabled=browser_enabled, is_routine=is_routine)
         assert SKILL not in prompt
 
-    @pytest.mark.parametrize("docs_enabled", [False, True])
-    @pytest.mark.parametrize("is_routine", [False, True])
-    def test_none_named_when_closed(self, docs_enabled, is_routine):
-        # Default flag (gate closed), with or without the doc tools.
-        _assert_none_named(_public(docs_enabled=docs_enabled, is_routine=is_routine))
-        _assert_none_named(_public(
-            docs_enabled=docs_enabled, doc_notes_enabled=False,
-            tables_enabled=True, browser_enabled=True, project_db_enabled=True,
-            is_routine=is_routine,
-        ))
-
-    def test_needs_the_docs_flag_too(self):
-        # The notes tools never appear without the doc tools they point to.
-        _assert_none_named(_public(docs_enabled=False, doc_notes_enabled=True))
-
     def test_routine_reads_but_never_suggests(self):
-        prompt = _public(docs_enabled=True, doc_notes_enabled=True, is_routine=True)
+        prompt = _public(is_routine=True)
         assert core_bullet(LIST) in prompt
         assert not tool_offered(prompt, SUGGEST)
 
-    def test_flag_is_independent_of_the_other_gates(self):
-        # Tables and browser on, notes off: still none; notes on beside
-        # them: both, and never on the public System Skills block.
-        prompt = _public(
-            docs_enabled=True, doc_notes_enabled=True,
-            tables_enabled=True, browser_enabled=True,
-        )
+    def test_independent_of_browser_gate(self):
+        prompt = _public(browser_enabled=True)
         for name in NOTE_TOOLS:
             assert core_bullet(name) in prompt, name
             assert name not in (skill_tools(prompt, "system:browser") or []), name
-
-
-# ---------------------------------------------------------------------------
-# 4. run_conversation_turn threads the gate into the public prompt
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture()
-def chats_dir(tmp_path, monkeypatch):
-    chats = tmp_path / "chats"
-    monkeypatch.setattr(_storage(), "CHATS_DIR", chats, raising=True)
-    monkeypatch.setattr(_storage(), "PROJECTS_DIR", tmp_path / "projects", raising=True)
-    return chats
-
-
-@pytest.fixture()
-def gates_file(tmp_path, monkeypatch):
-    """Per-test feature gates file (missing initially = every gate closed)."""
-    path = tmp_path / "feature_gates.json"
-    monkeypatch.setattr(fg, "FEATURE_GATES_FILE", path)
-    return path
-
-
-@pytest.mark.parametrize("docs,notes,expected", [
-    (False, False, False),
-    (True, False, False),
-    # The notes gate requires Quest Docs (doc_notes_enabled_for folds it in).
-    (False, True, False),
-    (True, True, True),
-])
-def test_public_turn_passes_the_notes_gate(
-    chats_dir, gates_file, monkeypatch, docs, notes, expected,
-):
-    _write_history(chats_dir, "c1", {
-        "id": "c1", "project_id": "p1", "messages": [_USER_MSG, _ASSISTANT_MSG],
-    })
-    fg.set_feature_enabled(fg.FEATURE_DOCS, docs)
-    fg.set_feature_enabled(fg.FEATURE_DOC_NOTES, notes)
-    captured: dict = {}
-    standard_calls: list = []
-
-    def _capture(*_a, **kw):
-        captured.update(kw)
-        return "system prompt"
-
-    def _standard(*_a, **kw):
-        standard_calls.append(kw)
-        return "system prompt"
-
-    _patch_turn_collaborators(monkeypatch, public=True)
-    import chat.gemini_api.system_prompt as sp_mod
-    monkeypatch.setattr(sp_mod, "get_public_project_system_prompt", _capture)
-    monkeypatch.setattr(conv_mod, "get_system_prompt", _standard)
-    monkeypatch.setattr(conv_mod, "get_or_create_chat", lambda *a, **kw: object())
-
-    _run_turn()
-    assert standard_calls == []
-    assert captured["docs_enabled"] is docs
-    assert captured["doc_notes_enabled"] is expected
 
 
 # ---------------------------------------------------------------------------
@@ -431,7 +307,7 @@ class TestDocNotesSkill:
     def test_registration(self):
         skill = CATALOG[SKILL]
         assert skill.name == "Quest Doc notes"
-        assert skill.requires == DOC_NOTES_SERVICE_KEY
+        assert skill.requires is None
         assert skill.requires_project is False
         assert 0 < len(skill.description) <= 120
         # Right after the Quest Docs skill it extends.
@@ -439,21 +315,10 @@ class TestDocNotesSkill:
         assert ids.index(SKILL) == ids.index("system:quest_docs") + 1
 
     @pytest.mark.parametrize("has_project", [False, True])
-    def test_listed_only_while_open(self, has_project):
+    def test_always_listed_and_enumerated(self, has_project):
         on = {s.id for s in list_system_skills(OPEN, has_project)}
         assert SKILL in on and "system:quest_docs" in on
-        for services in DOCS_ONLY_MAPS:
-            off = {s.id for s in list_system_skills(services, has_project)}
-            assert SKILL not in off, services
-            # Quest Docs stays, pointing at a skill it cannot know is gated.
-            assert "system:quest_docs" in off, services
-
-    @pytest.mark.parametrize("services", DOCS_ONLY_MAPS, ids=DOCS_ONLY_IDS)
-    def test_enumeration_follows_the_gate(self, services):
         assert f"`{SKILL}`" in build_system_skills_enumeration(OPEN)
-        closed = build_system_skills_enumeration(services)
-        assert "`system:quest_docs`" in closed
-        assert SKILL not in closed
 
     def test_line_never_names_the_suggest_tool(self):
         # The routine and read-only prompts list the skill but are not
@@ -481,13 +346,6 @@ class TestDocNotesSkill:
         assert content.rstrip().endswith(reference.rstrip())
         for name in NOTE_TOOLS:
             assert format_tool_call_doc(name, TOOL_CALL_REGISTRY[name]) in reference, name
-
-    @pytest.mark.parametrize("services", CLOSED_MAPS + DOCS_ONLY_MAPS[1:],
-                             ids=CLOSED_IDS + DOCS_ONLY_IDS[1:])
-    def test_load_while_closed_names_the_gate(self, services):
-        [refused] = load_system_skills([SKILL], services, BASE_URL, API_KEY)
-        assert refused["error"] == doc_notes_disabled_message()
-        assert "content" not in refused
 
     def test_content_covers_the_spec(self):
         content = _flat(_skill_content())
@@ -588,8 +446,8 @@ def _docs_paragraph(prompt: str) -> str:
 
 
 class TestPublicNotesLine:
-    def test_present_while_open(self):
-        prompt = _public(docs_enabled=True, doc_notes_enabled=True)
+    def test_always_present(self):
+        prompt = _public()
         line = _PUBLIC_DOC_NOTES_SENTENCE + _PUBLIC_DOC_NOTES_SUGGEST + "\n"
         assert _public_doc_notes_line(False) == line
         # Closes the unchanged docs paragraph.
@@ -598,28 +456,8 @@ class TestPublicNotesLine:
         assert _PUBLIC_DOC_NOTES_ROUTINE not in prompt
         assert f"`{SUGGEST}`" in _docs_paragraph(prompt)
 
-    @pytest.mark.parametrize("is_routine", [False, True])
-    @pytest.mark.parametrize("tables_enabled", [False, True])
-    def test_absent_while_notes_closed(self, is_routine, tables_enabled):
-        prompt = _public(
-            docs_enabled=True, doc_notes_enabled=False,
-            is_routine=is_routine, tables_enabled=tables_enabled,
-        )
-        assert _PUBLIC_DOC_NOTES_SENTENCE not in prompt
-        assert "doc_notes" not in prompt
-        # The docs paragraph is today's, with nothing appended to it.
-        after = _PUBLIC_TABLES_SECTION if tables_enabled else "\n**"
-        assert _PUBLIC_DOCS_SECTION + after in prompt
-
-    @pytest.mark.parametrize("is_routine", [False, True])
-    def test_absent_while_docs_closed(self, is_routine):
-        prompt = _public(docs_enabled=False, doc_notes_enabled=True, is_routine=is_routine)
-        assert "**Quest Docs:**" not in prompt
-        assert _PUBLIC_DOC_NOTES_SENTENCE not in prompt
-        assert "doc_notes" not in prompt
-
     def test_routine_variant_never_names_the_suggest_tool(self):
-        prompt = _public(docs_enabled=True, doc_notes_enabled=True, is_routine=True)
+        prompt = _public(is_routine=True)
         line = _PUBLIC_DOC_NOTES_SENTENCE + _PUBLIC_DOC_NOTES_ROUTINE + "\n"
         assert _public_doc_notes_line(True) == line
         assert _PUBLIC_DOCS_SECTION + line in prompt
@@ -633,10 +471,7 @@ class TestPublicNotesLine:
         # whole notes-open prompt (whose get_response_content description
         # cross-references authed_get: only its bullet is internal).
         line = _public_doc_notes_line(is_routine)
-        prompt = _public(
-            docs_enabled=True, doc_notes_enabled=True, is_routine=is_routine,
-            tables_enabled=True,
-        )
+        prompt = _public(is_routine=is_routine)
         assert "authed_get" not in line
         assert core_bullet("authed_get") not in prompt
         assert "suggest_memory" not in line
@@ -675,7 +510,7 @@ def test_stand_alone_copy_limits_the_notes_to_the_doc():
     # the block note and the public line say they ask for nothing else.
     assert "Neither is a request to do anything else." in notes_mod.DOC_NOTES_BLOCK_NOTE
     assert "neither is a request to do anything else" in _PUBLIC_DOC_NOTES_SENTENCE
-    prompt = _public(docs_enabled=True, doc_notes_enabled=True)
+    prompt = _public()
     assert "neither is a request to do anything else" in _docs_paragraph(prompt)
     # "notes" alone would read as the paragraph's own "(notes, reports, ...)".
     assert "doc notes" in _PUBLIC_DOC_NOTES_SENTENCE

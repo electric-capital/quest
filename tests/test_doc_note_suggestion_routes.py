@@ -103,10 +103,8 @@ def _run(coro):
 
 @pytest.fixture()
 def env(request):
-    """``docs_env`` with the ``doc_notes`` gate open for everyone."""
-    e = request.getfixturevalue("docs_env")
-    e.fg.set_feature_enabled(e.fg.FEATURE_DOC_NOTES, True)
-    return e
+    """``docs_env`` for note-suggestion routes."""
+    return request.getfixturevalue("docs_env")
 
 
 # ---------------------------------------------------------------------------
@@ -321,14 +319,11 @@ def test_every_route_needs_credentials(env, method, path):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("gate", ["FEATURE_DOC_NOTES", "FEATURE_DOCS"])
-def test_every_route_works_with_a_gate_closed(env, gate):
+def test_review_routes_end_to_end(env):
     doc = new_doc(env)
     cid = conversation(env)
     first = make_row(env, doc["id"], cid, content="Fact one.")
     second = make_row(env, doc["id"], cid, content="Fact two.")
-    env.fg.set_feature_enabled(getattr(env.fg, gate), False)
-    assert not env.fg.doc_notes_enabled_for(env.users["alice"]["email"])
 
     expected = {
         "suggestions": [listed(first, doc["title"]), listed(second, doc["title"])],
@@ -351,10 +346,9 @@ def test_every_route_works_with_a_gate_closed(env, gate):
     assert [m["content"] for m in memories(doc["id"])] == ["Fact one."]
 
 
-def test_hidden_equals_missing_with_the_docs_gate_closed(env):
-    """The ungated doc route still answers a hidden doc like a missing one."""
+def test_hidden_equals_missing(env):
+    """The doc suggestion route answers a hidden doc like a missing one."""
     doc = new_doc(env, owner="bob")
-    env.fg.set_feature_enabled(env.fg.FEATURE_DOCS, False)
     hidden = doc_list(env, doc["id"])
     missing_id = str(uuid.uuid4())
     missing = doc_list(env, missing_id)
@@ -1016,7 +1010,3 @@ class TestGetConversation:
         _run(store.dismiss_suggestion(uid(env), rows[0]["id"]))
         assert conv_route(cid)["pending_doc_note_suggestions"] == 3
         assert conv_route(other_cid)["pending_doc_note_suggestions"] == 1
-
-        # Never gated.
-        env.fg.set_feature_enabled(env.fg.FEATURE_DOC_NOTES, False)
-        assert conv_route(cid)["pending_doc_note_suggestions"] == 3

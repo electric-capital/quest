@@ -39,8 +39,6 @@ function tableRow(id: string, day: number): TableListRow {
 }
 
 interface PanelProps {
-  showDocs: boolean;
-  showTables?: boolean;
   tables?: TableListRow[];
   activeTableId?: string | null;
   onOpenTable?: (id: string) => void;
@@ -48,7 +46,7 @@ interface PanelProps {
   tablesHeaderActive?: boolean;
 }
 
-function renderPanel({ showDocs, ...tableProps }: PanelProps) {
+function renderPanel(tableProps: PanelProps = {}) {
   const noop = vi.fn();
   return render(
     <ProjectPanel
@@ -73,7 +71,6 @@ function renderPanel({ showDocs, ...tableProps }: PanelProps) {
       onSelect={noop}
       updateConversations={noop}
       onArchived={noop}
-      showDocs={showDocs}
       docs={[]}
       {...tableProps}
     />,
@@ -91,7 +88,7 @@ describe('ProjectPanel', () => {
   });
 
   it('orders Routines, then Docs, then Tables, then the Conversations header', () => {
-    const { container } = renderPanel({ showDocs: true, showTables: true });
+    const { container } = renderPanel();
 
     const routines = container.querySelector('.routines-section');
     const docs = container.querySelector('.docs-section:not(.tables-section)');
@@ -110,20 +107,10 @@ describe('ProjectPanel', () => {
     ).toEqual(['Routines', 'Docs', 'Tables', 'Conversations']);
   });
 
-  it('always shows Routines; leaves out the Docs and Tables blocks when their flags are off', () => {
-    const { container } = renderPanel({ showDocs: false, showTables: false });
-    expect(container.querySelector('.routines-section')).not.toBeNull();
-    expect(container.querySelector('.docs-section')).toBeNull();
-    expect(container.querySelector('.tables-section')).toBeNull();
-    expect(screen.getByText('Conversations')).toBeTruthy();
-  });
-
   it("lists the project's tables and wires their row and header callbacks", () => {
     const onOpenTable = vi.fn();
     const onOpenAllTables = vi.fn();
     const { container } = renderPanel({
-      showDocs: false,
-      showTables: true,
       tables: [tableRow('t1', 1), tableRow('t2', 2)],
       activeTableId: 't1',
       onOpenTable,

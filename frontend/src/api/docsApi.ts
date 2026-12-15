@@ -43,15 +43,6 @@ import type {
   UpdateDocRequest,
 } from './types';
 
-/** Feature-gate name; the UI shows docs only when `enabledFeatures` has it. */
-export const DOCS_FEATURE = 'docs';
-
-/**
- * Feature-gate name of doc notes (`enabledFeatures`). Without it the notes
- * routes answer 403 `doc_notes_disabled`; the suggestion routes are not gated.
- */
-export const DOC_NOTES_FEATURE = 'doc_notes';
-
 /**
  * Server caps on doc notes (chat/docs/constants.py). The character caps count
  * code points of the text after stripping surrounding whitespace.
@@ -248,11 +239,11 @@ export function copyDocRevision(
   );
 }
 
-// --- Notes (gated by DOC_NOTES_FEATURE: 403 doc_notes_disabled when off) ---
+// --- Notes ---
 
 /**
  * The doc's instructions and memories (newest first) with the viewer's
- * rights. Rejects 404 `doc_not_found`, 403 `doc_notes_disabled`.
+ * rights. Rejects 404 `doc_not_found`.
  */
 export function fetchDocNotes(docId: string): Promise<DocNotes> {
   return apiGet(`${docEndpoint(docId)}/notes`);

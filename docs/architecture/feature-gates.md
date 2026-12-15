@@ -2,7 +2,7 @@
 
 ## Overview
 
-Feature gates are **server-global, admin-controlled on/off switches for optional features**. Every gated feature is off by default; an admin turns it on for the whole instance from the desktop-only **Settings > Features** section. Gated features: `user_subagents` (cross-user subagents, [user-subagents.md](user-subagents.md)), `voice_input` (dictated prompts transcribed server-side on Vertex, [voice-input.md](voice-input.md)), `docs` (Quest Docs, [quest-docs.md](quest-docs.md)), `doc_notes` (per-doc instructions and memories, [doc-notes.md](doc-notes.md)), `tables` (Quest Tables, [quest-tables.md](quest-tables.md)), `browser` (the headless browser for public projects, [public-browser.md](public-browser.md)), `dreaming` (offline reviews of users' saved memories, [dreaming.md](dreaming.md)), and `autoprojects` (long-lived AutoProjects answered by fresh-context runs, [autoprojects.md](autoprojects.md)).
+Feature gates are **server-global, admin-controlled on/off switches for optional features**. Every gated feature is off by default; an admin turns it on for the whole instance from the desktop-only **Settings > Features** section. Gated features: `user_subagents` (cross-user subagents, [user-subagents.md](user-subagents.md)), `voice_input` (dictated prompts transcribed server-side on Vertex, [voice-input.md](voice-input.md)), `browser` (the headless browser for public projects, [public-browser.md](public-browser.md)), `dreaming` (offline reviews of users' saved memories, [dreaming.md](dreaming.md)), and `autoprojects` (long-lived AutoProjects answered by fresh-context runs, [autoprojects.md](autoprojects.md)).
 
 Features in `PER_USER_ACCESS_FEATURES` (`config/feature_gates.py`) additionally support **per-user access**: an enabled gate can be open to all users or restricted to an `allowed_users` email list (case-insensitive). For a user outside the list the gate behaves exactly as if it were closed, at every enforcement point. `user_subagents` deliberately stays all-or-nothing — a run involves two users (caller and target) and a per-user list would be ambiguous about which side it restricts.
 
@@ -61,36 +61,6 @@ A closed `user_subagents` gate is enforced at four points, so no path relies on 
 4. **Approve** — `execute()` re-checks, covering cards that sat open across a gate change (TOCTOU, mirroring the existing target/skill re-check).
 
 Already-running subagent runs are not killed by closing the gate; only new flag persistence, proposals, and approvals are blocked.
-
-## Enforcement Layers (Quest Docs)
-
-`docs` gates [Quest Docs](quest-docs.md) and supports per-user access. Every layer calls `docs_enabled_for(email)` with the acting user. While closed for a user:
-
-1. **Tools**: each of the seven doc tools returns the structured `{"error": "docs_disabled", ...}` before any DB work (`service.require_enabled()`, checked first in `chat/gemini_api/tool_handlers/docs.py`), so a routine that calls them fails cleanly.
-2. **Prompt**: `get_user_connected_services()` in `api/instructions.py` sets the capability pseudo-key `docs` from the gate. The registry specs (`requires_service: "docs"`) and the `system:quest_docs` skill (`requires="docs"`) then drop out like a disconnected service. An explicit `load_skills` of `system:quest_docs` returns `docs_disabled_message()` (pointing at Settings > Features) rather than the connector text (`load_system_skills()` in `chat/system_skills/loader.py`). `PSEUDO_SERVICE_KEYS` keeps the key out of `GET /me`'s `has_any_service_connected` and is a reserved plugin id (`validate_plugin()` in `config/plugins.py`), since the gate would overwrite such a plugin's connected state. The public-project prompt has no connected-services map, so `run_conversation_turn` passes the gate as `docs_enabled` to `get_public_project_system_prompt()`.
-3. **API**: every route of the four docs routers returns 403 `docs_disabled` first. The doc notes routes answer `doc_notes_disabled` instead, and the note-suggestion review routes check no gate ([Quest Docs API -- Authentication, Gate and Visibility](../api/quest-docs-api.md#authentication-gate-and-visibility)).
-4. **Action request**: the `write_doc` pre-card and the approve-time `execute()` both go through the service gate, so a card approved after the gate closed fails.
-5. **Frontend**: the gate arrives as `enabled_features` on `GET /me` (`DOCS_FEATURE` in `frontend/src/api/docsApi.ts`). The sidebar Docs blocks are not rendered, the doc hooks fetch nothing (`enabled: false`), and a `/docs*` URL renders `DocsGateClosed.tsx` instead of the view.
-
-Nothing is deleted. Doc rows, files and revisions survive, and restoring access brings them back.
-
-## Enforcement Layers (Quest Doc notes)
-
-`doc_notes` gates [Doc Notes](doc-notes.md), supports per-user access and requires `docs` (`FEATURE_REQUIRES`, above); callers pass the acting user's email, never the doc owner's. While it is closed for a user, `get_user_connected_services()` and `get_public_connected_services()` in `api/instructions.py` set the capability pseudo-key `doc_notes` (`DOC_NOTES_SERVICE_KEY` in `chat/docs/constants.py`, listed in `PSEUDO_SERVICE_KEYS`) to false, so anything declaring `requires_service: "doc_notes"` drops out like a disconnected service. The doc tools check it through `notes_enabled()` in `chat/docs/service.py`: while it is closed for the caller, no read carries notes counts or the notes block, `create_doc` writes no seen record, and no write or `write_doc` card is refused or pinned for notes, so every doc tool returns the payload it returns without notes ([Doc Notes -- Delivery on Reads](doc-notes.md#delivery-on-reads)).
-
-The two notes tools, `list_doc_notes` and `suggest_doc_note`, and the `system:doc_notes` skill that documents them declare the pseudo-key, so no prompt lists them while it is false. An explicit `load_skills` of the skill returns `doc_notes_disabled_message()` (`load_system_skills()`), and both tools answer `{"error": "doc_notes_disabled", ...}` before anything else, for every run kind. The public-project prompt has no connected-services map, so `run_conversation_turn` passes the gate as `doc_notes_enabled` to `get_public_project_system_prompt()`, which leaves out both tools and the notes line after the "Quest Docs" paragraph while it is false ([Doc Notes Tools -- Registry and Gate](doc-notes-tools.md#registry-and-gate)).
-
-The notes routes (`chat/docs/note_routes.py`) answer 403 `doc_notes_disabled` before any DB work, which also covers a closed `docs` gate. Nothing is deleted, and the review of suggestions already filed is never gated, neither its routes nor the inbox routes and the Slack reminder that count the rows ([Doc Note Suggestions -- Design Decisions](doc-notes-review.md#design-decisions)). In the frontend, `frontend/src/hooks/useDocNotes.ts` checks `DOC_NOTES_FEATURE` (`frontend/src/api/docsApi.ts`) in the session's `enabledFeatures` (`AuthContext`) and neither fetches nor subscribes while it is closed.
-
-## Enforcement Layers (Quest Tables)
-
-`tables` gates [Quest Tables](quest-tables.md) and supports per-user access. Every layer calls `tables_enabled_for(email)` with the acting user, and `tables_disabled_message()` in `chat/tables/constants.py` is the one gate-closed text. While closed for a user:
-
-1. **Tools and service**: each of the seven table tools returns `{"error": "tables_disabled", ...}` before any DB work (`service.require_enabled()`, checked first in `chat/gemini_api/tool_handlers/tables.py`); every operation of `chat/tables/service.py` checks it too, so every other caller of the service fails the same way.
-2. **Prompt**: `get_user_connected_services()` sets the capability pseudo-key `tables` from the gate, so registry specs with `requires_service: "tables"` and the `system:tables` skill (`requires="tables"`) drop out like a disconnected service, through the same `PSEUDO_SERVICE_KEYS` handling as `docs`. An explicit `load_skills` of `system:tables` returns `tables_disabled_message()` rather than the connector text (`load_system_skills()`). The public-project prompt gets the gate as `tables_enabled` on `get_public_project_system_prompt()`, which leaves out the table tools and the "Quest Tables" paragraph while it is false, and the project-database note pointing at tables appears only while the pseudo-key is set ([Quest Tables -- Prompting](quest-tables.md#prompting)).
-3. **HTTP routes**: every table route under `/app/api` answers 403 `tables_disabled` first, before any DB work ([Quest Tables API -- HTTP Routes](../api/tables-api.md#http-routes)).
-
-Nothing is deleted: table rows and files survive, and restoring access brings them back.
 
 ## Enforcement Layers (AutoProjects)
 

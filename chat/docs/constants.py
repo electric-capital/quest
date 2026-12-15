@@ -47,11 +47,6 @@ DOC_SEARCH_SNIPPET_CHARS = 200
 DOC_MODES = ("private", "public")
 DOC_SHARE_PERMISSIONS = ("read", "write")
 
-# The feature gate (config/feature_gates.py FEATURE_DOCS) and the
-# connected-services pseudo-key that hides the tools and the system skill
-# from prompts while the gate is closed for the user.
-DOCS_SERVICE_KEY = "docs"
-
 # --- Doc notes (docs/architecture/doc-notes.md) ---
 # The instructions and memory caps count characters (not bytes) of the text
 # after stripping surrounding whitespace.
@@ -85,12 +80,6 @@ DOC_NOTES_PRECARD_MAX_CHARS = 4_200
 # of the field, "memory" adds or replaces one memory.
 DOC_NOTE_SUGGESTION_KINDS = ("instructions", "memory")
 
-# The feature gate (config/feature_gates.py FEATURE_DOC_NOTES, which
-# requires FEATURE_DOCS) and the connected-services pseudo-key that hides
-# the notes tools and the system skill from prompts while the gate is
-# closed for the user.
-DOC_NOTES_SERVICE_KEY = "doc_notes"
-
 
 def doc_not_found_message(doc_id: str) -> str:
     """The ONE not-found text.
@@ -122,22 +111,4 @@ def user_doc_in_public_conversation_message() -> str:
         "User docs are always private and cannot be created from a public "
         'conversation; use create_doc(target="project") to create a doc in '
         "this project."
-    )
-
-
-def docs_disabled_message() -> str:
-    """Model/user-facing text when the ``docs`` feature gate is closed."""
-    return (
-        "Quest Docs is not enabled for this user. An admin can enable it "
-        "in Settings > Features."
-    )
-
-
-def doc_notes_disabled_message() -> str:
-    """Model/user-facing text (``doc_notes_disabled``) when the
-    ``doc_notes`` feature gate is closed for the caller, which includes
-    Quest Docs being closed for them (the gate requires it)."""
-    return (
-        "Quest Doc notes are not enabled for this user. An admin can enable "
-        "them in Settings > Features (they require Quest Docs)."
     )

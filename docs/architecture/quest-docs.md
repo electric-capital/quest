@@ -2,7 +2,7 @@
 
 ## Overview
 
-A **Quest Doc** is a markdown document that lives entirely inside Quest, owned by a user (a **user doc**) or by a project (a **project doc**, owned by the project owner). Each doc is a `docs` row plus a directory holding `doc.md`, embedded raster images and revision snapshots. Models reach docs only through seven dynamic tools ([Model-Facing Tools](#model-facing-tools)) and the `write_doc` action request. One access function decides, for each conversation, whether a write is approval-free, needs a `write_doc` card, or is impossible. People browse, create, share, edit and restore docs in the UI at `/docs` ([Frontend](#frontend)); the HTTP surface is [Quest Docs API](../api/quest-docs-api.md). The feature sits behind the off-by-default, per-user `docs` [feature gate](feature-gates.md). A doc can also carry notes (instructions and memories) outside its body ([Doc Notes](doc-notes.md)). Google Docs is a separate feature ([Docs API](../api/docs-api.md), `system:docs`).
+A **Quest Doc** is a markdown document that lives entirely inside Quest, owned by a user (a **user doc**) or by a project (a **project doc**, owned by the project owner). Each doc is a `docs` row plus a directory holding `doc.md`, embedded raster images and revision snapshots. Models reach docs only through seven dynamic tools ([Model-Facing Tools](#model-facing-tools)) and the `write_doc` action request. One access function decides, for each conversation, whether a write is approval-free, needs a `write_doc` card, or is impossible. People browse, create, share, edit and restore docs in the UI at `/docs` ([Frontend](#frontend)); the HTTP surface is [Quest Docs API](../api/quest-docs-api.md). A doc can also carry notes (instructions and memories) outside its body ([Doc Notes](doc-notes.md)). Google Docs is a separate feature ([Docs API](../api/docs-api.md), `system:docs`).
 
 Docs come in two **modes** that mirror [public projects](public-projects.md). **Private** docs may hold internal information: only private conversations read or write them, and public conversations are never told they exist. **Public** docs hold only content from the internet-enabled public sandbox or typed by a person in the UI. Public conversations read and write them; the conversations of a private project may read, never write, the public docs of the public projects listed in its Project Access setting ([Projects -- Project Access](projects.md#project-access-doc-sources)). So internal data cannot flow into a doc that a public conversation could later exfiltrate. Only the docs of a public project are public ([Mode is fixed at creation](#mode-is-fixed-at-creation)).
 
@@ -10,7 +10,7 @@ Docs come in two **modes** that mirror [public projects](public-projects.md). **
 
 | File | Description |
 |------|-------------|
-| `chat/docs/constants.py` | Every cap and retention number (`DOC_*`), the mode and share-permission sets, the prompt pseudo-key `DOCS_SERVICE_KEY`, and the shared user-facing texts, incl. `doc_not_found_message()` (the one not-found text) |
+| `chat/docs/constants.py` | Every cap and retention number (`DOC_*`), the mode and share-permission sets, and the shared user-facing texts, incl. `doc_not_found_message()` (the one not-found text) |
 | `chat/docs/access.py` | `resolve_doc_access()`, the access rule and its doc wording; the module docstring holds the matrix and the rules layered on it |
 | `chat/artifact_access.py` | `resolve_core()`, the procedure that applies the matrix, shared with [Quest Tables](quest-tables.md#access) |
 | `chat/docs/files.py` | On-disk layer: body, revisions, `doc.meta.json`, assets, zip; layout and safety rules in the module docstring |
@@ -28,14 +28,13 @@ Docs come in two **modes** that mirror [public projects](public-projects.md). **
 | `db/models.py` | `Doc`, `DocShare`, `ActionRequestType.WRITE_DOC` |
 | `alembic/versions/55983a10e266_create_docs_and_doc_shares.py` | Creates `docs` + `doc_shares` and their indexes |
 | `config/paths.py` / `chat/storage.py` | `DOCS_DIR`; `ChatStorage.get_doc_dir()` (sole id-to-path resolver) and the `doc_reads.json` sidecar (`get_doc_read_ids` / `add_doc_read_ids`) |
-| `chat/gemini_api/tool_handlers/docs.py` | The seven tool handlers: argument coercion, gate check, error-shape mapping |
+| `chat/gemini_api/tool_handlers/docs.py` | The seven tool handlers: argument coercion, error-shape mapping |
 | `chat/gemini_api/tool_dispatch.py` | `ToolContext.run_kind`, `_doc_caller()`, the seven `TOOL_CALL_HANDLERS` entries |
-| `chat/llm/tool_schemas.py` | The seven `TOOL_CALL_REGISTRY` specs (`requires_service: "docs"`, writes `mutating`) and their `PUBLIC_TOOL_CALL_ALLOWLIST` entries |
+| `chat/llm/tool_schemas.py` | The seven `TOOL_CALL_REGISTRY` specs (writes `mutating`, `skill: "system:quest_docs"`) and their `PUBLIC_TOOL_CALL_ALLOWLIST` entries |
 | `chat/gemini_api/script_tool_call.py` | `SCRIPT_TOOL_CALL_ALLOWLIST`, which holds the three reads |
 | `chat/action_request_types/write_doc.py` / `doc_precard.py` | The `write_doc` handler and its pre-card check |
 | `chat/action_request_types/_skill_content_edit.py` | `apply_content_edit()` (shared with `edit_skill`), `apply_content_edits()` (a [grouped edit](#grouped-edits)) and `build_bounded_content_diff()` (the bounded card diff) |
-| `config/feature_gates.py` / `api/instructions.py` | `FEATURE_DOCS`, `docs_enabled_for()`; the `docs` pseudo-key in `get_user_connected_services()` and `PSEUDO_SERVICE_KEYS` |
-| `chat/system_skills/catalog.py` / `chat/system_skills/loader.py` | The `system:quest_docs` skill (`_quest_docs_content`) and its gate-closed load in `load_system_skills()` |
+| `chat/system_skills/catalog.py` | The ungated `system:quest_docs` skill (`_quest_docs_content`) |
 | `chat/gemini_api/system_prompt.py` | `_PUBLIC_DOCS_SECTION`, and `_doc_tool_names()` / `_doc_write_tool_names()` for the tier prompts |
 | `chat/realtime/events.py` | `make_doc_list_changed()` / `make_doc_changed()` |
 | `chat/project_routes.py` / `chat/routes/user.py` | Directory sweeps on project delete and account delete |
@@ -119,24 +118,24 @@ A version is a body. Creation takes no snapshot, metadata and share changes touc
 
 ## Service Layer
 
-`chat/docs/service.py` is the only write path; its module docstring gives the pipeline (gate before any DB work -> lookup -> `resolve_doc_access` -> file op in `asyncio.to_thread` -> DB bump -> read sidecar -> events) and the invariants it keeps. `DocError` messages are model/user-facing; unexpected `OSError`s become a generic message that names no path.
+`chat/docs/service.py` is the only write path; its module docstring gives the pipeline (lookup -> `resolve_doc_access` -> file op in `asyncio.to_thread` -> DB bump -> read sidecar -> events) and the invariants it keeps. `DocError` messages are model/user-facing; unexpected `OSError`s become a generic message that names no path.
 
 ### Read side
 
 - `list_docs`: candidates come from `doc_store.list_accessible_docs()` (owner or share, keyset-paged on `(updated_at, id)` descending). Every row still passes the access rule, and the store is paged past hidden rows so they never use up `limit`. A public caller adds a SQL `mode = 'public'` filter, so it lists only its own project's docs. Scope `project` is this project's docs inside a project and, from a standalone conversation, the read-only docs of all of the user's own projects (rule 2). Rows carry a `shared` flag but never the share roster.
 - `search_docs`: case-insensitive substring match on title, description and body. Bodies of visible docs are read newest-first until the next one would push the scanned total past `DOC_SEARCH_MAX_SCAN_BYTES`; after that only titles and descriptions are matched and `truncated` is true. Snippets carry 1-based line numbers.
 - `read_doc`: the whole body or a 1-based inclusive line range, capped at `DOC_READ_MAX_CHARS` and cut at a line boundary (`truncated` plus a paging `note`). Lines split on LF only, so they agree with search's line numbers. Records the read.
-- [Doc notes](doc-notes.md#delivery-on-reads): with their gate open, all three carry counts, and `read_doc` delivers the notes block.
+- [Doc notes](doc-notes.md#delivery-on-reads): all three carry counts, and `read_doc` delivers the notes block.
 
 ### Create
 
-`create_doc` lays out the directory under a fresh uuid, then inserts the row: a failed insert removes the directory again, and a crash in between leaves an invisible orphan directory, never a row without a body. Only the `_CREATE_RUN_KINDS` callers (top-level and Slack) may create; creation is never approval-gated because a new doc has no shares. The new id is recorded as read and, with the `doc_notes` gate open, its notes as seen ([Doc Notes](doc-notes.md#delivery-on-reads)). `create_doc_from_ui` (`POST /docs`) creates an empty doc written as `ui:<user_id>`. Modes: [Mode is fixed at creation](#mode-is-fixed-at-creation).
+`create_doc` lays out the directory under a fresh uuid, then inserts the row: a failed insert removes the directory again, and a crash in between leaves an invisible orphan directory, never a row without a body. Only the `_CREATE_RUN_KINDS` callers (top-level and Slack) may create; creation is never approval-gated because a new doc has no shares. The new id is recorded as read and its notes as seen ([Doc Notes](doc-notes.md#delivery-on-reads)). `create_doc_from_ui` (`POST /docs`) creates an empty doc written as `ui:<user_id>`. Modes: [Mode is fixed at creation](#mode-is-fixed-at-creation).
 
 ### Write path
 
 `apply_write_operation()` serves every `WRITE_OPERATIONS` member (edit, multi_edit, append, image add) for both the tools and the action request:
 
-1. **First pass, outside any lock** (`_resolve_write`): gate, parameter normalization, visibility (hidden == missing), `denied` -> `deny_reason`, then the read-sidecar check for `edit` and `multi_edit` (`_READ_FIRST_OPERATIONS`), the conversation requirement for `add_image` and, with the `doc_notes` gate open, the [notes step](doc-notes.md#write-refusal). None of these refusals takes or creates a lock.
+1. **First pass, outside any lock** (`_resolve_write`): parameter normalization, visibility (hidden == missing), `denied` -> `deny_reason`, then the read-sidecar check for `edit` and `multi_edit` (`_READ_FIRST_OPERATIONS`), the conversation requirement for `add_image` and the [notes step](doc-notes.md#write-refusal). None of these refusals takes or creates a lock.
 2. **Approval**: unless `bypass_approval`, an `approval` verdict first dry-runs the operation (`_compute_preview`), so a stale `old_string`, a bad image or an oversized body fails now. It then raises `DocApprovalRequired` carrying `suggested_request`.
 3. **Locked write**: under the per-doc `asyncio.Lock`, access is resolved again, so a share added or revoked while this write queued changes the verdict. The writer then runs (`files.modify_body` for edit and append; `add_asset` followed by an optional body append for images), and `update_after_write` bumps `content_size` / `asset_count` / `last_write_source` / `updated_at` in write order. Finally `doc_changed` + `doc_list_changed` go to the doc's audience ([Realtime](#realtime)).
 4. **Shielded**: the locked part runs via `_shielded()`, so a cancelled turn (Stop mid-write) cannot strand a landed file write without its DB bump and events. A late failure is logged.
@@ -186,7 +185,7 @@ The owner and write-share recipients edit the markdown in the viewer's editor. T
 - **Not approval-gated**, also for a write-share recipient of a private doc ([Design Decisions](#design-decisions)).
 - **Unreachable from models.** The whole-body replace, the image routes, sharing and restore live under `/app/api` on the main port, which no model-driven channel can address. They accept a session cookie or the user's API key, so the protection is the unreachability, not the auth scheme.
 - **Images.** An upload never touches the body: the response carries the `![alt](assets/<name>)` markdown for the editor to insert and save, plus `previous_updated_at`, the token just before this write, so an editor holding exactly that token may adopt the new one without a false conflict. Delete is owner-only and refused (409 `asset_in_use`) while the current body references the image (`asset_referenced()`). Both are asset-only writes: no snapshot, and `last_write_source` keeps naming the body's writer.
-- **Bounded request parsing.** The handlers read their own bodies only after the gate, visibility and write checks, so neither a stranger nor an oversized request makes the server buffer an arbitrary body. The limits are the doc caps plus the allowances that are the module constants of `chat/docs/edit_routes.py`; a bad body is 400 `invalid_request`, never FastAPI's 422.
+- **Bounded request parsing.** The handlers read their own bodies only after the visibility and write checks, so neither a stranger nor an oversized request makes the server buffer an arbitrary body. The limits are the doc caps plus the allowances that are the module constants of `chat/docs/edit_routes.py`; a bad body is 400 `invalid_request`, never FastAPI's 422.
 
 ## History
 
@@ -209,9 +208,8 @@ The seven tools are the `TOOL_CALL_REGISTRY` entries in Key Files, dispatched th
 
 Parameters are the registry specs (`edit_doc` takes either `old_string` / `new_string` or `edits`, [Grouped edits](#grouped-edits)), and success results are the dicts the service functions return (`chat/docs/service.py`). The list / search `scope` values are `DOC_SCOPES` there (`public` means the doc sources' public docs from a private project, and a public conversation's own docs).
 
-Error results come in four shapes:
+Error results come in three shapes:
 
-- `{"error": "docs_disabled", "message"}` when the gate is closed (checked before anything else).
 - `{"error": "doc_notes_unseen", "message", "doc_notes": {...}}` for unseen doc notes ([Doc Notes -- Write Refusal](doc-notes.md#write-refusal)).
 - `{"error": "approval_required", "message", "suggested_request": {"request_type": "write_doc", "params": {...}}}` when the verdict is Approval. The model forwards `suggested_request` unchanged through `create_action_request`; the `params` sets are pinned to what `write_doc.validate_params` accepts per operation (`OPERATION_PARAM_KEYS` in `chat/action_request_types/write_doc.py`).
 - `{"error": "<text>"}` for every other refusal: missing or hidden doc (the one not-found text), a denied write (`deny_reason`), an unread doc, a failed match, bad arguments, caps.
@@ -226,15 +224,11 @@ Enforcement outside the access rule:
 
 `WriteDocHandler` is the approval form of the three write tools: one type whose `operation` is a `WRITE_OPERATIONS` member (`edit`, `multi_edit` for `edit_doc`'s grouped form, `append`, `add_image`); `create_doc` has no action-request form. Its pre-card, card diff, approve-time re-check, attribution and card rendering are in [The write_doc Request](write-doc-request.md).
 
-## Feature Gate
-
-`FEATURE_DOCS` (`config/feature_gates.py`) is a per-user-capable gate, off by default, and every enforcement point calls `docs_enabled_for(email)`. The layers are listed in [Feature Gates -- Enforcement Layers (Quest Docs)](feature-gates.md#enforcement-layers-quest-docs). Closing the gate deletes nothing; reopening it restores every doc.
-
 ## Prompting
 
 - **`system:quest_docs`** (`_quest_docs_content`; `system:docs` is Google Docs) is the model's guide to the tools, the `approval_required` -> `write_doc` handoff, grouping several changes to one doc into one `edit_doc(edits=[...])` call (one card, each edit under its `note`) and the routine pattern: one doc appended to under a dated heading per run. Its caps and History window come from `chat/docs/constants.py`; its "Read before edit" ends with a pointer to `system:doc_notes`.
 - **Revise in place**: History keeps every replaced body ([Revision policy](#revision-policy)), so the skill, the `create_doc` / `edit_doc` descriptions and `_PUBLIC_DOCS_SECTION` tell the model to change an existing doc, not create a copy, unless the user asks for one.
-- **Public prompt**: `_PUBLIC_DOCS_SECTION` follows the Boundaries block only while `docs_enabled`, and stands in for the skill (only this project's public docs, always created with `create_doc(target="project")`), followed by the [notes line](doc-notes-tools.md#prompting) while `doc_notes_enabled` too. It may not name internal-only tools or skills (`test_no_internal_tool_docs` in `tests/test_public_projects.py`), which is why the write-tool descriptions say "write_doc action request" rather than spelling out `create_action_request(`.
+- **Public prompt**: `_PUBLIC_DOCS_SECTION` follows the Boundaries block and stands in for the skill (only this project's public docs, always created with `create_doc(target="project")`), followed by the [notes line](doc-notes-tools.md#prompting). It may not name internal-only tools or skills (`test_no_internal_tool_docs` in `tests/test_public_projects.py`), which is why the write-tool descriptions say "write_doc action request" rather than spelling out `create_action_request(`.
 - No doc titles are ever injected into a prompt. Discovery is tools-only.
 - `system:action_requests` and the `create_action_request` description route `write_doc` to `system:quest_docs`.
 
@@ -256,7 +250,7 @@ The UI at `/docs`: browse, read, create empty docs, rename, download and delete;
 
 | File | Role |
 |------|------|
-| `api/docsApi.ts` | Client for `/app/api/docs*` (the notes part: [Doc Notes -- Frontend](doc-notes.md#frontend)), the cookie-authed asset and download URL builders, `DOCS_FEATURE` and the helper for the flat 409 `stale_update` |
+| `api/docsApi.ts` | Client for `/app/api/docs*` (the notes part: [Doc Notes -- Frontend](doc-notes.md#frontend)), the cookie-authed asset and download URL builders, and the helper for the flat 409 `stale_update` |
 | `api/types.ts` | `Doc`, `DocDetail` and the share, editing and history types; `CreateDocRequest` has no `mode` |
 | `utils/docsRoute.ts` | `parseDocsRoute()` and the docs path builders |
 | `hooks/useDocs.ts` / `hooks/useProjectDocsIndex.ts` / `hooks/useDoc.ts` / `hooks/useDocNotes.ts` | One keyset-paged list; the per-project fan-out for All Docs; one doc (row + body) for the viewer; one doc's notes ([Doc Notes -- Frontend](doc-notes.md#frontend)) |
@@ -268,7 +262,6 @@ The UI at `/docs`: browse, read, create empty docs, rename, download and delete;
 | `components/docs/DocShareDialog.tsx`, `components/docs/ArtifactShareDialog.tsx` + `utils/docSharing.ts` | The owner's Share dialog (shared with Quest Tables) and the sharing texts |
 | `components/docs/DocConfirmDialog.tsx` | The shared confirm, on `ModalShell` |
 | `components/docs/DocModeBadge.tsx` + `utils/docMode.ts` | The mode pill; `shouldShowDocModeBadge()` shows it on public docs only |
-| `components/docs/DocsGateClosed.tsx` | Shown on a `/docs*` URL while the gate is closed |
 | `components/Message.tsx` | `MarkdownWorkspaceContext.assetBase` and the doc branch of `MarkdownImage` |
 | `components/ActionRequestPreviewFields.tsx`, `components/DocImagePreview.tsx`, `components/SkillContentDiffPreview.tsx`, `components/DocEditGroupPreview.tsx` | `write_doc` card rendering |
 | `components/settings/SignOutSection.tsx` | Clears every draft backup on each sign-out path |
@@ -372,12 +365,12 @@ Public containers get no sandbox token and so have no bridge at all, so `is_publ
 
 **Why does a copy always become a private user doc of the caller?** A recipient cannot write into the owner's project, and the caller is the one who asked for it. A private user doc is taint-safe from any source, so copying out of a public-project doc opens no path for internal content into the public partition.
 
-**Why does an everyone share broadcast to every connected user?** Enumerating the audience per recipient, with each recipient's gates, was rejected because it would cost a user lookup per write. `bus.connected_user_ids()` is an in-process snapshot, the events carry only an id and a timestamp, and the client's follow-up fetch goes through the access rule.
+**Why does an everyone share broadcast to every connected user?** Enumerating the audience per recipient was rejected because it would cost a user lookup per write. `bus.connected_user_ids()` is an in-process snapshot, the events carry only an id and a timestamp, and the client's follow-up fetch goes through the access rule.
 
 ## Known Limitations
 
 - **Account deletion sends no doc event to recipients.** Their lists refresh on their next `doc_list_changed` or reload. An open viewer of one of the deleted user's docs keeps showing it until it re-fetches (a reload, or any action that hits the server), since no `doc_changed` comes for it; the re-fetch then 404s.
-- **The everyone-share broadcast ignores gates and costs one list refetch per connected user per write burst.** A user who cannot open the doc learns only its id and `updated_at`, never content or a title, because the follow-up fetch 404s. Open viewers ignore it ([Realtime consumers](#realtime-consumers)).
+- **The everyone-share broadcast costs one list refetch per connected user per write burst.** A user who cannot open the doc learns only its id and `updated_at`, never content or a title, because the follow-up fetch 404s. Open viewers ignore it ([Realtime consumers](#realtime-consumers)).
 - **A read-only viewer's row still carries the doc's total `asset_count`.** The detail, asset route and zip are filtered to the images the current body references, but the row (shown in All Docs' size column) counts every image in `assets/`. It reveals a count, never content.
 - **Button navigation is not intercepted by the editor guard** ([Editor](#editor)). The draft backup covers it only in that browser, for `DOC_DRAFT_MAX_AGE_MS` or until logout.
 - **An asset delete can break older revisions.** `asset_in_use` checks only the current body. A revision that referenced the deleted image shows a missing image in History, and restoring it brings back a broken reference; a History copy skips the missing file.

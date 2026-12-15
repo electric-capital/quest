@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  DOC_NOTES_FEATURE,
   acceptDocNoteSuggestion,
   addDocMemory,
   deleteDocMemory,
@@ -93,10 +92,6 @@ describe('docsApi', () => {
     function sent(init: RequestInit): unknown {
       return init.body === undefined ? undefined : JSON.parse(init.body as string);
     }
-
-    it('names the doc_notes gate', () => {
-      expect(DOC_NOTES_FEATURE).toBe('doc_notes');
-    });
 
     it('reads and writes the notes on the doc\'s routes, ids encoded', async () => {
       const calls = stubFetch();

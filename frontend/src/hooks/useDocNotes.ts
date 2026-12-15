@@ -23,12 +23,8 @@
  * one is dropped, so an older fetch landing late never rolls a newer save
  * back.
  *
- * Gated by DOC_NOTES_FEATURE: with the gate closed or no doc id the hook
- * fetches nothing, subscribes to nothing, `reload` does nothing and the
- * action helpers reject with `doc_notes_disabled` without calling the
- * server. A notes load answering 403 `doc_notes_disabled` (the gate closed
- * server-side while the panel is open) hides the notes and sets `error`,
- * even when it is a background refresh, so the panel stops offering writes.
+ * With no doc id the hook fetches nothing, subscribes to nothing, `reload`
+ * does nothing and the action helpers reject without calling the server.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -38,7 +34,6 @@ import {
   addDocMemory,
   deleteDocMemory,
   dismissDocNoteSuggestion,
-  DOC_NOTES_FEATURE,
   fetchDocNotes,
   fetchDocNoteSuggestions,
   saveDocInstructions,
@@ -51,11 +46,10 @@ import type {
   DocNotes,
   DocNoteSuggestion,
 } from '../api/types';
-import { useAuth } from '../contexts/AuthContext';
 import { useGlobalRealtimeSync } from './useRealtimeSync';
 
 export interface DocNotesView {
-  // Gate open AND a non-empty doc id; false means the hook does nothing.
+  // Non-empty doc id; false means the hook does nothing.
   enabled: boolean;
   // Null while loading, disabled, not found or failed.
   notes: DocNotes | null;
@@ -64,8 +58,7 @@ export interface DocNotesView {
   // True only until the first notes response for the current doc id lands
   // (never during a background refresh).
   loading: boolean;
-  // A failed notes load other than 404 while no notes are shown, or a 403
-  // `doc_notes_disabled` at any time (the notes are hidden then). Any other
+  // A failed notes load other than 404 while no notes are shown. Any
   // background refresh failure keeps the shown notes and leaves this null.
   error: ApiClientError | null;
   // The notes GET answered 404 (the doc is gone or no longer visible).
@@ -112,7 +105,7 @@ const EMPTY: NotesState = {
 };
 
 function disabledError(): ApiClientError {
-  return new ApiClientError('Doc notes are not available', undefined, 'doc_notes_disabled');
+  return new ApiClientError('No doc selected', undefined, 'doc_not_found');
 }
 
 function asApiError(err: unknown, fallback: string): ApiClientError {
@@ -122,24 +115,21 @@ function asApiError(err: unknown, fallback: string): ApiClientError {
 }
 
 /**
- * A 403 `forbidden` or `doc_notes_disabled`, a 404 or a 409: the viewer's
- * rights or gate, the doc, the memory or a version moved on server-side, so
- * the shown notes are stale.
+ * A 403 `forbidden`, a 404 or a 409: the viewer's rights, the doc, the
+ * memory or a version moved on server-side, so the shown notes are stale.
  */
 function rightsOrStateMoved(err: unknown): boolean {
   return (
     err instanceof ApiClientError &&
     (err.errorCode === 'forbidden' ||
-      err.errorCode === 'doc_notes_disabled' ||
       err.statusCode === 404 ||
       err.statusCode === 409)
   );
 }
 
 export function useDocNotes(docId: string | null | undefined): DocNotesView {
-  const { enabledFeatures } = useAuth();
-  // The doc the hook works for, or null while it is disabled.
-  const activeId = enabledFeatures.includes(DOC_NOTES_FEATURE) && docId ? docId : null;
+  // The doc the hook works for, or null when no doc id is given.
+  const activeId = docId ? docId : null;
 
   const [state, setState] = useState<NotesState>(EMPTY);
 
@@ -191,10 +181,6 @@ export function useDocNotes(docId: string | null | undefined): DocNotesView {
       const prev = stateRef.current;
       if (err instanceof ApiClientError && err.statusCode === 404) {
         commit({ ...prev, notes: null, error: null, notFound: true });
-        return;
-      }
-      if (err instanceof ApiClientError && err.errorCode === 'doc_notes_disabled') {
-        commit({ ...prev, notes: null, error: err, notFound: false });
         return;
       }
       if (prev.notes) return;

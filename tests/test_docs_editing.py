@@ -40,7 +40,7 @@ from fastapi.testclient import TestClient
 from chat.auth import get_current_user_cookie_or_apikey_checked
 from chat.docs import constants
 from chat.docs import files
-from chat.docs.constants import doc_not_found_message, docs_disabled_message
+from chat.docs.constants import doc_not_found_message
 from tests.test_docs_service import (  # noqa: F401  (docs_env is a fixture)
     _run,
     body,
@@ -1347,22 +1347,3 @@ class TestPublicProjectDocs:
         ]
 
 
-class TestDocsGate:
-    def test_every_editing_route_403s_when_closed(self, env):
-        doc = seed_doc(env)
-        files.add_asset(doc["id"], "chart.png", PNG)
-        env.fg.set_feature_enabled(env.fg.FEATURE_DOCS, False)
-        c = client(env)
-        responses = [
-            put_content(c, doc["id"], "x\n", token(env, doc["id"])),
-            upload(c, doc["id"], PNG),
-            c.delete(f"/app/api/docs/{doc['id']}/assets/chart.png"),
-        ]
-        for resp in responses:
-            assert resp.status_code == 403
-            assert detail(resp) == {
-                "error": "docs_disabled", "message": docs_disabled_message(),
-            }
-        assert body(doc["id"]) == "line one\nline two\n"
-        assert [a["name"] for a in files.list_assets(doc["id"])] == ["chart.png"]
-        assert env.published == []

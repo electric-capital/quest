@@ -27,7 +27,6 @@ from chat.tables import service
 from chat.tables.constants import (
     TABLE_CHANGE_DETAIL_MAX_ROWS,
     table_not_found_message,
-    tables_disabled_message,
 )
 from tests.test_table_service import (  # noqa: F401  (env is a fixture)
     _run,
@@ -133,20 +132,6 @@ ALL_ROUTES = HISTORY_ROUTES + [
 
 
 class TestAccess:
-    @pytest.mark.parametrize("method,url,payload", ALL_ROUTES)
-    def test_gate_first(self, env, method, url, payload, monkeypatch):
-        table = make_table(env)
-        env.fg.set_feature_enabled(env.fg.FEATURE_TABLES, False)
-
-        async def boom(*_a, **_k):
-            raise AssertionError("DB touched with the gate closed")
-
-        monkeypatch.setattr(env.store, "get_table", boom)
-        kwargs = {"json": payload} if payload is not None else {}
-        resp = client(env).request(method, url.format(id=table["id"]), **kwargs)
-        assert resp.status_code == 403
-        assert detail(resp) == {"error": "tables_disabled", "message": tables_disabled_message()}
-
     @pytest.mark.parametrize("method,url,payload", ALL_ROUTES)
     def test_hidden_equals_missing(self, env, method, url, payload):
         table = make_table(env, "Secret")

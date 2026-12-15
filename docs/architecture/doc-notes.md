@@ -10,9 +10,7 @@ A model never writes the notes: it proposes a change for a person to accept or d
 
 | File | Role |
 |------|------|
-| `config/feature_gates.py` | `FEATURE_DOC_NOTES`, its `FEATURE_REQUIRES` entry and `doc_notes_enabled_for()` |
-| `chat/docs/constants.py` | The doc-notes section: caps, `DOC_NOTE_SUGGESTION_KINDS`, `DOC_NOTES_SERVICE_KEY`, `doc_notes_disabled_message()` |
-| `api/instructions.py` | The `doc_notes` pseudo-key in both connected-services maps and in `PSEUDO_SERVICE_KEYS` |
+| `chat/docs/constants.py` | The doc-notes section: caps, `DOC_NOTE_SUGGESTION_KINDS` |
 | `db/models.py` | The notes columns on `Doc` (their comment says how to read the deferred text) and `DocMemory` |
 | `alembic/versions/7103d39f4efb_add_doc_notes.py` | Adds the `docs` columns in place and creates `doc_memories` and `doc_note_suggestions` |
 | `db/doc_store.py` | `NOTES_STATE_KEYS`, the notes-state reads, the instructions writers, and `delete_doc()`, which removes the notes with the row |
@@ -28,10 +26,6 @@ A model never writes the notes: it proposes a change for a person to accept or d
 | `chat/compaction.py`, `chat/gemini_api/session.py` | The seen record's deleters, `compact_conversation()` and `get_or_create_chat()` |
 | `chat/docs/note_routes.py` | The notes routes ([Quest Docs API -- Notes](../api/quest-docs-api.md#notes)); the module docstring gives the check order and the errors |
 | `chat/docs/note_payloads.py` | The JSON shapes the notes routes, the review routes and the inbox share; the module docstring holds the `source_label` table |
-
-## Feature Gate
-
-`FEATURE_DOC_NOTES` is an off-by-default, per-user gate that requires `docs`; its layers are in [Feature Gates -- Enforcement Layers (Quest Doc notes)](feature-gates.md#enforcement-layers-quest-doc-notes). Closing it deletes nothing and leaves suggestion review open ([Doc Note Suggestions -- Review](doc-notes-review.md#review)).
 
 ## Data Model
 
@@ -100,7 +94,7 @@ The strings the model reads in the block and in its text copy are module constan
 
 ## Delivery on Reads
 
-The doc tools check the gate through `notes_enabled()` in `chat/docs/service.py`, for the caller and never for the doc owner. While it is closed nothing below runs, and every doc tool returns the payload it returns without notes. While it is open:
+The doc tools deliver notes automatically for every caller (`chat/docs/service.py`):
 
 - **`list_docs` / `search_docs`**: every row ends with `notes`, the counts of `notes_counts()` read from the row. Never content; notes are never searched.
 - **`read_doc`**: the result ends with the `notes` counts and, when the notes are delivered, the `doc_notes` [block](#notes-block) from `load_notes()`; the counts are then the block's, so they agree with it even when a memory changed between the two notes reads.
@@ -125,9 +119,9 @@ In a recording run where `write_refused()` holds, `_refuse_unseen_notes()` recor
 
 ## Instructions Pin on write_doc Cards
 
-While the gate is open for the proposer, the pre-card injects the live row's `instructions_version` into the card's params. It is one of the `SERVER_INJECTED_KEYS` in `chat/action_request_types/write_doc.py`, so a model-supplied copy is dropped. `WriteDocHandler.execute` passes it to the service as `expected_instructions_version`, a server-only pin of `_normalize_write_params()` (`_SERVER_PINS`, never part of a `suggested_request`).
+The pre-card injects the live row's `instructions_version` into the card's params. It is one of the `SERVER_INJECTED_KEYS` in `chat/action_request_types/write_doc.py`, so a model-supplied copy is dropped. `WriteDocHandler.execute` passes it to the service as `expected_instructions_version`, a server-only pin of `_normalize_write_params()` (`_SERVER_PINS`, never part of a `suggested_request`).
 
-At approve time (`bypass_approval`) the notes step never consults the seen record. `_check_pinned_instructions()` refuses with `DOC_INSTRUCTIONS_CHANGED_MESSAGE` when the live `instructions_version` differs from the pin and the live instructions are non-empty; being a pure comparison, it runs in the first pass and again on the row re-read under the per-doc lock. The refusal fails the Approve and leaves the request open, like a stale `old_string` ([The write_doc Request](write-doc-request.md)); [its text](doc-notes-tools.md#prompting) is for the approver. A card without a pin (proposed while the gate was closed for the proposer) or a gate closed at execute is not compared, and memory changes never refuse. The card shows no notes.
+At approve time (`bypass_approval`) the notes step never consults the seen record. `_check_pinned_instructions()` refuses with `DOC_INSTRUCTIONS_CHANGED_MESSAGE` when the live `instructions_version` differs from the pin and the live instructions are non-empty; being a pure comparison, it runs in the first pass and again on the row re-read under the per-doc lock. The refusal fails the Approve and leaves the request open, like a stale `old_string` ([The write_doc Request](write-doc-request.md)); [its text](doc-notes-tools.md#prompting) is for the approver. A legacy card without a pin is not compared, and memory changes never refuse. The card shows no notes.
 
 ## Realtime
 
@@ -140,12 +134,11 @@ Pending suggestions have their own per-user global ([Doc Note Suggestions -- Rea
 The routes, their shapes and their errors are in [Quest Docs API -- Notes](../api/quest-docs-api.md#notes). What they encode:
 
 - **Roles**: any viewer reads the notes; only the owner saves the instructions, any share refused ([Design Decisions](#design-decisions)); an editor (owner or write share) writes memories, last write wins.
-- **Gates**: the notes routes answer `doc_notes_disabled` first; the review routes check no gate ([Doc Note Suggestions -- Review](doc-notes-review.md#review)).
 - **Identities**: a memory goes out with a `source_label` instead of its `source` and editor ids, naming a person to the doc owner only (`source_label()` in `chat/docs/note_payloads.py`), and `instructions_updated_by` is the owner's alone.
 
 ## Frontend
 
-`frontend/src/api/docsApi.ts` holds the notes and review calls, the gate name `DOC_NOTES_FEATURE` and the helpers for the `stale_instructions` and `duplicate_memory` conflicts. `frontend/src/hooks/useDocNotes.ts` serves one doc's notes and the viewer's own pending suggestions for it, gated inside the hook; its header comment gives the events it follows and the stale-payload guard. The doc viewer's Notes panel shows and edits the notes through it ([Quest Docs -- Viewer](quest-docs.md#viewer)); the panel's suggestions block is one of the [review surfaces](doc-notes-review.md#frontend).
+`frontend/src/api/docsApi.ts` holds the notes and review calls and the helpers for the `stale_instructions` and `duplicate_memory` conflicts. `frontend/src/hooks/useDocNotes.ts` serves one doc's notes and the viewer's own pending suggestions for it; its header comment gives the events it follows and the stale-payload guard. The doc viewer's Notes panel shows and edits the notes through it ([Quest Docs -- Viewer](quest-docs.md#viewer)); the panel's suggestions block is one of the [review surfaces](doc-notes-review.md#frontend).
 
 ## Lifecycle
 
@@ -187,8 +180,6 @@ A doc delete, from the UI, a project delete or an account delete, takes the note
 **Why does a doc without notes give those runs no block?** Attaching an empty block to every read was rejected as noise for a run that has nothing to remember. A recording run gets an emptied block only to learn that a rule it was shown is gone.
 
 **Why does a script's `read_doc` carry the counts only?** A script is code, not the model, and records nothing, so a block delivered to it would vouch for nothing; the model's own write is still refused until the notes reach the model. The counts cost nothing and let a script see which docs have notes.
-
-**Why does a closed gate turn everything off, including the creator's (0, 0) record?** A closed gate must leave every doc tool and sidecar exactly as without notes, decided by one `notes_enabled()` check per tool. Writing the creator record regardless was rejected so that no part of the feature runs for a user who does not have it; a doc created while the gate was closed is treated like any other once it opens.
 
 **Why may only the owner change the instructions, in the UI or by suggestion?** The instructions are directives the model follows in every conversation that touches the doc, so only the owner authors them, even where a write share may edit the body and the memories. A suggestion is reviewed by its proposer, who could never accept it on a doc they do not own, so the refusal tells the model to put the rule in its reply for the person to pass on.
 

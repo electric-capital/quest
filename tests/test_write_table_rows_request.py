@@ -42,7 +42,6 @@ from chat.tables.access import (
 from chat.tables.constants import (
     TABLE_WRITE_MAX_ROWS,
     table_not_found_message,
-    tables_disabled_message,
 )
 from tests.test_table_service import convo, make_table, table_dir, ui, uid
 from tests.test_table_tools_write import (  # noqa: F401  (env, world are fixtures)
@@ -219,22 +218,6 @@ class TestValidateParams:
 
 
 class TestPrecardRefusals:
-    def test_gate_closed_before_any_db_work(self, world, monkeypatch):
-        import chat.action_request_types.table_precard as table_precard
-
-        world.fg.set_feature_enabled(world.fg.FEATURE_TABLES, False)
-
-        async def boom(*_a, **_k):
-            raise AssertionError("DB touched with the gate closed")
-
-        monkeypatch.setattr(table_precard, "project_is_public", boom)
-        monkeypatch.setattr(service, "preview_row_write", boom)
-        monkeypatch.setattr(world.store, "get_table", boom)
-        for op in TOOLS:
-            assert refusal(convo(world), op_params(op, world.t["write_shared"]["id"])) == (
-                f"tables_disabled: {tables_disabled_message()}"
-            )
-
     @pytest.mark.parametrize("op", list(TOOLS))
     def test_hidden_and_missing_byte_equal(self, world, op):
         hidden = world.t["mine"]["id"]
@@ -629,13 +612,6 @@ class TestExecute:
         caller = convo(world)
         card = propose(caller, op_params("insert", world.t["write_shared"]["id"]))
         assert exec_error(card, caller, request_id=None).startswith("invalid_args: ")
-
-    def test_gate_closed_at_approve(self, world):
-        table = world.t["write_shared"]
-        caller = convo(world)
-        card = propose(caller, op_params("insert", table["id"]))
-        world.fg.set_feature_enabled(world.fg.FEATURE_TABLES, False)
-        assert exec_error(card, caller) == f"tables_disabled: {tables_disabled_message()}"
 
     def test_recipient_approval_credit(self, world):
         from db import action_request_store, conversation_store

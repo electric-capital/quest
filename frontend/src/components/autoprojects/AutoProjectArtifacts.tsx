@@ -2,10 +2,7 @@ import { useId, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import './AutoProjectArtifacts.css'
 import './AutoProjectBriefControls.css'
-import { DOCS_FEATURE } from '../../api/docsApi'
-import { TABLES_FEATURE } from '../../api/tablesApi'
 import type { AutoProject, Doc, TableListRow } from '../../api/types'
-import { useAuth } from '../../contexts/AuthContext'
 import { useProjects } from '../../contexts/ProjectsContext'
 import { useDocs } from '../../hooks/useDocs'
 import { useTables } from '../../hooks/useTables'
@@ -66,10 +63,9 @@ function summary(docCount: number, tableCount: number, more: boolean): string {
   return parts.join(', ')
 }
 
-function emptyText(docsEnabled: boolean, tablesEnabled: boolean, archived: boolean): string {
-  const what = docsEnabled && tablesEnabled ? 'docs or tables' : docsEnabled ? 'docs' : 'tables'
-  if (archived) return `No ${what}.`
-  return `No ${what} yet. An update can create them for this AutoProject, or add one here.`
+function emptyText(archived: boolean): string {
+  if (archived) return 'No docs or tables.'
+  return 'No docs or tables yet. An update can create them for this AutoProject, or add one here.'
 }
 
 function DocIcon() {
@@ -109,19 +105,14 @@ function TableIcon() {
 export function AutoProjectArtifacts({ autoproject }: { autoproject: AutoProject }) {
   const headingId = useId()
   const navigate = useNavigate()
-  const { enabledFeatures } = useAuth()
   const { projects } = useProjects()
-  const docsEnabled = enabledFeatures.includes(DOCS_FEATURE)
-  const tablesEnabled = enabledFeatures.includes(TABLES_FEATURE)
 
-  const docs = useDocs({ autoprojectId: autoproject.id, limit: PAGE_SIZE, enabled: docsEnabled })
-  const tables = useTables({ autoprojectId: autoproject.id, limit: PAGE_SIZE, enabled: tablesEnabled })
+  const docs = useDocs({ autoprojectId: autoproject.id, limit: PAGE_SIZE })
+  const tables = useTables({ autoprojectId: autoproject.id, limit: PAGE_SIZE })
   const rows = useMemo(() => mergeAutoProjectArtifacts(docs.docs, tables.tables), [docs.docs, tables.tables])
 
   const [newDocOpen, setNewDocOpen] = useState(false)
   const [newTableOpen, setNewTableOpen] = useState(false)
-
-  if (!docsEnabled && !tablesEnabled) return null
 
   const location = { id: autoproject.id, title: autoproject.title }
   const loading = docs.loading || tables.loading
@@ -163,28 +154,24 @@ export function AutoProjectArtifacts({ autoproject }: { autoproject: AutoProject
   } else if (loading) {
     body = <p className="autoproject-card-empty">Loading...</p>
   } else if (!error) {
-    body = <p className="autoproject-card-empty">{emptyText(docsEnabled, tablesEnabled, autoproject.archived)}</p>
+    body = <p className="autoproject-card-empty">{emptyText(autoproject.archived)}</p>
   }
 
   return (
     <section className="autoproject-card autoproject-artifacts" aria-labelledby={headingId}>
       <div className="autoproject-card-head">
         <h2 id={headingId} className="autoproject-card-title">
-          {docsEnabled && tablesEnabled ? 'Docs and tables' : docsEnabled ? 'Docs' : 'Tables'}
+          Docs and tables
         </h2>
         <p className="autoproject-card-meta">{summary(docs.docs.length, tables.tables.length, hasMore)}</p>
         {!autoproject.archived && (
           <div className="autoproject-card-actions">
-            {docsEnabled && (
-              <button type="button" className="autoproject-ctl-button" onClick={() => setNewDocOpen(true)}>
-                New doc
-              </button>
-            )}
-            {tablesEnabled && (
-              <button type="button" className="autoproject-ctl-button" onClick={() => setNewTableOpen(true)}>
-                New table
-              </button>
-            )}
+            <button type="button" className="autoproject-ctl-button" onClick={() => setNewDocOpen(true)}>
+              New doc
+            </button>
+            <button type="button" className="autoproject-ctl-button" onClick={() => setNewTableOpen(true)}>
+              New table
+            </button>
           </div>
         )}
       </div>
@@ -207,25 +194,21 @@ export function AutoProjectArtifacts({ autoproject }: { autoproject: AutoProject
         )}
       </div>
 
-      {docsEnabled && (
-        <NewDocModal
-          isOpen={newDocOpen}
-          onClose={() => setNewDocOpen(false)}
-          projects={projects}
-          initialProjectId={null}
-          autoproject={location}
-          onCreated={(doc) => navigate(docViewerPath(doc.id))}
-        />
-      )}
-      {tablesEnabled && (
-        <NewTableDialog
-          isOpen={newTableOpen}
-          onClose={() => setNewTableOpen(false)}
-          projects={projects}
-          initialProjectId={null}
-          autoproject={location}
-        />
-      )}
+      <NewDocModal
+        isOpen={newDocOpen}
+        onClose={() => setNewDocOpen(false)}
+        projects={projects}
+        initialProjectId={null}
+        autoproject={location}
+        onCreated={(doc) => navigate(docViewerPath(doc.id))}
+      />
+      <NewTableDialog
+        isOpen={newTableOpen}
+        onClose={() => setNewTableOpen(false)}
+        projects={projects}
+        initialProjectId={null}
+        autoproject={location}
+      />
     </section>
   )
 }
