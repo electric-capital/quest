@@ -17,6 +17,7 @@ import { TotalUsageReport } from '../components/TotalUsageReport';
 import { TopConversationsTable } from '../components/TopConversationsTable';
 import { UsersReportTable } from '../components/UsersReportTable';
 import { ModelsReportTable } from '../components/ModelsReportTable';
+import { ProvidersReportTable } from '../components/ProvidersReportTable';
 import { DocsReportTable } from '../components/DocsReportTable';
 import { TablesReportTable } from '../components/TablesReportTable';
 import { MemoriesReportTable } from '../components/MemoriesReportTable';
@@ -60,6 +61,11 @@ const SECTIONS = [
     key: 'models',
     label: 'Models',
     component: ModelsReportTable,
+  },
+  {
+    key: 'providers',
+    label: 'Inference Providers',
+    component: ProvidersReportTable,
   },
   {
     key: 'docs',

@@ -193,6 +193,7 @@ export const endpoints = {
   adminMostExpensiveConversations: () => `${API_BASE_URL}/admin/system-monitor/most-expensive-conversations`,
   adminUserReport: () => `${API_BASE_URL}/admin/system-monitor/user-report`,
   adminModelReport: () => `${API_BASE_URL}/admin/system-monitor/model-report`,
+  adminProviderReport: () => `${API_BASE_URL}/admin/system-monitor/provider-report`,
   adminDocsReport: () => `${API_BASE_URL}/admin/system-monitor/docs-report`,
   adminTablesReport: () => `${API_BASE_URL}/admin/system-monitor/tables-report`,
   adminMemoriesReport: () => `${API_BASE_URL}/admin/system-monitor/memories-report`,
