@@ -148,9 +148,8 @@ def _error_payload(exc: Exception) -> dict:
 
 
 async def _run(caller: Caller, op: Callable[[], Awaitable[Any]]) -> str:
-    """Gate first, then the operation; map every refusal to an error JSON."""
+    """Run the operation and map every refusal to an error JSON."""
     try:
-        service.require_enabled(caller)
         result = await op()
     except TableApprovalRequired as exc:
         return json.dumps({
@@ -158,7 +157,7 @@ async def _run(caller: Caller, op: Callable[[], Awaitable[Any]]) -> str:
             "message": str(exc),
             "suggested_request": exc.suggested_request,
         })
-    except TableError as exc:  # incl. TableDisabled, TableNotFound
+    except TableError as exc:  # incl. TableNotFound
         return json.dumps({"error": exc.code, "message": str(exc)})
     except FilterError as exc:
         return json.dumps(exc.to_payload())

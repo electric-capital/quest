@@ -42,9 +42,6 @@ import type {
   UpdateTableSchemaRequest,
 } from './types';
 
-/** Feature-gate name; the UI shows tables only when `enabledFeatures` has it. */
-export const TABLES_FEATURE = 'tables';
-
 /** Server-side cap on a list page (`limit` must be 1..200). */
 export const TABLES_MAX_PAGE_SIZE = 200;
 

@@ -164,7 +164,7 @@ describe('Sidebar AutoProjects block', () => {
   });
 
   it('is absent and fetches nothing while the autoprojects gate is closed', () => {
-    mocks.enabledFeatures = ['docs'];
+    mocks.enabledFeatures = [];
     const { container } = renderSidebar();
     expect(container.querySelector('.autoprojects-section')).toBeNull();
     expect(screen.queryByText('AutoProjects')).toBeNull();
@@ -175,12 +175,12 @@ describe('Sidebar AutoProjects block', () => {
   });
 
   it('renders before Docs while the gate is open and opens the AutoProject URLs', () => {
-    mocks.enabledFeatures = ['docs', 'autoprojects'];
+    mocks.enabledFeatures = ['autoprojects'];
     const { container } = renderSidebar('/autoprojects/ap1/runs/c9');
     const labels = [...container.querySelectorAll('.sidebar-panel-main .section-label')].map(
       (el) => el.textContent,
     );
-    expect(labels).toEqual(['AutoProjects', 'Docs']);
+    expect(labels).toEqual(['AutoProjects', 'Docs', 'Tables']);
     // The run view highlights its AutoProject's row too.
     expect(rowButton('Market study').getAttribute('aria-current')).toBe('page');
 
@@ -201,7 +201,7 @@ describe('Sidebar Tables block', () => {
     mocks.drilledProjectId = null;
     mocks.useTables.mockReset();
     mocks.useTables.mockImplementation((opts: UseTablesOptions) => ({
-      tables: opts.enabled && !opts.projectId ? [tableRow('t1'), tableRow('t2')] : [],
+      tables: opts.enabled !== false && !opts.projectId ? [tableRow('t1'), tableRow('t2')] : [],
       loading: false,
       loadingMore: false,
       error: null,
@@ -215,21 +215,9 @@ describe('Sidebar Tables block', () => {
     cleanup();
   });
 
-  it('is absent and fetches nothing while the tables gate is closed', () => {
-    mocks.enabledFeatures = ['docs'];
+  it('renders right under Docs, 5 newest from useTables', () => {
     const { container } = renderSidebar();
-    expect(container.querySelector('.tables-section')).toBeNull();
-    expect(screen.queryByText('Tables')).toBeNull();
-    expect(mocks.useTables).toHaveBeenCalled();
-    for (const [opts] of mocks.useTables.mock.calls) {
-      expect((opts as UseTablesOptions).enabled).toBe(false);
-    }
-  });
-
-  it('renders right under Docs while the gate is open, 5 newest from useTables', () => {
-    mocks.enabledFeatures = ['docs', 'tables'];
-    const { container } = renderSidebar();
-    expect(mocks.useTables).toHaveBeenCalledWith(expect.objectContaining({ limit: 5, enabled: true }));
+    expect(mocks.useTables).toHaveBeenCalledWith(expect.objectContaining({ limit: 5 }));
     const labels = [...container.querySelectorAll('.sidebar-panel-main .section-label')].map(
       (el) => el.textContent,
     );
@@ -238,7 +226,6 @@ describe('Sidebar Tables block', () => {
   });
 
   it('navigates to /tables/<id> and /tables, and highlights the open table', () => {
-    mocks.enabledFeatures = ['tables'];
     // The phone drawer passes onNavigateAway to close itself.
     const onNavigateAway = vi.fn();
     const { container } = renderSidebar('/tables/t2', onNavigateAway);
@@ -254,8 +241,7 @@ describe('Sidebar Tables block', () => {
     expect(screen.getByTitle('All tables').getAttribute('aria-current')).toBe('page');
   });
 
-  it("asks for the drilled project's tables only while the gate is open", () => {
-    mocks.enabledFeatures = ['tables'];
+  it("asks for the drilled project's tables when drilled into a project", () => {
     mocks.drilledProjectId = 'p1';
     mocks.projects = [{
       id: 'p1', user_id: 1, name: 'Launch', guide: '', public: false, archived: false,

@@ -331,18 +331,23 @@ class TestDocNoteTools:
             assert name in TOOL_CALL_HANDLERS
             assert name not in DIRECT_TOOL_HANDLERS
 
-    def test_public_dispatch_admits_them(self, tmp_path, monkeypatch):
-        # Past the public allowlist; the doc_notes gate (closed in a fresh
-        # gates file) answers, not the public reject.
-        import config.feature_gates as fg
+    def test_public_dispatch_admits_them(self, monkeypatch):
+        # Past the public allowlist: both handlers are invoked rather than
+        # rejected by the public-project allowlist.
+        called = []
 
-        monkeypatch.setattr(fg, "FEATURE_GATES_FILE", tmp_path / "feature_gates.json")
+        async def _ok(ctx, args):
+            called.append(args)
+            return json.dumps({"admitted": True})
+
         for name in _DOC_NOTE_TOOLS:
+            monkeypatch.setitem(TOOL_CALL_HANDLERS, name, _ok)
             result, _ = _dispatch(
                 "tool_call", {"tool_name": name, "arguments": {"doc_id": "d"}},
                 is_public=True,
             )
-            assert json.loads(result)["error"] == "doc_notes_disabled"
+            assert json.loads(result) == {"admitted": True}
+        assert len(called) == len(_DOC_NOTE_TOOLS)
 
     def test_is_routine_reaches_the_context(self, monkeypatch):
         contexts = []

@@ -517,13 +517,6 @@ describe('DocNotesPanel', () => {
     it.each([
       ['the hook is disabled', { enabled: false, notes: null }],
       ['the doc is not found', { notes: null, notFound: true }],
-      [
-        'the notes are refused with doc_notes_disabled',
-        {
-          notes: null,
-          error: new ApiClientError('Doc notes are not available', 403, 'doc_notes_disabled'),
-        },
-      ],
     ] as [string, Partial<DocNotesView>][])('renders nothing when %s', (_label, overrides) => {
       const view = makeView(overrides);
       expect(docNotesPanelShown(view)).toBe(false);

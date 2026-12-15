@@ -36,7 +36,7 @@ DEFAULT_WORD_BUDGET = 6000
 OVER_BUDGET_CEILINGS = {
     "docs/architecture/action-requests.md": 10433,
     "docs/architecture/database.md": 10480,
-    "docs/architecture/quest-docs.md": 8389,
+    "docs/architecture/quest-docs.md": 8202,
     "docs/architecture/realtime.md": 7297,
     "docs/architecture/llm-providers.md": 7500,
     "docs/architecture/skill-library.md": 6894,

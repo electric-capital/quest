@@ -142,11 +142,11 @@ export interface DocNotesPanelProps {
 }
 
 /**
- * Whether DocNotesPanel renders anything for this view: the hook is enabled,
- * the doc was not 404, and the notes were not refused with doc_notes_disabled.
+ * Whether DocNotesPanel renders anything for this view: the hook is enabled
+ * and the doc was not 404.
  */
 export function docNotesPanelShown(view: DocNotesView): boolean {
-  return view.enabled && !view.notFound && view.error?.errorCode !== 'doc_notes_disabled';
+  return view.enabled && !view.notFound;
 }
 
 /** Characters as the server counts them: code points of the trimmed text. */

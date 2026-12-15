@@ -93,7 +93,6 @@ from chat.docs import edit_routes
 from chat.docs import routes as doc_routes
 from chat.docs import service as doc_service
 from chat.docs.access import DocAccess
-from chat.docs.constants import doc_notes_disabled_message
 from chat.docs.note_payloads import (
     STALE_INSTRUCTIONS_SAVE_MESSAGE,
     label_user_ids,
@@ -101,7 +100,6 @@ from chat.docs.note_payloads import (
     public_memory,
     stale_instructions_response,
 )
-from config.feature_gates import doc_notes_enabled_for
 from db import doc_memory_store, doc_store, user_store
 from db.doc_memory_store import (
     DuplicateMemoryError,
@@ -134,13 +132,6 @@ class DocMemoryRequest(BaseModel):
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _require_notes_enabled(user: dict) -> None:
-    """403 ``doc_notes_disabled`` unless the ``doc_notes`` gate (which
-    requires ``docs``) is open for this user."""
-    if not doc_notes_enabled_for(user.get("email") or ""):
-        raise note_error(403, "doc_notes_disabled", doc_notes_disabled_message())
 
 
 def _memory_not_found():
@@ -235,7 +226,6 @@ async def get_doc_notes(
     user: dict = Depends(get_current_user_cookie_or_apikey_checked),
 ):
     """The doc's instructions and every memory (any viewer)."""
-    _require_notes_enabled(user)
     doc, access = await doc_routes._get_doc_for_ui(user, doc_id)
     return await _notes_payload(user, doc_id, doc, access)
 
@@ -249,7 +239,6 @@ async def save_doc_instructions(
     """Save the instructions (owner only) against the
     ``expected_instructions_version`` the editor started from. Returns the
     notes payload."""
-    _require_notes_enabled(user)
     doc, access = await doc_routes._get_doc_for_ui(user, doc_id)
     doc_routes._require_owner(user, doc, "change its instructions")
     body = body or SaveInstructionsRequest()
@@ -282,7 +271,6 @@ async def add_doc_memory(
     user: dict = Depends(get_current_user_cookie_or_apikey_checked),
 ):
     """Add a memory (owner or write share). Returns it, 201."""
-    _require_notes_enabled(user)
     doc, access = await doc_routes._get_doc_for_ui(user, doc_id)
     edit_routes._require_can_edit(access)
     body = body or DocMemoryRequest()
@@ -311,7 +299,6 @@ async def update_doc_memory(
 ):
     """Replace a memory's text (owner or write share); last write wins.
     Returns the memory."""
-    _require_notes_enabled(user)
     doc, access = await doc_routes._get_doc_for_ui(user, doc_id)
     edit_routes._require_can_edit(access)
     body = body or DocMemoryRequest()
@@ -342,7 +329,6 @@ async def delete_doc_memory(
     user: dict = Depends(get_current_user_cookie_or_apikey_checked),
 ):
     """Delete a memory (owner or write share)."""
-    _require_notes_enabled(user)
     doc, access = await doc_routes._get_doc_for_ui(user, doc_id)
     edit_routes._require_can_edit(access)
     if not await doc_memory_store.delete_doc_memory(doc["id"], memory_id):

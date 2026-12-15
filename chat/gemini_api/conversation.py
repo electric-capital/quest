@@ -826,18 +826,10 @@ async def run_conversation_turn(
             # user's real API key), no skills, no memory instructions, no
             # system-skills enumeration, no connector docs.
             from chat.browser_sessions import BROWSER_SERVICE_KEY
-            from chat.docs.constants import DOC_NOTES_SERVICE_KEY, DOCS_SERVICE_KEY
             from chat.gemini_api.system_prompt import (
                 get_public_project_system_prompt,
             )
-            from chat.tables.constants import TABLES_SERVICE_KEY
-            from config.feature_gates import (
-                browser_enabled_for, doc_notes_enabled_for, docs_enabled_for,
-                tables_enabled_for,
-            )
-            docs_enabled = docs_enabled_for(user["email"])
-            doc_notes_enabled = doc_notes_enabled_for(user["email"])
-            tables_enabled = tables_enabled_for(user["email"])
+            from config.feature_gates import browser_enabled_for
             browser_enabled = browser_enabled_for(user["email"])
             project_db_enabled = connected_services[PROJECT_DB_SERVICE_KEY]
             system_prompt = get_public_project_system_prompt(
@@ -845,13 +837,6 @@ async def run_conversation_turn(
                 user_email=user["email"],
                 project_guide=resolved_project_guide,
                 is_routine=bool(routine_id),
-                # The public prompt has no connected-services gating, so
-                # the Quest Docs, Quest Doc notes (which folds in the docs
-                # gate), Quest Tables and browser gates are passed
-                # explicitly.
-                docs_enabled=docs_enabled,
-                doc_notes_enabled=doc_notes_enabled,
-                tables_enabled=tables_enabled,
                 browser_enabled=browser_enabled,
                 project_db_enabled=project_db_enabled,
                 legacy_shared_workspace=legacy_shared_workspace,
@@ -859,9 +844,6 @@ async def run_conversation_turn(
                 project_memories_content=project_memories_content,
             )
             connected_services = {
-                DOCS_SERVICE_KEY: docs_enabled,
-                DOC_NOTES_SERVICE_KEY: docs_enabled and doc_notes_enabled,
-                TABLES_SERVICE_KEY: tables_enabled,
                 PROJECT_DB_SERVICE_KEY: project_db_enabled,
                 BROWSER_SERVICE_KEY: browser_enabled,
             }

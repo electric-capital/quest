@@ -115,7 +115,6 @@ from chat.tables.access import (
 from chat.tables.constants import (
     TABLE_SLOW_READ_LOG_S,
     table_not_found_message,
-    tables_disabled_message,
 )
 from chat.tables.schema import (
     Column,
@@ -124,7 +123,6 @@ from chat.tables.schema import (
     load_schema,
     parse_columns,
 )
-from config import feature_gates
 from db import table_store
 
 logger = logging.getLogger(__name__)
@@ -139,7 +137,6 @@ __all__ = [
     "StaleUpdate",
     "TableApprovalRequired",
     "TableDenied",
-    "TableDisabled",
     "TableError",
     "TableForbidden",
     "TableNotFound",
@@ -161,7 +158,6 @@ __all__ = [
     "preview_schema_change",
     "query_rows",
     "remove_share",
-    "require_enabled",
     "resolve",
     "rows_digest",
     "sample_rows",
@@ -194,13 +190,6 @@ class TableError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
-
-
-class TableDisabled(TableError):
-    """The ``tables`` feature gate is closed for the user."""
-
-    def __init__(self) -> None:
-        super().__init__("tables_disabled", tables_disabled_message())
 
 
 class TableNotFound(TableError):
@@ -353,13 +342,6 @@ def caller_for_ui(user: dict) -> Caller:
     """The caller of an HTTP route (``run_kind="ui"``)."""
     return Caller(user=user, conversation_id=None, project_id=None,
                   is_public=False, run_kind="ui")
-
-
-def require_enabled(caller: Caller) -> None:
-    """Raise :class:`TableDisabled` unless the tables gate is open for the user."""
-    email = (caller.user or {}).get("email") or ""
-    if not feature_gates.tables_enabled_for(email):
-        raise TableDisabled()
 
 
 # ---------------------------------------------------------------------------
@@ -596,7 +578,6 @@ async def get_visible_table(caller: Caller, table_id: str) -> tuple[dict, TableA
         TableDisabled, TableNotFound (missing OR hidden), TableError
         ``invalid_args`` (not a non-empty string).
     """
-    require_enabled(caller)
     return await _lookup(caller, table_id)
 
 
@@ -618,7 +599,6 @@ async def list_visible_tables(
     through the store's keyset cursor so hidden rows never eat into
     ``limit``. Payload shaping and limit clamping are the tool's job.
     """
-    require_enabled(caller)
     if scope is None:
         scope = "all"
     if scope not in TABLE_SCOPES:
@@ -693,7 +673,6 @@ async def _locked_read(caller: Caller, table_id: str, fn):
     at that moment); a read that succeeds but whose lock wait or file call
     passed ``TABLE_SLOW_READ_LOG_S`` logs ``slow read of <id>`` the same
     way. The exception propagates unchanged either way."""
-    require_enabled(caller)
     await _lookup(caller, table_id)  # hidden / missing never take a lock
     lock_requested = time.monotonic()
     async with _table_lock(table_id):
@@ -943,7 +922,6 @@ async def apply_row_write(
         StaleSchema, RowsChanged, TableError ``invalid_args``, FilterError,
         TableStorageError.
     """
-    require_enabled(caller)
     clean = _clean_row_params(op, params)
     if expected_schema_version is not None and (
         isinstance(expected_schema_version, bool)
@@ -1065,7 +1043,6 @@ async def preview_row_write(
         TableDisabled, TableNotFound (missing OR hidden), TableDenied,
         TableError ``invalid_args``, FilterError, TableStorageError.
     """
-    require_enabled(caller)
     clean = _clean_row_params(op, params)
     table, access = await _lookup(caller, table_id)
     _check_rows_not_denied(access)
@@ -1161,7 +1138,6 @@ async def preview_schema_change(
         (``rows_violate``, ``change_too_large``, ``schema_mismatch``,
         ``busy``).
     """
-    require_enabled(caller)
     if isinstance(expected_schema_version, bool) or not isinstance(expected_schema_version, int):
         raise TableError("invalid_args", "expected_schema_version must be an integer.")
     table, access = await _lookup(caller, table_id)
@@ -1248,7 +1224,6 @@ async def apply_schema_change(
         (``SchemaOperationError``), TableStorageError (``rows_violate``,
         ``change_too_large``, ``schema_mismatch``, ``busy``).
     """
-    require_enabled(caller)
     if isinstance(expected_schema_version, bool) or not isinstance(expected_schema_version, int):
         raise TableError("invalid_args", "expected_schema_version must be an integer.")
     table, access = await _lookup(caller, table_id)
@@ -1349,7 +1324,6 @@ async def apply_restore(
         ``busy``), TableError ``invalid_args`` (``change_id`` not an
         integer).
     """
-    require_enabled(caller)
     if isinstance(change_id, bool) or not isinstance(change_id, int):
         raise TableError("invalid_args", "change_id must be an integer.")
     table, access = await _lookup(caller, table_id)
@@ -1439,7 +1413,6 @@ async def create_table(
         ``autoproject_not_found``, ``mode_mismatch``, ``duplicate_title``, ``table_limit``,
         ``invalid_request``), ColumnSpecError, TableStorageError.
     """
-    require_enabled(caller)
     try:
         clean_title = table_store._validate_title(title)
         clean_description = table_store._validate_description(description)
@@ -1540,7 +1513,6 @@ async def delete_table(caller: Caller, table_id: str) -> dict:
     Raises:
         TableDisabled, TableNotFound (hidden/missing), TableForbidden.
     """
-    require_enabled(caller)
     table, _access = await _lookup(caller, table_id)
     if table["owner_id"] != caller.user["id"]:
         raise TableForbidden("Only the table's owner can delete it.")
@@ -1603,7 +1575,6 @@ async def update_metadata(
         TableError (``duplicate_title``, ``invalid_request``,
         ``invalid_args``).
     """
-    require_enabled(caller)
     table, _access = await _lookup(caller, table_id)
     owner_message = "Only the table's owner can change its settings."
     _require_owner(table, caller, owner_message)
@@ -1668,7 +1639,6 @@ async def _editor_read(caller: Caller, table_id: str, fn):
     """:func:`_locked_read` for editors only: the editor check runs on the
     verdict outside the lock and again on the re-resolved one under it.
     ``fn(table_dir, columns, table)`` runs in a thread."""
-    require_enabled(caller)
     _require_ui(caller)
     _table, access = await _lookup(caller, table_id)
     _require_editor(access)
@@ -1699,7 +1669,6 @@ async def list_changes(
         TableDisabled, TableNotFound, TableForbidden, TableError
         ``invalid_args`` (also for a non-``ui`` caller), TableStorageError.
     """
-    require_enabled(caller)
     _check_int(limit, "limit")
     _check_int(before_id, "before_id", optional=True)
 
@@ -1721,7 +1690,6 @@ async def get_change(
         ``invalid_args`` (``change_id`` not an integer),
         ``revert.UnknownChangeError`` (``unknown_change``), TableStorageError.
     """
-    require_enabled(caller)
     _check_int(change_id, "change_id")
 
     def _run(table_dir: Path, _columns, _table: dict) -> dict:
@@ -1747,7 +1715,6 @@ async def get_change_entry(
     Raises:
         As :func:`get_change`.
     """
-    require_enabled(caller)
     _check_int(change_id, "change_id")
 
     def _run(table_dir: Path, _columns, _table: dict) -> tuple[dict, dict]:
@@ -1793,7 +1760,6 @@ async def export_table(
         TableDisabled, TableNotFound, TableForbidden, TableError
         ``invalid_args``, TableStorageError, ValueError (bad ``dest_dir``).
     """
-    require_enabled(caller)
     if fmt not in EXPORT_FORMATS:
         raise TableError("invalid_args", f"format must be one of: {', '.join(EXPORT_FORMATS)}.")
     if not isinstance(include_history, bool):
@@ -1871,7 +1837,6 @@ async def add_share(
         (``cannot_share_with_owner``, ``user_not_found``,
         ``invalid_request``).
     """
-    require_enabled(caller)
     table, _access = await _lookup(caller, table_id)
     _require_owner(table, caller, _SHARE_OWNER_MESSAGE)
 
@@ -1922,7 +1887,6 @@ async def remove_share(caller: Caller, table_id: str, share_id: int) -> dict:
         TableDisabled, TableNotFound, TableForbidden, TableError
         ``share_not_found`` (also for a non-integer id).
     """
-    require_enabled(caller)
     table, _access = await _lookup(caller, table_id)
     _require_owner(table, caller, _SHARE_OWNER_MESSAGE)
     if isinstance(share_id, bool) or not isinstance(share_id, int):

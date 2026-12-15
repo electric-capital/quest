@@ -58,7 +58,7 @@ The tool is only visible and available in project conversations. This is control
 
 2. **Handler guard**: `_handle_project_db_query()` in `chat/gemini_api/tool_handlers/project_db.py` returns a JSON error if `project_id` is `None`, preventing execution even if the LLM somehow invokes the tool in a standalone conversation.
 
-The `has_project` flag is set to `bool(project_id)` in both `conversation.py` (for top-level agents) and `sub_agent.py` (for sub-agents). When `has_project` is `True` and the project passes the [deprecation gate](#deprecation-gate), the system prompt also includes a "Project Database" paragraph (`_PROJECT_DB_PARAGRAPH`) telling the LLM the database already holds tables and how to query them; while Quest Tables is offered, it adds a note that marks the database as legacy and points new records at tables ([Quest Tables -- Prompting](quest-tables.md#prompting)).
+The `has_project` flag is set to `bool(project_id)` in both `conversation.py` (for top-level agents) and `sub_agent.py` (for sub-agents). When `has_project` is `True` and the project passes the [deprecation gate](#deprecation-gate), the system prompt also includes a "Project Database" paragraph (`_PROJECT_DB_PARAGRAPH`) telling the LLM the database already holds tables and how to query them, along with a note that marks the database as legacy and points new records at tables ([Quest Tables -- Prompting](quest-tables.md#prompting)).
 
 ## Deprecation Gate
 
@@ -73,7 +73,7 @@ Every surface follows the key:
 |---------|------|
 | `project_db_query` tool | `requires_service: PROJECT_DB_SERVICE_KEY` on its registry spec, so `tool_is_advertised()` leaves it out of the Dynamic Tools section; `_handle_project_db_query()` also refuses with `project_db_retired_message()` before touching the file, so a hallucinated or replayed call cannot create a database |
 | `system:project_db` skill | `requires=PROJECT_DB_SERVICE_KEY` besides `requires_project`; `load_skills` returns the retirement message for a project without legacy tables |
-| Prompt paragraph | `_project_db_open(connected_services)` in the standard and sub-agent prompts (a `None` map, the unknown caller context, shows everything, as `_tables_open()` does); the public prompt takes the gate as the explicit `project_db_enabled` flag and also drops the tool from its inlined list |
+| Prompt paragraph | `_project_db_open(connected_services)` in the standard and sub-agent prompts (a `None` map, the unknown caller context, shows everything); the public prompt takes the gate as the explicit `project_db_enabled` flag and also drops the tool from its inlined list |
 | Tables card | The right panel fetches the table list (`useLegacyProjectTables`) and renders the `ProjectTables` card only while the list is non-empty, or when the list failed to load so the error shows |
 
 The REST endpoints in `chat/project_db_routes.py` stay ungated: they only list, read and drop tables, and a project without a database already answers an empty list or 404.

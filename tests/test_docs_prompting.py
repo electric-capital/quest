@@ -2,21 +2,18 @@
 
 Covers:
 
-1. ``get_user_connected_services()`` carries the ``docs`` pseudo-key, which
-   follows the per-user Quest Docs feature gate (incl. the allowed-users
-   list); GET /me's ``has_any_service_connected`` ignores pseudo-keys.
-2. The ``system:quest_docs`` system skill: gated on the pseudo-key, content
+1. ``PSEUDO_SERVICE_KEYS`` and GET /me's ``has_any_service_connected``.
+2. The ``system:quest_docs`` system skill: always listed and loadable, content
    covers the seven tools and the ``write_doc`` handoff, and the generic
    action-request docs point at it.
-3. Prompt gating: the top-level Dynamic Tools section lists the seven doc
-   tools only while the gate is open; the read-only tiers (sub-agents,
-   cross-user subagents, inference API runs) never document the four write
-   tools but keep the reads.
+3. Prompt tiers: the top-level prompt lists the seven doc tools; the read-only
+   tiers (sub-agents, cross-user subagents, inference API runs) never document
+   the four write tools but keep the reads.
 4. POST /delete-account removes every doc directory the user owns (user and
    project docs), collected before the rows cascade away, best-effort per id.
 
-The public-project prompt's ``docs_enabled`` behavior is covered beside the
-rest of the public prompt in tests/test_public_projects.py.
+The public-project prompt's docs section is covered beside the rest of the
+public prompt in tests/test_public_projects.py.
 """
 
 import asyncio
@@ -28,8 +25,6 @@ from sqlalchemy.orm import Session
 
 import config.feature_gates as fg
 from tests.db_support import isolated_db_context
-from chat.docs.constants import DOC_NOTES_SERVICE_KEY, DOCS_SERVICE_KEY
-from chat.tables.constants import TABLES_SERVICE_KEY
 from tests.prompt_support import core_bullet, named_under_skill
 
 DOC_TOOLS = (
@@ -83,79 +78,16 @@ def _connected(user):
 # ---------------------------------------------------------------------------
 
 
-class TestConnectedServicesDocsKey:
+class TestConnectedServicesPseudoKeys:
     def test_pseudo_key_constant(self):
         from api.instructions import PSEUDO_SERVICE_KEYS
         from chat.autoprojects.constants import AUTOPROJECTS_SERVICE_KEY
         from chat.browser_sessions import BROWSER_SERVICE_KEY
         from chat.project_db import PROJECT_DB_SERVICE_KEY
         assert PSEUDO_SERVICE_KEYS == frozenset({
-            DOCS_SERVICE_KEY, DOC_NOTES_SERVICE_KEY, TABLES_SERVICE_KEY,
             BROWSER_SERVICE_KEY, PROJECT_DB_SERVICE_KEY, AUTOPROJECTS_SERVICE_KEY,
         })
         assert AUTOPROJECTS_SERVICE_KEY == "autoprojects"
-        assert DOCS_SERVICE_KEY == "docs"
-        assert DOC_NOTES_SERVICE_KEY == "doc_notes"
-        assert TABLES_SERVICE_KEY == "tables"
-
-    def test_follows_gate(self, gates_file, no_plugins):
-        user = {"email": "u@example.com"}
-        assert _connected(user)[DOCS_SERVICE_KEY] is False
-        fg.set_feature_enabled(fg.FEATURE_DOCS, True)
-        assert _connected(user)[DOCS_SERVICE_KEY] is True
-        fg.set_feature_enabled(fg.FEATURE_DOCS, False)
-        assert _connected(user)[DOCS_SERVICE_KEY] is False
-
-    def test_follows_allowed_users(self, gates_file, no_plugins):
-        fg.set_feature_enabled(fg.FEATURE_DOCS, True)
-        fg.set_feature_allowed_users(fg.FEATURE_DOCS, ["ada@example.com"])
-        assert _connected({"email": "Ada@Example.com"})[DOCS_SERVICE_KEY] is True
-        assert _connected({"email": "bob@example.com"})[DOCS_SERVICE_KEY] is False
-        # No email at all never matches an allowed-users list.
-        assert _connected({})[DOCS_SERVICE_KEY] is False
-
-    def test_other_services_unaffected(self, gates_file, no_plugins):
-        fg.set_feature_enabled(fg.FEATURE_DOCS, True)
-        services = _connected({"email": "u@example.com", "airtable_token": "pat"})
-        assert services["airtable"] is True
-        assert services["google_services"] is False
-        assert services[DOCS_SERVICE_KEY] is True
-
-
-class TestConnectedServicesTablesKey:
-    def test_follows_gate(self, gates_file, no_plugins):
-        user = {"email": "u@example.com"}
-        assert _connected(user)[TABLES_SERVICE_KEY] is False
-        fg.set_feature_enabled(fg.FEATURE_TABLES, True)
-        assert _connected(user)[TABLES_SERVICE_KEY] is True
-        fg.set_feature_enabled(fg.FEATURE_TABLES, False)
-        assert _connected(user)[TABLES_SERVICE_KEY] is False
-
-    def test_follows_allowed_users(self, gates_file, no_plugins):
-        fg.set_feature_enabled(fg.FEATURE_TABLES, True)
-        fg.set_feature_allowed_users(fg.FEATURE_TABLES, ["ada@example.com"])
-        assert _connected({"email": "Ada@Example.com"})[TABLES_SERVICE_KEY] is True
-        assert _connected({"email": "bob@example.com"})[TABLES_SERVICE_KEY] is False
-        assert _connected({})[TABLES_SERVICE_KEY] is False
-
-    def test_independent_of_docs_gate(self, gates_file, no_plugins):
-        user = {"email": "u@example.com"}
-        fg.set_feature_enabled(fg.FEATURE_DOCS, True)
-        services = _connected(user)
-        assert services[DOCS_SERVICE_KEY] is True
-        assert services[TABLES_SERVICE_KEY] is False
-        fg.set_feature_enabled(fg.FEATURE_DOCS, False)
-        fg.set_feature_enabled(fg.FEATURE_TABLES, True)
-        services = _connected(user)
-        assert services[DOCS_SERVICE_KEY] is False
-        assert services[TABLES_SERVICE_KEY] is True
-
-    def test_tables_alone_is_not_a_connected_service(self, gates_file, no_plugins):
-        import chat.routes.user as user_routes
-        fg.set_feature_enabled(fg.FEATURE_TABLES, True)
-        user = {"email": "u@example.com", "name": "U"}
-        info = _run(user_routes.get_current_user_info(user=user))
-        assert info["has_any_service_connected"] is False
 
 
 class TestMeAggregate:
@@ -163,16 +95,13 @@ class TestMeAggregate:
         import chat.routes.user as user_routes
         return _run(user_routes.get_current_user_info(user=user))
 
-    def test_docs_alone_is_not_a_connected_service(self, gates_file, no_plugins):
-        fg.set_feature_enabled(fg.FEATURE_DOCS, True)
+    def test_no_connectors_means_false(self, gates_file, no_plugins):
         user = {"email": "u@example.com", "name": "U"}
-        assert _connected(user)[DOCS_SERVICE_KEY] is True
         info = self._me(user)
         assert info["has_any_service_connected"] is False
         assert info["google_services_connected"] is False
 
     def test_real_service_still_counts(self, gates_file, no_plugins):
-        fg.set_feature_enabled(fg.FEATURE_DOCS, True)
         info = self._me({"email": "u@example.com", "name": "U", "airtable_token": "pat"})
         assert info["has_any_service_connected"] is True
 
@@ -187,37 +116,25 @@ class TestQuestDocsSkill:
         from chat.system_skills import CATALOG
         skill = CATALOG["system:quest_docs"]
         assert skill.name == "Quest Docs"
-        assert skill.requires == DOCS_SERVICE_KEY
+        assert skill.requires is None
         assert skill.requires_project is False
         assert 0 < len(skill.description) <= 120
         # system:docs stays the Google Docs skill.
         assert CATALOG["system:docs"].name == "Google Docs"
 
-    def test_gated_on_docs_pseudo_key(self):
-        from chat.system_skills import list_system_skills
-        on = {s.id for s in list_system_skills({DOCS_SERVICE_KEY: True})}
-        off = {s.id for s in list_system_skills({DOCS_SERVICE_KEY: False})}
-        missing = {s.id for s in list_system_skills({})}
-        assert "system:quest_docs" in on
-        assert "system:quest_docs" not in off
-        assert "system:quest_docs" not in missing
-
-    def test_enumeration_and_load_follow_gate(self):
+    def test_always_listed_enumerated_and_loadable(self):
         from chat.system_skills import (
             build_system_skills_enumeration,
+            list_system_skills,
             load_system_skills,
         )
-        assert "system:quest_docs" in build_system_skills_enumeration({DOCS_SERVICE_KEY: True})
-        assert "system:quest_docs" not in build_system_skills_enumeration({DOCS_SERVICE_KEY: False})
+        assert "system:quest_docs" in {s.id for s in list_system_skills({})}
+        assert "system:quest_docs" in build_system_skills_enumeration({})
 
         [loaded] = load_system_skills(
-            ["system:quest_docs"], {DOCS_SERVICE_KEY: True}, BASE_URL, API_KEY,
+            ["system:quest_docs"], {}, BASE_URL, API_KEY,
         )
         assert "content" in loaded and "error" not in loaded
-        [refused] = load_system_skills(
-            ["system:quest_docs"], {DOCS_SERVICE_KEY: False}, BASE_URL, API_KEY,
-        )
-        assert "error" in refused and "content" not in refused
 
     def test_content_covers_tools_and_handoff(self):
         from chat.docs.access import (
@@ -290,33 +207,20 @@ class TestQuestDocsSkill:
 # ---------------------------------------------------------------------------
 
 
-class TestPromptGating:
+class TestPromptTiers:
     def test_helper_rosters(self):
         from chat.gemini_api.system_prompt import _doc_tool_names, _doc_write_tool_names
         assert _doc_tool_names() == frozenset(DOC_TOOLS)
         assert _doc_write_tool_names() == frozenset(WRITE_TOOLS)
 
-    @pytest.mark.parametrize("docs", [False, True])
-    def test_top_level_dynamic_tools_follow_pseudo_key(self, docs):
-        from chat.gemini_api.system_prompt import get_system_prompt
-        prompt = get_system_prompt(
-            API_KEY, base_url=BASE_URL,
-            connected_services={DOCS_SERVICE_KEY: docs},
-        )
-        for name in DOC_TOOLS:
-            assert _offered(prompt, name) is docs, name
-        assert ("system:quest_docs" in prompt) is docs
-
-    def test_top_level_end_to_end_with_gate(self, gates_file, no_plugins):
+    def test_top_level_always_offers_docs(self, gates_file, no_plugins):
         from chat.gemini_api.system_prompt import get_system_prompt
         user = {"email": "u@example.com"}
-        closed = get_system_prompt(API_KEY, connected_services=_connected(user))
-        assert not any(_offered(closed, n) for n in DOC_TOOLS)
-        fg.set_feature_enabled(fg.FEATURE_DOCS, True)
-        opened = get_system_prompt(API_KEY, connected_services=_connected(user))
-        assert all(_offered(opened, n) for n in DOC_TOOLS)
+        prompt = get_system_prompt(API_KEY, connected_services=_connected(user))
+        assert all(_offered(prompt, n) for n in DOC_TOOLS)
+        assert "system:quest_docs" in prompt
         # A capability, not a connector: the proxy preamble is unchanged.
-        assert "No API services are currently connected" in opened
+        assert "No API services are currently connected" in prompt
 
     @pytest.mark.parametrize("can_nest", [False, True])
     @pytest.mark.parametrize("has_project", [False, True])
@@ -324,7 +228,7 @@ class TestPromptGating:
         from chat.gemini_api.system_prompt import get_sub_agent_system_prompt
         prompt = get_sub_agent_system_prompt(
             "helper", API_KEY, base_url=BASE_URL,
-            connected_services={DOCS_SERVICE_KEY: True},
+            connected_services={},
             has_project=has_project, can_nest=can_nest,
         )
         for name in WRITE_TOOLS:
@@ -336,7 +240,7 @@ class TestPromptGating:
         from chat.gemini_api.system_prompt import get_user_subagent_system_prompt
         prompt = get_user_subagent_system_prompt(
             API_KEY, base_url=BASE_URL,
-            connected_services={DOCS_SERVICE_KEY: True},
+            connected_services={},
             target_user_email="t@example.com", caller_email="c@example.com",
         )
         for name in WRITE_TOOLS:
@@ -348,35 +252,18 @@ class TestPromptGating:
         from chat.gemini_api.system_prompt import get_inference_api_system_prompt
         prompt = get_inference_api_system_prompt(
             "", base_url=BASE_URL, user_email="u@example.com",
-            connected_services={DOCS_SERVICE_KEY: True},
+            connected_services={},
         )
         for name in WRITE_TOOLS:
             assert not _offered(prompt, name), name
         for name in READ_TOOLS:
             assert _offered(prompt, name), name
 
-    def test_read_only_tiers_hide_reads_when_gate_closed(self):
-        from chat.gemini_api.system_prompt import (
-            get_inference_api_system_prompt,
-            get_sub_agent_system_prompt,
-            get_user_subagent_system_prompt,
-        )
-        closed = {DOCS_SERVICE_KEY: False}
-        prompts = [
-            get_sub_agent_system_prompt("helper", API_KEY, connected_services=closed),
-            get_user_subagent_system_prompt(API_KEY, connected_services=closed),
-            get_inference_api_system_prompt("", connected_services=closed),
-        ]
-        for prompt in prompts:
-            for name in DOC_TOOLS:
-                assert not _offered(prompt, name), name
-            assert "system:quest_docs" not in prompt
-
     def test_public_prompt_documents_doc_tools_in_full(self):
-        # The public prompt has no load_skills, so the gate-open prompt
-        # carries the doc tools' full bullets rather than skill pointers.
+        # The public prompt has no load_skills, so it carries the doc tools'
+        # full bullets rather than skill pointers.
         from chat.gemini_api.system_prompt import get_public_project_system_prompt
-        prompt = get_public_project_system_prompt(docs_enabled=True)
+        prompt = get_public_project_system_prompt()
         for name in DOC_TOOLS:
             assert core_bullet(name) in prompt, name
         assert "system:" not in prompt
@@ -390,7 +277,7 @@ class TestPromptGating:
             desc = TOOL_CALL_REGISTRY[name]["description"]
             assert "built-in version history" in desc, name
             assert "unless the user asks for a separate doc" in desc, name
-        prompt = get_public_project_system_prompt(docs_enabled=True)
+        prompt = get_public_project_system_prompt()
         assert "built-in version history" in prompt
         assert "revise an existing doc in place" in prompt
         assert "create a separate doc only when the user asks for one" in prompt
@@ -516,25 +403,3 @@ class TestDeleteAccountSweep:
         assert (docs_dir / ids["alice_user_doc"]).exists()
         assert not (docs_dir / ids["alice_project_doc"]).exists()
         assert (docs_dir / ids["bob_doc"]).exists()
-
-
-def test_loading_quest_docs_skill_with_gate_closed_names_the_feature_gate():
-    """A closed docs gate is a feature gate, not a missing connector."""
-    from chat.docs.constants import docs_disabled_message
-    from chat.system_skills import load_system_skills
-
-    [result] = load_system_skills(
-        ["system:quest_docs"], {"docs": False}, "http://x", "key",
-    )
-    assert result["error"] == docs_disabled_message()
-    assert "Data Connections" not in result["error"]
-
-
-def test_plugin_id_docs_is_reserved():
-    """A plugin named after the connected-services pseudo-key is refused."""
-    from config.plugins import validate_plugin
-    from config.plugin_types import QuestPlugin
-
-    plugin = QuestPlugin(id="docs", label="Docs plugin")
-    with pytest.raises(ValueError, match="reserved"):
-        validate_plugin(plugin, set())

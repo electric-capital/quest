@@ -22,8 +22,6 @@ import {
   createProjectConversation,
   ApiClientError,
 } from '../api/client';
-import { DOCS_FEATURE } from '../api/docsApi';
-import { TABLES_FEATURE } from '../api/tablesApi';
 import { AUTOPROJECTS_FEATURE } from '../api/autoprojectsApi';
 import type { Conversation, Routine } from '../api/types';
 import { useAppConfig } from '../contexts/AppConfigContext';
@@ -124,14 +122,13 @@ export const Sidebar = React.memo(function Sidebar({
   const navigate = useNavigate();
 
   // Quest Docs: the user's latest docs on the main panel and the drilled
-  // project's in its panel, both only while the feature gate is open. The URL
-  // says which doc / All Docs view is showing (no NavigationContext state).
-  const docsEnabled = enabledFeatures.includes(DOCS_FEATURE);
-  const userDocs = useDocs({ limit: SIDEBAR_DOC_LIMIT, enabled: docsEnabled });
+  // project's in its panel. The URL says which doc / All Docs view is
+  // showing (no NavigationContext state).
+  const userDocs = useDocs({ limit: SIDEBAR_DOC_LIMIT });
   const projectDocs = useDocs({
     projectId: drilledProjectId,
     limit: SIDEBAR_DOC_LIMIT,
-    enabled: docsEnabled && drilledProjectId !== null,
+    enabled: drilledProjectId !== null,
   });
   const location = useLocation();
   const docsRoute = parseDocsRoute(location.pathname, location.search);
@@ -140,15 +137,13 @@ export const Sidebar = React.memo(function Sidebar({
   // undefined when no All Docs view is showing.
   const docsListProjectId = docsRoute?.kind === 'list' ? docsRoute.projectId : undefined;
 
-  // Quest Tables: the same pair of blocks (right under each Docs block),
-  // only while the `tables` feature gate is open; the URL says which table /
-  // All Tables view is showing.
-  const tablesEnabled = enabledFeatures.includes(TABLES_FEATURE);
-  const userTables = useTables({ limit: SIDEBAR_TABLE_LIMIT, enabled: tablesEnabled });
+  // Quest Tables: the same pair of blocks (right under each Docs block);
+  // the URL says which table / All Tables view is showing.
+  const userTables = useTables({ limit: SIDEBAR_TABLE_LIMIT });
   const projectTables = useTables({
     projectId: drilledProjectId,
     limit: SIDEBAR_TABLE_LIMIT,
-    enabled: tablesEnabled && drilledProjectId !== null,
+    enabled: drilledProjectId !== null,
   });
   const tablesRoute = parseTablesRoute(location.pathname, location.search);
   const activeTableId = tablesRoute?.kind === 'viewer' ? tablesRoute.tableId : null;
@@ -580,29 +575,25 @@ export const Sidebar = React.memo(function Sidebar({
               />
             )}
 
-            {docsEnabled && (
-              <DocsSection
-                docs={userDocs.docs}
-                loading={userDocs.loading}
-                error={userDocs.error}
-                activeDocId={activeDocId}
-                onOpenDoc={handleOpenDoc}
-                onOpenAll={() => handleOpenAllDocs(null)}
-                headerActive={docsListProjectId === null}
-              />
-            )}
+            <DocsSection
+              docs={userDocs.docs}
+              loading={userDocs.loading}
+              error={userDocs.error}
+              activeDocId={activeDocId}
+              onOpenDoc={handleOpenDoc}
+              onOpenAll={() => handleOpenAllDocs(null)}
+              headerActive={docsListProjectId === null}
+            />
 
-            {tablesEnabled && (
-              <TablesSection
-                tables={userTables.tables}
-                loading={userTables.loading}
-                error={userTables.error}
-                activeTableId={activeTableId}
-                onOpenTable={handleOpenTable}
-                onOpenAll={() => handleOpenAllTables(null)}
-                headerActive={tablesListProjectId === null}
-              />
-            )}
+            <TablesSection
+              tables={userTables.tables}
+              loading={userTables.loading}
+              error={userTables.error}
+              activeTableId={activeTableId}
+              onOpenTable={handleOpenTable}
+              onOpenAll={() => handleOpenAllTables(null)}
+              headerActive={tablesListProjectId === null}
+            />
 
             <ConversationsSection
               list={topLevel}
@@ -644,7 +635,6 @@ export const Sidebar = React.memo(function Sidebar({
                 onSelect={(id) => handleConversationClick(id, drilledProject.id)}
                 updateConversations={(updater) => projectConversations.update(drilledProject.id, updater)}
                 onArchived={handleArchived}
-                showDocs={docsEnabled}
                 docs={projectDocs.docs}
                 docsLoading={projectDocs.loading}
                 docsError={projectDocs.error}
@@ -652,7 +642,6 @@ export const Sidebar = React.memo(function Sidebar({
                 onOpenDoc={handleOpenDoc}
                 onOpenAllDocs={() => handleOpenAllDocs(drilledProject.id)}
                 docsHeaderActive={docsListProjectId === drilledProject.id}
-                showTables={tablesEnabled}
                 tables={projectTables.tables}
                 tablesLoading={projectTables.loading}
                 tablesError={projectTables.error}

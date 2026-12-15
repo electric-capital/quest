@@ -18,7 +18,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from chat.tables.constants import table_not_found_message, tables_disabled_message
+from chat.tables.constants import table_not_found_message
 from tests.test_table_service import (  # noqa: F401  (env is a fixture)
     env,
     events,
@@ -60,22 +60,6 @@ def unshare(env, table, share_id, who="alice"):
 
 
 class TestAccess:
-    def test_gate_first(self, env, monkeypatch):
-        table = make_table(env)
-        env.fg.set_feature_enabled(env.fg.FEATURE_TABLES, False)
-
-        async def boom(*_a, **_k):
-            raise AssertionError("DB touched with the gate closed")
-
-        monkeypatch.setattr(env.store, "get_table", boom)
-        for resp in (
-            share(env, table, {"user_email": "bob@example.com", "permission": "read"}),
-            unshare(env, table, 1),
-        ):
-            assert resp.status_code == 403
-            assert detail(resp) == {"error": "tables_disabled",
-                                    "message": tables_disabled_message()}
-
     @pytest.mark.parametrize("permission", ["read", "write"])
     def test_recipients_cannot_manage(self, env, permission):
         table = make_table(env, shares=[("bob", permission)])

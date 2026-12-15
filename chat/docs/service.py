@@ -29,13 +29,10 @@ Errors are raised as :class:`DocError` (model/user-facing message; tools
 wrap it as ``{"error": str(e)}``) or its structured subclasses:
 :class:`DocApprovalRequired` (the write needs a ``write_doc`` action
 request; carries the ``suggested_request`` payload the model forwards
-unchanged), :class:`DocNotesUnseen` (a model write refused once because
+unchanged), and :class:`DocNotesUnseen` (a model write refused once because
 the conversation has not seen the doc's current notes; carries the notes
-block and its text copy, and the refusal has recorded the delivery),
-:class:`DocDisabled` (the ``docs`` feature gate is closed for the user;
-raised before any DB work) and :class:`DocNotesDisabled` (the
-``doc_notes`` gate is closed for the caller; raised by the notes tool body
-before any DB work). :class:`DocRequestError` serves the UI routes.
+block and its text copy, and the refusal has recorded the delivery).
+:class:`DocRequestError` serves the UI routes.
 
 Invariants kept here:
 
@@ -105,8 +102,6 @@ from chat.docs.access import (
 )
 from chat.docs.constants import (
     doc_not_found_message,
-    doc_notes_disabled_message,
-    docs_disabled_message,
     user_doc_in_public_conversation_message,
     user_doc_mode_private_message,
 )
@@ -123,9 +118,7 @@ __all__ = [
     "WRITE_OPERATIONS",
     "Caller",
     "DocApprovalRequired",
-    "DocDisabled",
     "DocError",
-    "DocNotesDisabled",
     "DocNotesUnseen",
     "DocRequestError",
     "add_doc_image",
@@ -140,13 +133,11 @@ __all__ = [
     "load_notes",
     "mode_switch_refusal",
     "notes_counts",
-    "notes_enabled",
     "notes_seen",
     "preview_write_operation",
     "publish_notes_changed",
     "read_doc",
     "record_notes_delivery",
-    "require_enabled",
     "search_docs",
     "validate_doc_metadata",
 ]
@@ -220,17 +211,6 @@ class DocApprovalRequired(DocError):
         self.suggested_request = suggested_request
 
 
-class DocDisabled(DocError):
-    """The ``docs`` feature gate is closed for the user."""
-
-
-class DocNotesDisabled(DocError):
-    """The ``doc_notes`` feature gate is closed for the caller (which
-    includes Quest Docs being closed for them). ``str(e)`` is
-    ``doc_notes_disabled_message()``; the tools answer
-    ``{"error": "doc_notes_disabled", "message": ...}``."""
-
-
 class DocNotesUnseen(DocError):
     """A model write refused until the conversation has seen the doc's notes.
 
@@ -282,13 +262,6 @@ class Caller:
     is_public: bool
     run_kind: str
     autoproject_id: Optional[str] = None
-
-
-def require_enabled(caller: Caller) -> None:
-    """Raise :class:`DocDisabled` unless the docs gate is open for the user."""
-    email = (caller.user or {}).get("email") or ""
-    if not feature_gates.docs_enabled_for(email):
-        raise DocDisabled(docs_disabled_message())
 
 
 # ---------------------------------------------------------------------------
@@ -547,15 +520,6 @@ async def _finish_write(
 _READ_DOC_COUNTS_ONLY_RUN_KINDS = frozenset({"script", "ui"})
 
 
-def notes_enabled(caller: Caller) -> bool:
-    """Whether the ``doc_notes`` gate is open for the caller.
-
-    The one place the doc tools check that gate (invariant 6: closed means
-    every doc tool returns what it did before notes existed).
-    """
-    return feature_gates.doc_notes_enabled_for((caller.user or {}).get("email") or "")
-
-
 def notes_counts(doc: Mapping[str, Any]) -> dict:
     """The ``notes`` counts of a result row: ``{"has_instructions": bool,
     "memories": int}``, from a doc dict or the ``get_notes_state()`` dict.
@@ -717,12 +681,9 @@ async def list_doc_notes(
         part of it).
 
     Raises:
-        DocNotesDisabled: the ``doc_notes`` gate is closed for the caller.
         DocError: a bad ``memory_offset`` or ``doc_id``, or
             ``doc_not_found_message(doc_id)`` for a hidden or missing doc.
     """
-    if not notes_enabled(caller):
-        raise DocNotesDisabled(doc_notes_disabled_message())
     offset = _check_memory_offset(memory_offset)
     doc, access = await get_visible_doc(caller, doc_id)
     state, block = await load_notes(doc["id"], memory_offset=offset)
@@ -792,10 +753,8 @@ async def get_visible_doc(caller: Caller, doc_id: str) -> tuple[dict, DocAccess]
     """Return ``(doc, access)`` for a doc this caller may see.
 
     Raises:
-        DocDisabled: gate closed.
         DocError: ``doc_not_found_message(doc_id)`` for a missing OR hidden doc.
     """
-    require_enabled(caller)
     return await _get_visible_doc(caller, doc_id)
 
 
@@ -870,7 +829,7 @@ async def _visible_docs(
         before = (datetime.fromisoformat(last["updated_at"]), last["id"])
 
 
-def _list_row(doc: dict, access: DocAccess, *, with_notes: bool = False) -> dict:
+def _list_row(doc: dict, access: DocAccess) -> dict:
     row = {
         "id": doc["id"],
         "title": doc["title"],
@@ -887,8 +846,7 @@ def _list_row(doc: dict, access: DocAccess, *, with_notes: bool = False) -> dict
     }
     if doc.get("autoproject_id"):
         row["autoproject_id"] = doc["autoproject_id"]
-    if with_notes:
-        row["notes"] = notes_counts(doc)
+    row["notes"] = notes_counts(doc)
     return row
 
 
@@ -911,14 +869,12 @@ async def list_docs(
         Rows ``{id, title, description, mode, scope, project_id,
         content_size, asset_count, updated_at, shared, writable,
         write_note}``, ``autoproject_id`` on an AutoProject doc, plus ``notes`` (:func:`notes_counts`, never content)
-        last while the ``doc_notes`` gate is open for the caller.
+        last.
     """
-    require_enabled(caller)
     scope = _check_scope(scope)
     limit = _check_limit(limit, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT)
-    with_notes = notes_enabled(caller)
     return [
-        _list_row(doc, access, with_notes=with_notes)
+        _list_row(doc, access)
         for doc, access in await _visible_docs(caller, scope, limit)
     ]
 
@@ -958,17 +914,14 @@ async def search_docs(
 
     Returns:
         ``{"results": [{id, title, mode, scope, matches: [{line, snippet}],
-        notes?}], "truncated": bool}``, at most ``limit`` (1..50) results;
-        ``notes`` (:func:`notes_counts`, never content) comes last while
-        the ``doc_notes`` gate is open for the caller. Notes are never
+        notes}], "truncated": bool}``, at most ``limit`` (1..50) results;
+        ``notes`` (:func:`notes_counts`, never content) comes last. Notes are never
         searched.
     """
-    require_enabled(caller)
     if not isinstance(query, str) or not query.strip():
         raise DocError("query must be a non-empty string.")
     scope = _check_scope(scope)
     limit = _check_limit(limit, SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT)
-    with_notes = notes_enabled(caller)
 
     needle = query.strip()
     folded = needle.casefold()
@@ -1003,9 +956,8 @@ async def search_docs(
                 "mode": doc["mode"],
                 "scope": _scope(doc),
                 "matches": matches,
+                "notes": notes_counts(doc),
             }
-            if with_notes:
-                row["notes"] = notes_counts(doc)
             results.append(row)
     return {"results": results, "truncated": truncated}
 
@@ -1023,21 +975,19 @@ async def read_doc(
     ``truncated`` and a ``note`` telling the model to page. Records the doc
     in the conversation's read sidecar (the edit_doc prerequisite).
 
-    While the ``doc_notes`` gate is open for the caller, the result also
-    ends with ``notes`` (:func:`notes_counts`) and, when the notes are
-    delivered, ``doc_notes`` (the block of :func:`load_notes`, the current
-    state even when emptied). A recording run delivers when
+    The result also ends with ``notes`` (:func:`notes_counts`) and, when
+    the notes are delivered, ``doc_notes`` (the block of :func:`load_notes`,
+    the current state even when emptied). A recording run delivers when
     ``needs_delivery()`` holds for its seen record and then records the
     delivered versions; sub-agent and inference-API runs deliver whenever
     the doc has notes and record nothing; scripts get the counts only.
 
     Returns:
         ``{id, title, mode, scope, total_lines, content, shared, writable,
-        write_note, start_line, end_line, truncated, note?, notes?,
+        write_note, start_line, end_line, truncated, note?, notes,
         doc_notes?}`` (start/end are the returned range; 0/0 for an empty
         doc).
     """
-    require_enabled(caller)
     for name, value in (("start_line", start_line), ("end_line", end_line)):
         if value is not None and (
             isinstance(value, bool) or not isinstance(value, int) or value < 1
@@ -1100,20 +1050,19 @@ async def read_doc(
             f"{returned_end} of {total})."
         )
     delivered: Optional[dict] = None
-    if notes_enabled(caller):
-        result["notes"] = notes_counts(doc)
-        # Outside recording runs notes_seen() is None, so a sub-agent or
-        # inference-API read gets what a conversation with no record gets:
-        # the block whenever the doc has notes.
-        attach = (
-            caller.run_kind not in _READ_DOC_COUNTS_ONLY_RUN_KINDS
-            and doc_notes.needs_delivery(doc, notes_seen(caller, doc["id"]))
-        )
-        if attach:
-            state, block = await load_notes(doc["id"])
-            result["notes"] = _block_counts(block)
-            result["doc_notes"] = block
-            delivered = state
+    result["notes"] = notes_counts(doc)
+    # Outside recording runs notes_seen() is None, so a sub-agent or
+    # inference-API read gets what a conversation with no record gets:
+    # the block whenever the doc has notes.
+    attach = (
+        caller.run_kind not in _READ_DOC_COUNTS_ONLY_RUN_KINDS
+        and doc_notes.needs_delivery(doc, notes_seen(caller, doc["id"]))
+    )
+    if attach:
+        state, block = await load_notes(doc["id"])
+        result["notes"] = _block_counts(block)
+        result["doc_notes"] = block
+        delivered = state
     _record_read(caller, doc["id"])
     if delivered is not None:
         # Last step, no await before the return (record_notes_delivery).
@@ -1161,7 +1110,6 @@ async def create_doc(
         ``{id, title, mode, scope, project_id, content_size, updated_at}``,
         plus ``autoproject_id`` for an AutoProject doc.
     """
-    require_enabled(caller)
     if caller.run_kind not in _CREATE_RUN_KINDS:
         raise DocError(
             _CREATE_DENY_REASONS.get(
@@ -1241,8 +1189,7 @@ async def create_doc(
         raise
 
     _record_read(caller, doc["id"])
-    if notes_enabled(caller):
-        record_notes_delivery(caller, doc["id"], 0, 0)
+    record_notes_delivery(caller, doc["id"], 0, 0)
     events = _events()
     events.publish_doc_list_changed(doc["owner_id"])
     events.publish_doc_changed(doc["owner_id"], doc["id"], doc["updated_at"])
@@ -1350,7 +1297,6 @@ async def create_doc_from_ui(
         The store's doc dict (with ``shares: []``).
 
     Raises:
-        DocDisabled: gate closed.
         DocRequestError: ``invalid_title`` / ``invalid_description`` /
             ``invalid_mode`` / ``user_doc_mode_private`` /
             ``project_not_found`` / ``project_doc_mode_inherited`` /
@@ -1358,10 +1304,6 @@ async def create_doc_from_ui(
             ``invalid_request``.
         DocError: a storage failure laying out the directory.
     """
-    require_enabled(
-        Caller(user=user, conversation_id=None, project_id=None,
-               is_public=False, run_kind="ui")
-    )
     clean_title, clean_description = validate_doc_metadata(
         title if title is not None else "", description or "",
     )
@@ -1695,7 +1637,6 @@ async def _resolve_write(
     write_doc pre-card).
 
     Raises:
-        DocDisabled: the ``docs`` gate is closed.
         DocNotesUnseen: the notes refusal (not with ``bypass_approval``).
         DocError: bad params, hidden/missing doc, denied, unread, no
             conversation for add_image, or a moved instructions pin.
@@ -1703,7 +1644,6 @@ async def _resolve_write(
     """
     if notes_form not in _NOTES_FORMS:
         raise ValueError(f"Unknown notes_form: {notes_form!r}")
-    require_enabled(caller)
     clean = _normalize_write_params(operation, params)
     doc, access = await _get_visible_doc(caller, doc_id)
     if access.write == "denied":
@@ -1718,7 +1658,7 @@ async def _resolve_write(
             "add_doc_image copies a file from the conversation workspace, so "
             "it needs a conversation."
         )
-    if check_notes and notes_enabled(caller):
+    if check_notes:
         if bypass_approval:
             _check_pinned_instructions(doc, clean)
         else:

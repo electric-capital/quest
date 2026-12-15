@@ -183,13 +183,11 @@ def _build_prompt_for_kind(kind: str) -> str | None:
         return get_system_prompt("k", connected_services=None, has_project=True)
     if kind == "public":
         return get_public_project_system_prompt(
-            docs_enabled=True, doc_notes_enabled=True, tables_enabled=True,
             browser_enabled=True, project_db_enabled=True,
         )
     if kind == "public_routine":
         return get_public_project_system_prompt(
-            is_routine=True, docs_enabled=True, doc_notes_enabled=True,
-            tables_enabled=True, browser_enabled=True, project_db_enabled=True,
+            is_routine=True, browser_enabled=True, project_db_enabled=True,
         )
     if kind == "slack":
         return get_system_prompt("k", connected_services=None, has_project=True, is_slack=True)
@@ -282,12 +280,6 @@ class TestPromptDispatchAuthorizationMatrix:
             )
 
         if not expected_visible:
-            # Ensure even with doc_notes gate open, suggest_doc_note is still refused!
-            if tool_name == "suggest_doc_note":
-                import config.feature_gates as fg
-                monkeypatch.setattr(fg, "doc_notes_enabled_for", lambda _email: True)
-                monkeypatch.setattr(fg, "docs_enabled_for", lambda _email: True)
-
             res_str, _ = _run(_dispatch_tool_call(
                 app=None, provider=None, user={"id": 1, "email": "u@example.com"},
                 conversation_id="c1", timezone="UTC",

@@ -185,15 +185,6 @@ def execute_errors() -> Iterator[None]:
         raise RuntimeError(f"{_code(exc)}: {exc}") from None
 
 
-def _gate_caller(user: dict, project_id: str | None, conversation_id: str | None,
-                 run_kind: str) -> service.Caller:
-    # The gate reads only the user; no DB work.
-    return service.Caller(
-        user=user, conversation_id=conversation_id, project_id=project_id,
-        is_public=False, run_kind=run_kind,
-    )
-
-
 async def precard_caller(
     user: dict,
     project_id: str | None,
@@ -201,17 +192,14 @@ async def precard_caller(
     *,
     is_slack_origin: bool,
 ) -> service.Caller:
-    """The proposal's caller, gate first.
+    """The proposal's caller.
 
-    Checks the ``tables`` gate before any DB work (``tables_disabled``),
-    then derives ``is_public`` from the conversation's project (a missing
-    or foreign project refuses with ``project_not_found``). ``run_kind`` is
+    Derives ``is_public`` from the conversation's project (a missing or
+    foreign project refuses with ``project_not_found``). ``run_kind`` is
     ``"slack"`` for a Slack-driven run, else ``"top_level"``. A proposal
     from an AutoProject run carries the run's ``autoproject_id``.
     """
     run_kind = "slack" if is_slack_origin else "top_level"
-    with precard_errors():
-        service.require_enabled(_gate_caller(user, project_id, conversation_id, run_kind))
     try:
         is_public = await project_is_public(user, project_id)
     except RuntimeError as exc:
@@ -230,12 +218,9 @@ async def execute_caller(
     (``run_kind="top_level"``), never a UI caller (invariant 1).
 
     Raises:
-        RuntimeError: ``tables_disabled: ...`` (gate closed, before any DB
-            work) or ``project_not_found: ...`` (the conversation's project
+        RuntimeError: ``project_not_found: ...`` (the conversation's project
             row is gone or not the user's).
     """
-    with execute_errors():
-        service.require_enabled(_gate_caller(user, project_id, conversation_id, "top_level"))
     try:
         is_public = await project_is_public(user, project_id)
     except RuntimeError as exc:

@@ -23,7 +23,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from chat.tables import service
-from chat.tables.constants import table_not_found_message, tables_disabled_message
+from chat.tables.constants import table_not_found_message
 from tests.test_table_service import (  # noqa: F401  (env is a fixture)
     COLUMNS,
     _run,
@@ -72,47 +72,10 @@ def not_found_body(table_id):
 # ---------------------------------------------------------------------------
 
 
-class TestAuthAndGate:
+class TestAuth:
     def test_anonymous_401(self, env):
         resp = client(env, None).get("/app/api/tables")
         assert resp.status_code == 401
-
-    def test_every_route_403s_before_db_work(self, env, monkeypatch):
-        table = make_table(env)
-        env.fg.set_feature_enabled(env.fg.FEATURE_TABLES, False)
-
-        async def boom(*_a, **_k):
-            raise AssertionError("DB touched with the gate closed")
-
-        from db import project_store
-        monkeypatch.setattr(env.store, "get_table", boom)
-        monkeypatch.setattr(env.store, "list_accessible_tables", boom)
-        monkeypatch.setattr(env.store, "list_tables_shared_with", boom)
-        monkeypatch.setattr(project_store, "get_project", boom)
-        c = client(env)
-        t = table["id"]
-        calls = [
-            ("get", "/app/api/tables", None),
-            ("get", f"/app/api/tables?project_id={env.private_project}", None),
-            ("get", "/app/api/tables?shared=true", None),
-            ("post", "/app/api/tables", {"title": "New", "columns": COLUMNS,
-                                         "project_id": env.private_project}),
-            ("get", f"/app/api/tables/{t}", None),
-            ("put", f"/app/api/tables/{t}", {"title": "Renamed"}),
-            ("put", f"/app/api/tables/{t}/schema",
-             {"operations": [], "expected_schema_version": 1}),
-            ("get", f"/app/api/tables/{t}/rows", None),
-            ("delete", f"/app/api/tables/{t}", None),
-        ]
-        for method, url, payload in calls:
-            kwargs = {"json": payload} if payload is not None else {}
-            resp = c.request(method.upper(), url, **kwargs)
-            assert resp.status_code == 403, (method, url)
-            assert detail(resp) == {
-                "error": "tables_disabled", "message": tables_disabled_message(),
-            }
-        assert env.published == []
-        assert table_dir(env, table).exists()
 
 
 # ---------------------------------------------------------------------------
@@ -723,7 +686,6 @@ def test_raise_table_error_statuses(caplog):
     from chat.tables.revert import UnknownChangeError
 
     cases = [
-        (service.TableDisabled(), 403),
         (service.TableForbidden("no"), 403),
         (service.TableDenied("no"), 403),
         (service.TableError("project_not_found", "x"), 404),

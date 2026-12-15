@@ -81,7 +81,6 @@ from chat.gemini_api.tool_handlers import (
     _handle_add_doc_image,
     _handle_list_doc_notes,
     _handle_suggest_doc_note,
-    _doc_notes_closed_result,
     _suggest_doc_note_not_available_result,
 )
 from chat.gemini_api.tool_handlers import autoproject_runs as autoproject_runs_handlers
@@ -750,14 +749,10 @@ async def _tool_list_doc_notes(ctx: ToolContext, args: dict) -> str:
 
 async def _tool_suggest_doc_note(ctx: ToolContext, args: dict) -> str:
     # The suggest_project_memory backstop for doc notes, with routine runs
-    # refused too. Order: the doc_notes gate first (closed reads the same
-    # for every run kind), then the run kind, then the handler. Slack and
-    # public-project conversations may suggest: the access rule decides
-    # which docs, and every suggestion waits for the user's accept.
+    # refused too. Slack and public-project conversations may suggest: the
+    # access rule decides which docs, and every suggestion waits for the
+    # user's accept.
     caller = _doc_caller(ctx)
-    closed = _doc_notes_closed_result(caller)
-    if closed is not None:
-        return closed
     if not _may_suggest_doc_notes(ctx):
         return _suggest_doc_note_not_available_result()
     return await _handle_suggest_doc_note(caller, args)

@@ -48,13 +48,12 @@ from chat.docs.access import (
     DENY_SUB_AGENT,
     DENY_USER_SUBAGENT,
 )
-from chat.docs.constants import doc_not_found_message, docs_disabled_message
+from chat.docs.constants import doc_not_found_message
 from chat.docs.service import (
     APPROVAL_REQUIRED_BY_OWNER_MESSAGE,
     APPROVAL_REQUIRED_MESSAGE,
     Caller,
     DocApprovalRequired,
-    DocDisabled,
     DocError,
 )
 
@@ -110,7 +109,6 @@ def docs_env(tmp_path, monkeypatch):
     from chat.realtime import bus
 
     monkeypatch.setattr(fg, "FEATURE_GATES_FILE", tmp_path / "feature_gates.json")
-    fg.set_feature_enabled(fg.FEATURE_DOCS, True)
 
     dirs = {name: tmp_path / name for name in ("chats", "projects", "docs")}
     for path in dirs.values():
@@ -1283,50 +1281,6 @@ class TestRunKinds:
 
 
 # ---------------------------------------------------------------------------
-# Feature gate
-# ---------------------------------------------------------------------------
-
-
-class TestGate:
-    def test_closed_gate_refuses_before_db(self, docs_env, monkeypatch):
-        doc = seed_doc(docs_env)
-        docs_env.fg.set_feature_enabled(docs_env.fg.FEATURE_DOCS, False)
-
-        async def _boom(*_a, **_k):
-            raise AssertionError("DB touched while the gate is closed")
-
-        for name in ("get_doc", "list_accessible_docs", "create_doc", "update_after_write"):
-            monkeypatch.setattr(docs_env.doc_store, name, _boom)
-        caller = make_caller(docs_env)
-        calls = [
-            svc().list_docs(caller),
-            svc().search_docs(caller, "x"),
-            svc().read_doc(caller, doc["id"]),
-            svc().get_visible_doc(caller, doc["id"]),
-            svc().create_doc(caller, "T", "x"),
-            svc().edit_doc(caller, doc["id"], "a", "b"),
-            svc().append_to_doc(caller, doc["id"], "x"),
-            svc().add_doc_image(caller, doc["id"], "a.png"),
-            svc().apply_write_operation(
-                caller, doc["id"], "append", {"content": "x"},
-                write_source="a", bypass_approval=True,
-            ),
-            svc().preview_write_operation(caller, doc["id"], "append", {"content": "x"}),
-        ]
-        for call in calls:
-            with pytest.raises(DocDisabled) as exc:
-                _run(call)
-            assert str(exc.value) == docs_disabled_message()
-
-    def test_per_user_allow_list(self, docs_env):
-        fg = docs_env.fg
-        fg.set_feature_allowed_users(fg.FEATURE_DOCS, ["Alice@example.com"])
-        assert _run(svc().list_docs(make_caller(docs_env))) == []
-        with pytest.raises(DocDisabled):
-            _run(svc().list_docs(make_caller(docs_env, who="bob")))
-
-
-# ---------------------------------------------------------------------------
 # list_docs / search_docs
 # ---------------------------------------------------------------------------
 
@@ -1341,7 +1295,7 @@ class TestListAndSearch:
         assert set(rows[0]) == {
             "id", "title", "description", "mode", "scope", "project_id",
             "content_size", "asset_count", "updated_at", "shared", "writable",
-            "write_note",
+            "write_note", "notes",
         }
         # The share roster itself is never exposed; only a flag.
         assert rows[0]["shared"] is True and rows[1]["shared"] is False

@@ -52,7 +52,6 @@ from chat.tables.routes import (
     _get_table_for_ui,
     _http_error,
     _raise_table_error,
-    _require_tables_enabled,
 )
 from chat.tables.schema import TableSchemaError
 
@@ -115,7 +114,6 @@ async def download_table(
     user: dict = Depends(get_current_user_cookie_or_apikey_checked),
 ):
     """Download the table as CSV or SQLite (module docstring)."""
-    _require_tables_enabled(user)
     table, access = await _get_table_for_ui(user, table_id)
     if download_format not in DOWNLOAD_FORMATS:
         raise _http_error(

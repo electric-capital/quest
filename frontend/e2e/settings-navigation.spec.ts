@@ -34,12 +34,3 @@ test('navigate inbox tabs, reload deep links, and return using browser history',
   await expect(page.getByRole('tab', { name: 'Other' })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByText('No new notifications.')).toBeVisible();
 });
-
-for (const feature of ['Docs', 'Tables']) {
-  test(`deny ${feature} deep links when the account lacks feature access`, async ({ signedIn: page }) => {
-    await page.goto(`/${feature.toLowerCase()}`);
-    await closeOnboarding(page);
-    await expect(page.getByRole('status')).toContainText(`Quest ${feature} is turned off for your account.`);
-    expect((await page.request.get(`/app/api/${feature.toLowerCase()}`)).status()).toBe(403);
-  });
-}

@@ -58,50 +58,6 @@ FEATURE_USER_SUBAGENTS = "user_subagents"
 # restricted to specific users (PER_USER_ACCESS_FEATURES).
 FEATURE_VOICE_INPUT = "voice_input"
 
-# Quest Docs (see docs/architecture/quest-docs.md): user- and project-owned
-# markdown documents that conversations read and write only through the
-# dedicated doc tools (list/search/read/create/edit/append/add image), with
-# one access rule (chat/docs/access.py) deciding per conversation whether a
-# write is free, needs a write_doc action request, or is refused. Closed for
-# a user = the doc tools and the system skill are hidden from the prompt
-# (connected-services pseudo-key "docs"), every doc tool returns the
-# structured ``docs_disabled`` error before touching the DB, and the
-# /app/api/docs routes 403. Nothing is deleted: the rows and files are
-# preserved, so reopening the gate restores them. Access can be restricted
-# to specific users (PER_USER_ACCESS_FEATURES).
-FEATURE_DOCS = "docs"
-
-# Quest Doc notes (see docs/architecture/doc-notes.md): per-doc instructions
-# and memories kept beside a Quest Doc's body. The doc tools deliver them
-# the first time a conversation touches a doc (read_doc attaches them, the
-# first write refuses once with them), and models only suggest changes,
-# each reviewed by a person. Requires Quest Docs (FEATURE_REQUIRES): open
-# for a user only while FEATURE_DOCS is also open for them, and always
-# evaluated for the caller, never for the doc's owner. Closed for a user =
-# every doc tool returns exactly what it returns without notes (no block,
-# no counts, no refusal), the notes tools and the system skill are hidden
-# from the prompt (connected-services pseudo-key "doc_notes") and refuse
-# with ``doc_notes_disabled``, the notes routes 403 and the Notes panel is
-# hidden. Suggestions already filed stay reviewable. Nothing is deleted:
-# reopening the gate restores everything. Access can be restricted to
-# specific users (PER_USER_ACCESS_FEATURES).
-FEATURE_DOC_NOTES = "doc_notes"
-
-# Quest Tables (see spec issue #110): user- and project-owned typed tables
-# stored one SQLite file per table (``<data_dir>/tables/<id>/table.db``,
-# resolved only via ``ChatStorage.get_table_dir``) that conversations read
-# and write only through the dedicated table tools. Schema changes
-# (create_table / change_table_schema) always need a user-approved action
-# request or the UI; no model-facing tool mutates a schema. Closed for a
-# user = the table tools and the system skill are hidden from the prompt
-# (connected-services pseudo-key "tables"), every table tool returns the
-# structured ``tables_disabled`` error before touching the DB, the
-# /app/api/tables routes 403 and the sidebar section is hidden. Nothing is
-# deleted: the rows and files are preserved, so reopening the gate restores
-# them. Access can be restricted to specific users
-# (PER_USER_ACCESS_FEATURES).
-FEATURE_TABLES = "tables"
-
 # Browser for public projects (see docs/architecture/public-browser.md):
 # conversations in public projects get the browser_* tools, which drive a
 # headless Chromium in a long-lived container per conversation with the
@@ -146,9 +102,6 @@ FEATURE_AUTOPROJECTS = "autoprojects"
 KNOWN_FEATURES = (
     FEATURE_USER_SUBAGENTS,
     FEATURE_VOICE_INPUT,
-    FEATURE_DOCS,
-    FEATURE_DOC_NOTES,
-    FEATURE_TABLES,
     FEATURE_BROWSER,
     FEATURE_DREAMING,
     FEATURE_AUTOPROJECTS,
@@ -160,9 +113,6 @@ KNOWN_FEATURES = (
 # ambiguous about which side it restricts.
 PER_USER_ACCESS_FEATURES = frozenset({
     FEATURE_VOICE_INPUT,
-    FEATURE_DOCS,
-    FEATURE_DOC_NOTES,
-    FEATURE_TABLES,
     FEATURE_BROWSER,
     FEATURE_DREAMING,
     FEATURE_AUTOPROJECTS,
@@ -176,9 +126,7 @@ PER_USER_ACCESS_FEATURES = frozenset({
 # independent: a dependent gate can be turned on while its prerequisite is
 # off, it just has no effect until the prerequisite opens, and its
 # FEATURE_LABELS description says what it requires.
-FEATURE_REQUIRES: dict[str, str] = {
-    FEATURE_DOC_NOTES: FEATURE_DOCS,
-}
+FEATURE_REQUIRES: dict[str, str] = {}
 
 # Human text for the admin Settings > Features section, keyed by feature.
 FEATURE_LABELS: dict[str, dict[str, str]] = {
@@ -200,40 +148,6 @@ FEATURE_LABELS: dict[str, dict[str, str]] = {
             "composer for the user to edit before sending. Requires a "
             "configured Gemini Vertex model. Access can be granted to all "
             "users or only to specific users."
-        ),
-    },
-    FEATURE_DOCS: {
-        "label": "Quest Docs",
-        "description": (
-            "Lets users keep markdown documents inside Quest that "
-            "conversations read and write through dedicated doc tools "
-            "(list, search, read, create, search/replace edit, append, add "
-            "image). Access can be granted to all users or only to specific "
-            "users. Turning it off hides the tools and the Docs API; nothing "
-            "is deleted."
-        ),
-    },
-    FEATURE_DOC_NOTES: {
-        "label": "Quest Doc notes",
-        "description": (
-            "Lets each Quest Doc carry instructions and memories, edited in "
-            "a Notes panel beside the doc. Models receive them the first "
-            "time a conversation touches the doc and can only suggest "
-            "changes, which a person reviews. Requires Quest Docs: it has "
-            "no effect for a user while Quest Docs is off for them. Access "
-            "can be granted to all users or only to specific users. "
-            "Turning it off hides the notes; nothing is deleted."
-        ),
-    },
-    FEATURE_TABLES: {
-        "label": "Quest Tables",
-        "description": (
-            "Lets users keep typed tables inside Quest that conversations "
-            "read and write through dedicated table tools (list, query, "
-            "add, update and delete rows). Schema changes, including "
-            "creating a table, always need the user's approval. Access can "
-            "be granted to all users or only to specific users. Turning it "
-            "off hides the tools and the Tables API; nothing is deleted."
         ),
     },
     FEATURE_BROWSER: {
@@ -283,40 +197,6 @@ def dreaming_enabled_for(user_email: str) -> bool:
     dreaming daemon's per-user check and the admin run-now endpoint.
     """
     return is_feature_enabled_for_user(FEATURE_DREAMING, user_email)
-
-
-def docs_enabled_for(user_email: str) -> bool:
-    """Whether Quest Docs is on for this user.
-
-    Convenience wrapper over :func:`is_feature_enabled_for_user` for the
-    doc enforcement points (the doc service behind the tools and routes,
-    the write_doc action request, the connected-services prompt gating).
-    """
-    return is_feature_enabled_for_user(FEATURE_DOCS, user_email)
-
-
-def doc_notes_enabled_for(user_email: str) -> bool:
-    """Whether Quest Doc notes are on for this user.
-
-    True only while Quest Docs is also on for the same user: the gate
-    requires ``docs`` (:data:`FEATURE_REQUIRES`), which
-    :func:`is_feature_enabled_for_user` applies. Convenience wrapper for
-    the doc-notes enforcement points (the notes block, counts and write
-    refusal in the doc tools, the notes tools and routes, the
-    connected-services prompt gating). Callers pass the caller's email,
-    never the doc owner's: the gate is evaluated per caller.
-    """
-    return is_feature_enabled_for_user(FEATURE_DOC_NOTES, user_email)
-
-
-def tables_enabled_for(user_email: str) -> bool:
-    """Whether Quest Tables is on for this user.
-
-    Convenience wrapper over :func:`is_feature_enabled_for_user` for the
-    table enforcement points (the table tools and routes, the table action
-    requests, the connected-services prompt gating).
-    """
-    return is_feature_enabled_for_user(FEATURE_TABLES, user_email)
 
 
 def browser_enabled_for(user_email: str) -> bool:

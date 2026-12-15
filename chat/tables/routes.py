@@ -129,12 +129,11 @@ from chat.tables.access import TableAccess, effective_share, resolve_table_acces
 from chat.tables.constants import (
     TABLE_GRID_MAX_LIMIT,
     table_not_found_message,
-    tables_disabled_message,
 )
 from chat.tables.schema import TableSchemaError
 from chat.tables.schema_ops import SchemaOperationError
 from chat.autoprojects.constants import autoproject_not_found_message
-from config.feature_gates import autoprojects_enabled_for, tables_enabled_for
+from config.feature_gates import autoprojects_enabled_for
 from db import (
     action_request_store,
     autoproject_store,
@@ -152,7 +151,6 @@ router = APIRouter(
 
 # Error code -> HTTP status; anything absent is a 400.
 _ERROR_STATUS = {
-    "tables_disabled": 403,
     "forbidden": 403,
     "denied": 403,
     "table_not_found": 404,
@@ -216,12 +214,6 @@ def _http_error(status_code: int, code: str, message: str, **extra) -> HTTPExcep
     return HTTPException(
         status_code=status_code, detail={"error": code, "message": message, **extra},
     )
-
-
-def _require_tables_enabled(user: dict) -> None:
-    """403 ``tables_disabled`` unless the tables gate is open for this user."""
-    if not tables_enabled_for(user.get("email") or ""):
-        raise _http_error(403, "tables_disabled", tables_disabled_message())
 
 
 def _ui_access(user: dict, table: dict) -> TableAccess:
@@ -296,8 +288,6 @@ async def _get_table_for_ui(user: dict, table_id: str) -> tuple[dict, TableAcces
     404 ``table_not_found`` (missing, hidden and malformed ids alike)."""
     try:
         return await service.get_visible_table(service.caller_for_ui(user), table_id)
-    except service.TableDisabled:
-        raise _http_error(403, "tables_disabled", tables_disabled_message())
     except service.TableError:
         raise _table_not_found(table_id)
 
@@ -613,7 +603,6 @@ async def list_ui_tables(
     user: dict = Depends(get_current_user_cookie_or_apikey_checked),
 ):
     """List tables, newest-updated first (module docstring, ``GET /tables``)."""
-    _require_tables_enabled(user)
     project_id = project_id or None
     autoproject_id = autoproject_id or None
     if shared and (project_id is not None or autoproject_id is not None):
@@ -654,7 +643,6 @@ async def create_ui_table(
     (with ``column`` / ``field``), ``invalid_request``, ``table_limit``; 404
     ``project_not_found`` / ``autoproject_not_found``; 409
     ``duplicate_title``. Returns the detail (201)."""
-    _require_tables_enabled(user)
     project_id = None if body.project_id in (None, "") else body.project_id
     if project_id is not None:
         if not isinstance(project_id, str):
@@ -701,7 +689,6 @@ async def get_ui_table(
     """The detail shape plus ``last_write_conversation`` (``{id, title,
     project_id}`` of a ``conversation:<id>`` last write the caller can see,
     else null)."""
-    _require_tables_enabled(user)
     table, access = await _get_table_for_ui(user, table_id)
     row = await _ui_detail(user, table, access)
     # Shared with the docs viewer footer (generic over a row's source).
@@ -720,7 +707,6 @@ async def update_ui_table(
     """Rename / describe / flip ``require_approval`` (owner only). Flat 409
     ``stale_update`` with ``current``; 409 ``duplicate_title``; 400
     ``invalid_request``. Returns the detail."""
-    _require_tables_enabled(user)
     table, _access = await _get_table_for_ui(user, table_id)
     _require_owner(user, table, "change its settings")
     body = body or UpdateTableRequest()
@@ -761,7 +747,6 @@ async def change_ui_table_schema(
     the change released the table lock, so it may already reflect a later
     change (its ``schema_version`` can be past the one this change made).
     """
-    _require_tables_enabled(user)
     table, _access = await _get_table_for_ui(user, table_id)
     _require_owner(user, table, "change its columns")
     body = body or SchemaChangeRequest()
@@ -800,7 +785,6 @@ async def query_ui_table_rows(
     ``invalid_filter`` / ``invalid_sort`` and every DSL refusal is 400 with
     the FilterError payload ``{error, message, path}`` as ``detail``.
     """
-    _require_tables_enabled(user)
     filter_value = _parse_json_param(filter, "invalid_filter", "filter")
     sort_value = _parse_json_param(sort, "invalid_sort", "sort")
     limit_value = _parse_int_param(limit, "invalid_limit", "limit")
@@ -850,7 +834,6 @@ async def delete_ui_table(
     """Delete a table (owner only) under its lock: the row (shares go with
     it), the directory, then ``table_changed {updated_at: null}`` and
     ``table_list_changed`` to the audience. 204."""
-    _require_tables_enabled(user)
     table, _access = await _get_table_for_ui(user, table_id)
     _require_owner(user, table, "delete it")
     try:

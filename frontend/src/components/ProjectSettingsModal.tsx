@@ -19,7 +19,6 @@ import {
   ApiClientError,
 } from '../api/client';
 import type { Project } from '../api/types';
-import { useAuth } from '../contexts/AuthContext';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { ProjectSkillsSection } from './ProjectSkillsSection';
 import { ProjectDocSourcesSection } from './ProjectDocSourcesSection';
@@ -71,7 +70,6 @@ export function ProjectSettingsModal({
   onProjectDeleted,
 }: ProjectSettingsModalProps) {
   const isMobile = useIsMobile();
-  const { enabledFeatures } = useAuth();
   // Sidebar navigation state
   const [activeSection, setActiveSection] = useState<ProjectSettingsSection>('general');
   // Mobile two-tier nav: false shows the section list, true slides the active
@@ -289,13 +287,7 @@ export function ProjectSettingsModal({
         return projectId ? <ProjectSkillsSection projectId={projectId} /> : null;
 
       case 'docs':
-        return projectId ? (
-          <ProjectDocSourcesSection
-            projectId={projectId}
-            docsEnabled={enabledFeatures.includes('docs')}
-            tablesEnabled={enabledFeatures.includes('tables')}
-          />
-        ) : null;
+        return projectId ? <ProjectDocSourcesSection projectId={projectId} /> : null;
 
       case 'danger-zone':
         return (

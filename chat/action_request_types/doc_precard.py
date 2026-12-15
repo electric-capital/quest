@@ -190,8 +190,6 @@ async def doc_precard_check(
             # Pins the file the card showed: execute refuses a swapped file.
             "sha256": preview["image_sha256"],
         }
-    if doc_service.notes_enabled(caller):
-        # Pins the instructions the proposer's conversation was held to:
-        # execute refuses when they changed while the card sat open. Not
-        # injected with the gate closed, so the card stays as it was.
-        validated_params["instructions_version"] = doc["instructions_version"]
+    # Pins the instructions the proposer's conversation was held to:
+    # execute refuses when they changed while the card sat open.
+    validated_params["instructions_version"] = doc["instructions_version"]

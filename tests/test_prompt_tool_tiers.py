@@ -168,7 +168,6 @@ class TestPrompts:
 
     def test_public_prompt_inlines_every_offered_tool(self):
         prompt = get_public_project_system_prompt(
-            docs_enabled=True, doc_notes_enabled=True, tables_enabled=True,
             browser_enabled=True, project_db_enabled=True,
         )
         for name in PUBLIC_TOOL_CALL_ALLOWLIST - PROJECT_HIDDEN_WORKSPACE_TOOLS:
@@ -186,7 +185,7 @@ class TestPrompts:
             assert (f"`{skill_id}`" in prompt) is (skill_id in PUBLIC_SYSTEM_SKILLS), skill_id
 
     def test_public_prompt_without_public_skills_has_no_skill_machinery(self):
-        prompt = get_public_project_system_prompt(docs_enabled=True, tables_enabled=True)
+        prompt = get_public_project_system_prompt()
         assert "load_skills" not in prompt
         assert "System Skills" not in prompt
         assert "system:" not in prompt

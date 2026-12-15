@@ -21,7 +21,6 @@ from chat.tables import revert, service
 from chat.tables.service import (
     HISTORY_FORBIDDEN_MESSAGE,
     StaleUpdate,
-    TableDisabled,
     TableError,
     TableForbidden,
     TableNotFound,
@@ -69,28 +68,7 @@ def share(env, table, who, permission):
 # ---------------------------------------------------------------------------
 
 
-class TestGateAndVisibility:
-    def test_gate_closed_before_any_store_call(self, env, monkeypatch, tmp_path):
-        table = make_table(env)
-        env.fg.set_feature_enabled(env.fg.FEATURE_TABLES, False)
-
-        async def boom(*_a, **_k):
-            raise AssertionError("store touched with the gate closed")
-
-        for name in ("get_table", "update_table_metadata", "add_share", "remove_share"):
-            monkeypatch.setattr(env.store, name, boom)
-        calls = [
-            service.update_metadata(ui(env), table["id"], title="X"),
-            service.list_changes(ui(env), table["id"]),
-            service.get_change(ui(env), table["id"], 1),
-            service.export_table(ui(env), table["id"], fmt="csv", dest_dir=tmp_path),
-            service.add_share(ui(env), table["id"], user_id=uid(env, "bob"), permission="read"),
-            service.remove_share(ui(env), table["id"], 1),
-        ]
-        for call in calls:
-            with pytest.raises(TableDisabled):
-                _run(call)
-
+class TestVisibility:
     @staticmethod
     def _six_calls(env, caller, table_id, dest):
         return [

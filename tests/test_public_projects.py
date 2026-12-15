@@ -343,28 +343,18 @@ class TestPublicSystemPrompt:
             project_guide="Track BTC prices.", **kw,
         )
 
-    @pytest.mark.parametrize("docs_enabled", [False, True])
-    def test_no_proxy_preamble_or_api_key(self, docs_enabled):
-        p = self._prompt(docs_enabled=docs_enabled)
+    def test_no_proxy_preamble_or_api_key(self):
+        p = self._prompt()
         assert "Authorization" not in p
         assert "QUEST" not in p
         assert "curl_proxy" not in p
         assert "localhost" not in p
 
     @pytest.mark.parametrize("is_routine", [False, True])
-    @pytest.mark.parametrize("docs_enabled,doc_notes_enabled", [
-        (False, False), (True, False), (True, True),
-    ])
-    def test_no_internal_tool_docs(self, docs_enabled, doc_notes_enabled, is_routine):
+    def test_no_internal_tool_docs(self, is_routine):
         # Internal tool NAMES must not be documented as callable. (The
         # Boundaries block legitimately names Slack/email as unavailable.)
-        # Holds with the Quest Docs tools and paragraph present too, and
-        # with the doc-notes tools and the paragraph's notes line beside
-        # them, in a routine run as well.
-        p = self._prompt(
-            docs_enabled=docs_enabled, doc_notes_enabled=doc_notes_enabled,
-            is_routine=is_routine,
-        )
+        p = self._prompt(is_routine=is_routine)
         for term in (
             "memory_search", "authed_get", "authed_post", "load_skills",
             "system:", "agent_task(",
@@ -382,13 +372,10 @@ class TestPublicSystemPrompt:
                 continue
             assert term not in p, term
 
-    @pytest.mark.parametrize("tables_enabled", [False, True])
-    def test_create_action_request_documented_for_artifact_cards_only(self, tables_enabled):
+    def test_create_action_request_documented_for_artifact_cards_only(self):
         # The fourth tool is documented with the public-safe types only;
-        # the internal types never appear, with or without the Tables
-        # paragraph (which carries the create_table / change_table_schema
-        # examples).
-        p = self._prompt(docs_enabled=True, tables_enabled=tables_enabled)
+        # the internal types never appear.
+        p = self._prompt()
         assert "You have four tools available:" in p
         assert "4. **create_action_request(request_type, params, reasoning)**" in p
         for name in ("write_doc", "create_table", "change_table_schema", "write_table_rows"):
@@ -397,21 +384,15 @@ class TestPublicSystemPrompt:
                      "run_user_subagent", "upload_to_drive", "send_slack_message"):
             assert name not in p, name
         assert "cannot propose writes to external services" in p
-        assert ('create_action_request(request_type="create_table"' in p) is tables_enabled
-        assert ('create_action_request(request_type="change_table_schema"' in p) is tables_enabled
+        assert 'create_action_request(request_type="create_table"' in p
+        assert 'create_action_request(request_type="change_table_schema"' in p
         assert 'create_action_request(request_type="write_doc"' in p
 
     def test_keeps_identity_project_guide_and_public_tools(self):
-        # docs_enabled / doc_notes_enabled / tables_enabled /
-        # browser_enabled: every allowlisted tool, the doc, doc-notes, table
-        # and browser tools included, is documented (those are gated on the
-        # Quest Docs, Quest Doc notes, Quest Tables and browser gates).
+        # browser_enabled: browser tools are gated on the browser gate.
         # project_db_enabled: the legacy project database is offered only
         # to a project that already holds tables in it.
-        p = self._prompt(
-            docs_enabled=True, doc_notes_enabled=True, tables_enabled=True,
-            browser_enabled=True, project_db_enabled=True,
-        )
+        p = self._prompt(browser_enabled=True, project_db_enabled=True)
         assert "Ada" in p and "ada@example.com" in p
         assert "Track BTC prices." in p
         for name in sorted(PUBLIC_TOOL_CALL_ALLOWLIST):
@@ -419,24 +400,11 @@ class TestPublicSystemPrompt:
         assert "run_script" in p and "run_python" in p
         assert "internet" in p.lower()
 
-    def test_doc_tools_hidden_when_docs_gate_closed(self):
-        # Default (gate closed for the user): none of the seven doc tools,
-        # none of the doc-notes tools (their gate is closed by default too)
-        # and no Quest Docs paragraph; the rest of the allowlist stays.
+    def test_doc_tools_always_shown(self):
         p = self._prompt()
-        for name in (*_DOC_TOOLS, *sorted(_doc_note_tools())):
-            assert name not in p, name
-        assert "Quest Docs" not in p
-        for name in sorted(
-            PUBLIC_TOOL_CALL_ALLOWLIST - set(_DOC_TOOLS) - _doc_note_tools()
-            - _table_tools() - _browser_tools()
-            - {"project_db_query"}  # gated on project_db_enabled, default off
-        ):
-            assert name in p, name
-
-    def test_doc_tools_shown_when_docs_gate_open(self):
-        p = self._prompt(docs_enabled=True)
         for name in _DOC_TOOLS:
+            assert f"- **{name}**" in p, name
+        for name in sorted(_doc_note_tools()):
             assert f"- **{name}**" in p, name
         # The paragraph follows the Boundaries block and says this
         # conversation only sees and creates public docs.
@@ -453,26 +421,21 @@ class TestPublicSystemPrompt:
         assert "no doc's mode can be switched" in paragraph
 
     def test_doc_registry_roster_matches(self):
-        # The prompt derives the doc tools from the registry's
-        # requires_service key; pin that it finds exactly the seven. The
-        # two doc-notes tools have their own key and are allowlisted too:
-        # a public conversation reads and suggests notes on its project's
-        # public docs (tests/test_doc_notes_prompting.py covers the flag).
+        # The prompt derives the doc tools from the registry's skill;
+        # pin that it finds exactly the seven. The two doc-notes tools are
+        # allowlisted too: a public conversation reads and suggests notes on
+        # its project's public docs.
         from chat.gemini_api.system_prompt import _doc_tool_names
         assert _doc_tool_names() == frozenset(_DOC_TOOLS)
         assert set(_DOC_TOOLS) <= PUBLIC_TOOL_CALL_ALLOWLIST
         assert _doc_note_tools() == {"list_doc_notes", "suggest_doc_note"}
         assert _doc_note_tools() <= PUBLIC_TOOL_CALL_ALLOWLIST
 
-    def test_table_tools_follow_the_tables_gate(self):
-        # Hidden by default (gate closed), listed in full when open; the
-        # docs gate does not affect them.
-        closed = self._prompt(docs_enabled=True)
-        shown = self._prompt(tables_enabled=True)
+    def test_table_tools_always_shown(self):
+        shown = self._prompt()
         assert {"list_tables", "get_table", "query_rows"} <= _table_tools()
         assert _table_tools() <= PUBLIC_TOOL_CALL_ALLOWLIST
         for name in sorted(_table_tools()):
-            assert name not in closed, name
             assert f"- **{name}**" in shown, name
 
     def test_browser_skill_follows_the_browser_gate(self):
@@ -480,8 +443,8 @@ class TestPublicSystemPrompt:
         # no browser tool named anywhere. Gate open: a fifth tool
         # (load_skills) and a System Skills block naming system:browser
         # and its tools, which are never inlined as bullets; the Boundaries
-        # block and the other gates are unchanged.
-        closed = self._prompt(docs_enabled=True, tables_enabled=True)
+        # block and the other sections are unchanged.
+        closed = self._prompt()
         shown = self._prompt(browser_enabled=True)
         assert {"browser_navigate", "browser_click", "browser_screenshot"} <= _browser_tools()
         assert _browser_tools() <= PUBLIC_TOOL_CALL_ALLOWLIST
@@ -502,9 +465,9 @@ class TestPublicSystemPrompt:
         assert block.count("- `system:") == 1
         assert "**Boundaries (this is a public project):**" in shown
 
-    def test_routine_run_with_docs_enabled(self):
-        # is_routine and docs_enabled compose: naming tool out, docs in.
-        p = self._prompt(docs_enabled=True, is_routine=True)
+    def test_routine_run_includes_docs(self):
+        # is_routine leaves naming tool out, keeps docs in.
+        p = self._prompt(is_routine=True)
         assert "- **set_conversation_name**" not in p
         assert "- **append_to_doc**" in p
         assert "**Quest Docs:**" in p

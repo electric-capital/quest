@@ -17,10 +17,6 @@ import { useProjects } from '../contexts/ProjectsContext';
 
 interface ProjectDocSourcesSectionProps {
   projectId: string;
-  /** Whether the Quest Docs feature is on for this user (enabled_features). */
-  docsEnabled: boolean;
-  /** Whether the Quest Tables feature is on for this user (enabled_features). */
-  tablesEnabled: boolean;
 }
 
 function sameSet(a: string[], b: string[]): boolean {
@@ -31,8 +27,6 @@ function sameSet(a: string[], b: string[]): boolean {
 
 export function ProjectDocSourcesSection({
   projectId,
-  docsEnabled,
-  tablesEnabled,
 }: ProjectDocSourcesSectionProps) {
   const { projects } = useProjects();
   const [saved, setSaved] = useState<string[] | null>(null);
@@ -113,22 +107,6 @@ export function ProjectDocSourcesSection({
         never change them, and public projects never see this project's docs
         or tables.
       </p>
-      {!docsEnabled && !tablesEnabled ? (
-        <div className="project-settings-public-note">
-          Quest Docs and Quest Tables are turned off for your account, so these
-          settings have no effect until one of them is enabled.
-        </div>
-      ) : !docsEnabled ? (
-        <div className="project-settings-public-note">
-          Quest Docs is turned off for your account, so this setting only
-          affects tables until it is enabled.
-        </div>
-      ) : !tablesEnabled ? (
-        <div className="project-settings-public-note">
-          Quest Tables is turned off for your account, so this setting only
-          affects docs until it is enabled.
-        </div>
-      ) : null}
       {error && <div className="project-settings-error">{error}</div>}
       {saved === null && !error ? (
         <div className="project-settings-loading">Loading project access...</div>

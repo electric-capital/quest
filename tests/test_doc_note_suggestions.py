@@ -101,11 +101,9 @@ from chat.docs.constants import (
     DOC_NOTE_MAX_PENDING_PER_CONVERSATION,
     DOC_NOTE_MAX_PENDING_PER_DOC,
     doc_not_found_message,
-    doc_notes_disabled_message,
-    docs_disabled_message,
 )
 from chat.docs.note_suggestions import NoteSuggestionError
-from chat.docs.service import Caller, DocDisabled, DocError, DocNotesUnseen
+from chat.docs.service import Caller, DocError, DocNotesUnseen
 from db import doc_memory_store
 from db import doc_note_suggestion_store as store
 from tests.test_docs_prompting import (  # noqa: F401  (account_env is a fixture)
@@ -157,10 +155,8 @@ def _run(coro):
 
 @pytest.fixture()
 def env(request):
-    """``docs_env`` with the ``doc_notes`` gate open for everyone."""
-    e = request.getfixturevalue("docs_env")
-    e.fg.set_feature_enabled(e.fg.FEATURE_DOC_NOTES, True)
-    return e
+    """``docs_env`` for doc-note suggestion tests."""
+    return request.getfixturevalue("docs_env")
 
 
 # ---------------------------------------------------------------------------
@@ -662,20 +658,6 @@ class TestOrder:
             "memory_id": saved["id"],
             "message": ALREADY_SAVED_MEMORY,
         }
-
-    def test_gates(self, env):
-        doc = new_doc(env)
-        caller = conv(env)
-        env.fg.set_feature_enabled(env.fg.FEATURE_DOC_NOTES, False)
-        err = refused(caller, doc["id"])
-        assert (err.code, str(err)) == ("doc_notes_disabled", doc_notes_disabled_message())
-        # The docs gate comes first.
-        env.fg.set_feature_enabled(env.fg.FEATURE_DOC_NOTES, True)
-        env.fg.set_feature_enabled(env.fg.FEATURE_DOCS, False)
-        with pytest.raises(DocDisabled) as info:
-            suggest(caller, doc["id"])
-        assert str(info.value) == docs_disabled_message()
-        assert all_rows(env) == 0
 
     def test_programming_errors(self, env):
         doc = new_doc(env)
@@ -1238,12 +1220,11 @@ class TestAccept:
             "A fact."
         )
 
-    def test_review_works_with_the_gate_closed(self, env):
+    def test_review_accept_and_dismiss(self, env):
         doc = new_doc(env)["id"]
         caller = conv(env)
         first = suggest(caller, doc, "memory", "Fact one.")["suggestion_id"]
         second = suggest(caller, doc, "memory", "Fact two.")["suggestion_id"]
-        env.fg.set_feature_enabled(env.fg.FEATURE_DOC_NOTES, False)
         assert accept(env, first)["suggestion"]["status"] == "accepted"
         assert dismiss(env, second)["status"] == "dismissed"
         rows = _run(store.list_resolved_for_user(uid(env), 10))

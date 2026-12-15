@@ -50,15 +50,12 @@ import json
 from typing import Any, Awaitable, Callable
 
 from chat.docs import note_suggestions, service
-from chat.docs.constants import doc_notes_disabled_message
 from chat.docs.note_suggestions import NoteSuggestionError
 from chat.docs.notes import DOC_NOTE_SUGGEST_NOT_AVAILABLE_MESSAGE
 from chat.docs.service import (
     Caller,
     DocApprovalRequired,
-    DocDisabled,
     DocError,
-    DocNotesDisabled,
     DocNotesUnseen,
 )
 
@@ -121,14 +118,9 @@ def _write_source(caller: Caller) -> str:
 
 
 async def _run(caller: Caller, op: Callable[[], Awaitable[Any]]) -> str:
-    """Gate first, then the operation; map service errors to JSON."""
+    """Run the operation and map service errors to JSON."""
     try:
-        service.require_enabled(caller)
         result = await op()
-    except DocDisabled as exc:
-        return json.dumps({"error": "docs_disabled", "message": str(exc)})
-    except DocNotesDisabled as exc:
-        return json.dumps({"error": "doc_notes_disabled", "message": str(exc)})
     except NoteSuggestionError as exc:
         return json.dumps({"error": exc.code, "message": str(exc)})
     except DocNotesUnseen as exc:
@@ -237,19 +229,6 @@ async def _handle_add_doc_image(caller: Caller, args: dict) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _doc_notes_closed_result(caller: Caller) -> str | None:
-    """The ``doc_notes_disabled`` result when the ``doc_notes`` gate is
-    closed for the caller (also when Quest Docs is: the gate requires it),
-    else None. The first check of both notes tools, so a closed gate reads
-    the same for every run kind."""
-    if service.notes_enabled(caller):
-        return None
-    return json.dumps({
-        "error": "doc_notes_disabled",
-        "message": doc_notes_disabled_message(),
-    })
-
-
 def _suggest_doc_note_not_available_result() -> str:
     """The ``suggest_not_available`` refusal of the dispatch backstop for
     the run kinds that may not suggest doc notes."""
@@ -257,14 +236,6 @@ def _suggest_doc_note_not_available_result() -> str:
         "error": "suggest_not_available",
         "message": DOC_NOTE_SUGGEST_NOT_AVAILABLE_MESSAGE,
     })
-
-
-async def _run_notes(caller: Caller, op: Callable[[], Awaitable[Any]]) -> str:
-    """:func:`_run` behind the ``doc_notes`` gate."""
-    closed = _doc_notes_closed_result(caller)
-    if closed is not None:
-        return closed
-    return await _run(caller, op)
 
 
 async def _handle_list_doc_notes(caller: Caller, args: dict, *, may_suggest: bool) -> str:
@@ -280,7 +251,7 @@ async def _handle_list_doc_notes(caller: Caller, args: dict, *, may_suggest: boo
             _int_arg(args, "memory_offset", 0),
             may_suggest=may_suggest,
         )
-    return await _run_notes(caller, op)
+    return await _run(caller, op)
 
 
 async def _handle_suggest_doc_note(caller: Caller, args: dict) -> str:
@@ -297,4 +268,4 @@ async def _handle_suggest_doc_note(caller: Caller, args: dict) -> str:
             reasoning=args.get("reasoning"),
             replaces_memory_id=args.get("replaces_memory_id"),
         )
-    return await _run_notes(caller, op)
+    return await _run(caller, op)

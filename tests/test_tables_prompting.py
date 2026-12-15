@@ -25,11 +25,7 @@ import pytest
 
 import config.feature_gates as fg
 from chat.project_db import PROJECT_DB_SERVICE_KEY
-from chat.tables.constants import (
-    TABLE_WRITE_MAX_ROWS,
-    TABLES_SERVICE_KEY,
-    tables_disabled_message,
-)
+from chat.tables.constants import TABLE_WRITE_MAX_ROWS
 from tests.prompt_support import core_bullet, named_under_skill, tool_offered
 
 TABLE_TOOLS = (
@@ -44,8 +40,7 @@ BASE_URL = "http://localhost:8000"
 API_KEY = "test-api-key"
 # A project that still holds legacy project-database tables, so the
 # "Project Database" paragraph (and its legacy note) is rendered.
-OPEN = {TABLES_SERVICE_KEY: True, PROJECT_DB_SERVICE_KEY: True}
-CLOSED = {TABLES_SERVICE_KEY: False, PROJECT_DB_SERVICE_KEY: True}
+OPEN = {PROJECT_DB_SERVICE_KEY: True}
 DB_NOTE = "The project database is legacy"
 
 
@@ -123,7 +118,7 @@ class TestTablesSkill:
         from chat.system_skills import CATALOG
         skill = CATALOG["system:tables"]
         assert skill.name == "Quest Tables"
-        assert skill.requires == TABLES_SERVICE_KEY
+        assert skill.requires is None
         assert skill.requires_project is False
         assert 0 < len(skill.description) <= 120
         for name in REQUEST_TYPES:
@@ -136,26 +131,20 @@ class TestTablesSkill:
         assert _table_write_tool_names() == frozenset(WRITE_TOOLS)
         assert set(tools_for_skill("system:tables")) == set(TABLE_TOOLS)
 
-    def test_enumeration_follows_gate(self):
-        from chat.system_skills import build_system_skills_enumeration, list_system_skills
-        assert "system:tables" in {s.id for s in list_system_skills(OPEN)}
-        assert "system:tables" not in {s.id for s in list_system_skills(CLOSED)}
-        assert "system:tables" not in {s.id for s in list_system_skills({})}
-        assert "system:tables" in build_system_skills_enumeration(OPEN)
-        assert "system:tables" not in build_system_skills_enumeration(CLOSED)
-
-    def test_load_follows_gate(self):
-        from chat.system_skills import load_system_skills
-        [loaded] = load_system_skills(["system:tables"], OPEN, BASE_URL, API_KEY)
+    def test_always_enumerated_and_loadable(self):
+        from chat.system_skills import (
+            build_system_skills_enumeration,
+            list_system_skills,
+            load_system_skills,
+        )
+        assert "system:tables" in {s.id for s in list_system_skills({})}
+        assert "system:tables" in build_system_skills_enumeration({})
+        [loaded] = load_system_skills(["system:tables"], {}, BASE_URL, API_KEY)
         assert "error" not in loaded
         # The loader appends the registry-rendered tool reference.
         assert "Tool reference" in loaded["content"]
         for name in TABLE_TOOLS:
             assert name in loaded["content"], name
-        [refused] = load_system_skills(["system:tables"], CLOSED, BASE_URL, API_KEY)
-        assert "content" not in refused
-        assert refused["error"] == tables_disabled_message()
-        assert "Data Connections" not in refused["error"]
 
     def test_content_names_tools_request_types_and_handoff(self):
         content = _skill_content()
@@ -261,17 +250,9 @@ class TestTablesSkill:
 # ---------------------------------------------------------------------------
 
 
-class TestPromptGating:
+class TestPromptVariants:
     @pytest.mark.parametrize("has_project", [False, True])
-    def test_closed_gate_hides_everything(self, has_project):
-        for kind, prompt in _prompts(CLOSED, has_project=has_project).items():
-            for name in TABLE_TOOLS:
-                assert not tool_offered(prompt, name), (kind, name)
-            assert "system:tables" not in prompt, kind
-            assert DB_NOTE not in prompt, kind
-
-    @pytest.mark.parametrize("has_project", [False, True])
-    def test_open_gate_offers_tools_and_skill(self, has_project):
+    def test_always_offers_tools_and_skill(self, has_project):
         for kind, prompt in _prompts(OPEN, has_project=has_project).items():
             assert "system:tables" in prompt, kind
             for name in READ_TOOLS:
@@ -279,7 +260,7 @@ class TestPromptGating:
             for name in WRITE_TOOLS:
                 assert _offered(prompt, name) is (kind not in READ_ONLY), (kind, name)
 
-    def test_project_db_note_only_in_project_prompts_with_gate_open(self):
+    def test_project_db_note_only_in_project_prompts(self):
         project = _prompts(OPEN, has_project=True)
         standalone = _prompts(OPEN, has_project=False)
         for kind in ("standard", "slack", "routine", "sub_agent"):
@@ -288,19 +269,10 @@ class TestPromptGating:
             assert prompt.index(DB_NOTE) > db, kind
             assert DB_NOTE not in standalone[kind], kind
 
-    def test_end_to_end_with_feature_gate(self, gates_file, no_plugins):
+    def test_end_to_end_always_offered_without_connector(self, gates_file, no_plugins):
         from api.instructions import get_user_connected_services
         from chat.gemini_api.system_prompt import get_system_prompt
         user = {"email": "u@example.com"}
-        # A project holding legacy tables, so the note has a paragraph to
-        # follow (the per-project key the conversation callers set).
-        services = get_user_connected_services(user) | {PROJECT_DB_SERVICE_KEY: True}
-        closed = get_system_prompt(
-            API_KEY, connected_services=services, has_project=True,
-        )
-        assert "system:tables" not in closed
-        assert not any(tool_offered(closed, n) for n in TABLE_TOOLS)
-        fg.set_feature_enabled(fg.FEATURE_TABLES, True)
         services = get_user_connected_services(user) | {PROJECT_DB_SERVICE_KEY: True}
         opened = get_system_prompt(
             API_KEY, connected_services=services, has_project=True,
@@ -312,47 +284,8 @@ class TestPromptGating:
         assert "Tables APIs" not in opened
 
     @pytest.mark.parametrize("has_project", [False, True])
-    def test_open_gate_changes_only_table_lines(self, has_project):
-        """Gate-open vs gate-closed prompts differ by exactly the expected
-        added lines (the golden snapshots render with the gate closed):
-        the system:tables enumeration line, plus the project-database note
-        in project conversations of the standard and sub-agent prompts."""
-        from chat.gemini_api.system_prompt import (
-            _PROJECT_DB_TABLES_NOTE,
-            _SUB_AGENT_PROJECT_DB_TABLES_NOTE,
-        )
-        from chat.system_skills import build_system_skills_enumeration
-
-        closed = _prompts(CLOSED, has_project=has_project)
-        opened = _prompts(OPEN, has_project=has_project)
-        skill_lines = [
-            line for line in build_system_skills_enumeration(OPEN).splitlines()
-            if line.startswith("- `system:tables`")
-        ]
-        assert len(skill_lines) == 1
-        for kind in closed:
-            before = closed[kind].splitlines()
-            after = opened[kind].splitlines()
-            removed = [line for line in before if line not in after]
-            added = [line for line in after if line not in before]
-            assert removed == [], (kind, removed)
-            [skill_line] = [line for line in added if line.startswith("- `system:tables`")]
-            if kind in READ_ONLY:
-                # Read-only tiers drop the write tools from the Tools: tail.
-                for name in WRITE_TOOLS:
-                    assert f"`{name}`" not in skill_line, (kind, name)
-            else:
-                assert skill_line == skill_lines[0], kind
-            expected_extra = []
-            if has_project and kind in ("standard", "slack", "routine"):
-                expected_extra = [_PROJECT_DB_TABLES_NOTE.rstrip("\n")]
-            elif has_project and kind == "sub_agent":
-                expected_extra = [_SUB_AGENT_PROJECT_DB_TABLES_NOTE.rstrip("\n")]
-            assert [line for line in added if line != skill_line] == expected_extra, kind
-
-    @pytest.mark.parametrize("has_project", [False, True])
     def test_public_paragraph_never_in_private_prompts(self, has_project):
-        for services in (OPEN, CLOSED, None):
+        for services in (OPEN, {}, None):
             for kind, prompt in _prompts(services, has_project=has_project).items():
                 assert "**Quest Tables:**" not in prompt, (kind, services)
 
@@ -380,16 +313,8 @@ class TestPublicPrompt:
             project_guide="Track BTC prices.", **kw,
         )
 
-    @pytest.mark.parametrize("docs_enabled", [False, True])
-    def test_closed_gate_has_no_tables(self, docs_enabled):
-        p = self._prompt(docs_enabled=docs_enabled)
-        assert "Quest Tables" not in p
-        for name in TABLE_TOOLS:
-            assert name not in p, name
-
-    @pytest.mark.parametrize("docs_enabled", [False, True])
-    def test_open_gate_paragraph_and_tools(self, docs_enabled):
-        p = self._prompt(tables_enabled=True, docs_enabled=docs_enabled)
+    def test_paragraph_and_tools_always_present(self):
+        p = self._prompt()
         for name in TABLE_TOOLS:
             assert core_bullet(name) in p, name
         start = p.index("**Quest Tables:**")
@@ -408,22 +333,20 @@ class TestPublicPrompt:
             assert f'create_action_request(request_type="{request_type}"' in paragraph
         assert '"target": "project"' in paragraph
         assert "system:" not in p
-        assert ("Quest Docs" in p) is docs_enabled
+        assert "Quest Docs" in p
 
     def test_no_project_db_note(self):
         from chat.gemini_api.system_prompt import (
             _PROJECT_DB_TABLES_NOTE,
             _SUB_AGENT_PROJECT_DB_TABLES_NOTE,
         )
-        for enabled in (False, True):
-            p = self._prompt(tables_enabled=enabled)
-            assert _PROJECT_DB_TABLES_NOTE.rstrip("\n") not in p
-            assert _SUB_AGENT_PROJECT_DB_TABLES_NOTE.rstrip("\n") not in p
-        p = self._prompt(tables_enabled=True)
+        p = self._prompt()
+        assert _PROJECT_DB_TABLES_NOTE.rstrip("\n") not in p
+        assert _SUB_AGENT_PROJECT_DB_TABLES_NOTE.rstrip("\n") not in p
         assert "propose one with `create_table`" in p
 
     def test_routine_run_keeps_paragraph(self):
-        p = self._prompt(tables_enabled=True, is_routine=True)
+        p = self._prompt(is_routine=True)
         assert "**Quest Tables:**" in p
         assert "- **set_conversation_name**" not in p
 
@@ -470,15 +393,11 @@ def test_no_prompt_contains_a_seeded_table_title(isolated_db, gates_file, no_plu
 
     user = _asyncio.run(seed())
 
-    fg.set_feature_enabled(fg.FEATURE_TABLES, True)
     services = get_user_connected_services(user)
-    assert services[TABLES_SERVICE_KEY] is True
     prompts = [
         *_prompts(services, has_project=True).values(),
         *_prompts(services, has_project=False).values(),
-        get_public_project_system_prompt(
-            user_email=user["email"], tables_enabled=True, docs_enabled=True,
-        ),
+        get_public_project_system_prompt(user_email=user["email"]),
     ]
     for prompt in prompts:
         assert "Zebra Inventory" not in prompt

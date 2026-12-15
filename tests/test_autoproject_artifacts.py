@@ -189,8 +189,7 @@ def env(isolated_db, tmp_path, monkeypatch):
     from chat.realtime.bus import bus
 
     monkeypatch.setattr(fg, "FEATURE_GATES_FILE", tmp_path / "feature_gates.json")
-    for feature in (fg.FEATURE_DOCS, fg.FEATURE_TABLES, fg.FEATURE_AUTOPROJECTS):
-        fg.set_feature_enabled(feature, True)
+    fg.set_feature_enabled(fg.FEATURE_AUTOPROJECTS, True)
     for name in ("CHATS_DIR", "PROJECTS_DIR", "DOCS_DIR", "TABLES_DIR", "AUTOPROJECTS_DIR"):
         path = tmp_path / name.lower()
         path.mkdir()

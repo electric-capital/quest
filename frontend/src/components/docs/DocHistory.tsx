@@ -156,14 +156,9 @@ function errorMessage(err: unknown, fallback: string): string {
 
 /**
  * 403 from a history route: the viewer lost edit access (`forbidden`).
- * `docs_disabled` (the feature gate) is reported as a plain error.
  */
 function isLostAccess(err: unknown): boolean {
-  return (
-    err instanceof ApiClientError
-    && err.statusCode === 403
-    && err.errorCode !== 'docs_disabled'
-  );
+  return err instanceof ApiClientError && err.statusCode === 403;
 }
 
 /** 404 `revision_not_found`: pruned by retention (or never existed). */

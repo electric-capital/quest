@@ -98,12 +98,12 @@ const EMPTY: ListState = { key: null, changes: [], nextBeforeId: null, error: nu
 
 /**
  * The viewer can no longer use History: a 403 from a history route (lost
- * edit access; the feature gate is not it), or a 404 `table_not_found` (the
- * table was deleted or unshared while open).
+ * edit access), or a 404 `table_not_found` (the table was deleted or
+ * unshared while open).
  */
 export function isLostTableAccess(err: unknown): boolean {
   if (!(err instanceof ApiClientError)) return false;
-  if (err.statusCode === 403) return err.errorCode !== 'tables_disabled';
+  if (err.statusCode === 403) return true;
   return err.statusCode === 404 && err.errorCode === 'table_not_found';
 }
 

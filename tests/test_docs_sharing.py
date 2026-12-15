@@ -44,7 +44,7 @@ from sqlalchemy import text
 
 from chat.docs import files
 from chat.docs.access import DENY_READ_ONLY_SHARE
-from chat.docs.constants import doc_not_found_message, docs_disabled_message
+from chat.docs.constants import doc_not_found_message
 from chat.docs.service import DocApprovalRequired, DocError
 from tests.test_docs_service import (  # noqa: F401  (docs_env is a fixture)
     GIF,
@@ -358,23 +358,6 @@ class TestAddShare:
         resp = share(client(docs_env), doc["id"], user_email=email(docs_env, "bob"),
                      permission="read")
         assert resp.status_code == 200
-
-    def test_gate_closed(self, docs_env):
-        doc = seed_doc(docs_env, "Plan", shares=[("bob", "read")])
-        share_id = _run(docs_env.doc_store.list_shares(doc["id"]))[0]["id"]
-        docs_env.fg.set_feature_enabled(docs_env.fg.FEATURE_DOCS, False)
-        c = client(docs_env)
-        for resp in (
-            share(c, doc["id"], user_email=email(docs_env, "carol"), permission="read"),
-            c.delete(f"/app/api/docs/{doc['id']}/shares/{share_id}"),
-            c.get("/app/api/docs?shared=true"),
-        ):
-            assert resp.status_code == 403
-            assert detail(resp) == {
-                "error": "docs_disabled", "message": docs_disabled_message(),
-            }
-        assert len(_run(docs_env.doc_store.list_shares(doc["id"]))) == 1
-        assert docs_env.published == []
 
 
 # ---------------------------------------------------------------------------

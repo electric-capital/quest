@@ -153,16 +153,9 @@ def _run(coro):
 
 
 @pytest.fixture()
-def closed_env(request):
-    """``docs_env`` as is: the ``doc_notes`` gate closed (its default)."""
+def notes_env(request):
+    """``docs_env`` for doc-notes delivery tests."""
     return request.getfixturevalue("docs_env")
-
-
-@pytest.fixture()
-def notes_env(closed_env):
-    """``docs_env`` with the ``doc_notes`` gate open for everyone."""
-    closed_env.fg.set_feature_enabled(closed_env.fg.FEATURE_DOC_NOTES, True)
-    return closed_env
 
 
 # --- Helpers ---
@@ -556,11 +549,6 @@ class TestCreatorException:
         created = _dispatch(notes_env, "create_doc", {"title": "J", "content": "x"}, cid=cid)
         assert seen(cid, created["id"]) == _ns(0, 0)
 
-    def test_create_with_the_gate_closed_records_nothing(self, closed_env):
-        caller = make_caller(closed_env)
-        _run(service.create_doc(caller, "Journal", "first\n"))
-        assert not seen_file(closed_env, caller.conversation_id).exists()
-
 
 # ---------------------------------------------------------------------------
 # 3. Runs that never record
@@ -774,42 +762,8 @@ class TestHiddenParity:
 
 
 # ---------------------------------------------------------------------------
-# 6. The gate is the caller's
+# 6. Notes payload shape
 # ---------------------------------------------------------------------------
-
-
-class TestGatePerCaller:
-    def test_only_the_caller_with_the_gate_gets_notes(self, notes_env):
-        fg = notes_env.fg
-        fg.set_feature_allowed_users(fg.FEATURE_DOC_NOTES, ["bob@example.com"])
-        doc, memories = noted_doc(notes_env, shares=[("bob", "read")])
-
-        bob = make_caller(notes_env, "bob")
-        result = _read(bob, doc["id"])
-        assert result["doc_notes"] == full_block(memories)
-        assert result["notes"] == {"has_instructions": True, "memories": 2}
-        assert seen(bob.conversation_id, doc["id"]) == _ns(1, 2)
-        assert _run(service.list_docs(bob))[0]["notes"] == {
-            "has_instructions": True, "memories": 2,
-        }
-
-        # The owner, with the gate closed for her, sees the doc as before.
-        alice = make_caller(notes_env)
-        result = _read(alice, doc["id"])
-        assert list(result) == READ_KEYS
-        assert not seen_file(notes_env, alice.conversation_id).exists()
-        assert list(_run(service.list_docs(alice))[0]) == LIST_KEYS
-
-
-# ---------------------------------------------------------------------------
-# 7. Invariant 6: gate closed, every doc tool unchanged
-# ---------------------------------------------------------------------------
-
-
-DOC_TOOLS = (
-    "list_docs", "search_docs", "read_doc", "create_doc",
-    "edit_doc", "append_to_doc", "add_doc_image",
-)
 
 
 def _trap_notes_reads(monkeypatch):
@@ -817,7 +771,7 @@ def _trap_notes_reads(monkeypatch):
     from db import doc_memory_store
 
     def _boom(*_a, **_k):
-        raise AssertionError("doc notes touched while the gate is closed")
+        raise AssertionError("doc notes touched unexpectedly")
 
     async def _aboom(*_a, **_k):
         _boom()
@@ -828,76 +782,8 @@ def _trap_notes_reads(monkeypatch):
     monkeypatch.setattr(_cs(), "record_doc_notes_seen", staticmethod(_boom))
 
 
-class TestGateClosedUnchanged:
-    @pytest.mark.parametrize("tool", DOC_TOOLS)
-    def test_byte_identical_and_no_record(self, closed_env, monkeypatch, tool):
-        env = closed_env
-        doc, _memories = noted_doc(env)
-        doc_id = doc["id"]
-        cid = str(uuid.uuid4())
-        (env.dirs["chats"] / cid).mkdir()
-        if tool == "edit_doc":
-            # edit_doc's read-before-edit prerequisite, gate closed too.
-            _raw_dispatch(env, "read_doc", {"doc_id": doc_id}, cid=cid)
-        if tool == "add_doc_image":
-            workspace = env.dirs["chats"] / cid / "workspace"
-            workspace.mkdir()
-            (workspace / "plot.png").write_bytes(PNG)
-        _trap_notes_reads(monkeypatch)
-        row = _run(env.doc_store.get_doc(doc_id))
-
-        arguments = {
-            "list_docs": {},
-            "search_docs": {"query": "line two"},
-            "read_doc": {"doc_id": doc_id},
-            "create_doc": {"title": "Fresh", "content": "x\n"},
-            "edit_doc": {"doc_id": doc_id, "old_string": "line two", "new_string": "line 2"},
-            "append_to_doc": {"doc_id": doc_id, "content": "line three"},
-            "add_doc_image": {"doc_id": doc_id, "workspace_path": "plot.png", "alt": "Plot"},
-        }[tool]
-        raw = _raw_dispatch(env, tool, arguments, cid=cid)
-        got = json.loads(raw)
-
-        if tool == "list_docs":
-            expected = {"docs": [{
-                "id": doc_id, "title": "Plan", "description": "", "mode": "private",
-                "scope": "user", "project_id": None,
-                "content_size": row["content_size"], "asset_count": 0,
-                "updated_at": row["updated_at"], "shared": False,
-                "writable": "free", "write_note": None,
-            }], "count": 1}
-        elif tool == "search_docs":
-            expected = {"results": [{
-                "id": doc_id, "title": "Plan", "mode": "private", "scope": "user",
-                "matches": [{"line": 2, "snippet": "line one\nline two"}],
-            }], "truncated": False}
-        elif tool == "read_doc":
-            expected = read_payload(doc)
-        elif tool == "create_doc":
-            expected = {
-                "id": got["id"], "title": "Fresh", "mode": "private", "scope": "user",
-                "project_id": None, "content_size": 2, "updated_at": got["updated_at"],
-            }
-            assert body(got["id"]) == "x\n"
-        elif tool == "edit_doc":
-            expected = {"replaced": 1, "total_lines": 2, "updated_at": got["updated_at"]}
-            assert body(doc_id) == "line one\nline 2\n"
-        elif tool == "append_to_doc":
-            expected = {"appended_lines": 1, "total_lines": 4, "updated_at": got["updated_at"]}
-            assert body(doc_id) == "line one\nline two\n\nline three\n"
-        else:
-            expected = {
-                "asset": "plot.png", "markdown": "![Plot](assets/plot.png)",
-                "appended": True, "asset_count": 1,
-                "updated_at": got["updated_at"], "total_lines": 4,
-            }
-            assert body(doc_id) == "line one\nline two\n\n![Plot](assets/plot.png)\n"
-        assert raw == json.dumps(expected)
-        if tool in ("edit_doc", "append_to_doc", "add_doc_image"):
-            assert got["updated_at"] != row["updated_at"]
-        assert seen_files(env) == []
-
-    def test_gate_open_read_differs(self, notes_env):
+class TestNotesPayloadShape:
+    def test_read_and_list_carry_notes(self, notes_env):
         doc, memories = noted_doc(notes_env)
         raw = _raw_dispatch(notes_env, "read_doc", {"doc_id": doc["id"]})
         assert raw != json.dumps(read_payload(doc))
@@ -1049,20 +935,6 @@ class TestHelpers:
         plain = _run(notes_env.doc_store.get_doc(seed_doc(notes_env, title="Plain")["id"]))
         assert service.notes_counts(plain) == NO_NOTES
 
-    def test_notes_enabled_is_per_caller(self, notes_env):
-        fg = notes_env.fg
-        alice, bob = make_caller(notes_env), make_caller(notes_env, "bob")
-        assert service.notes_enabled(alice) and service.notes_enabled(bob)
-        fg.set_feature_allowed_users(fg.FEATURE_DOC_NOTES, ["bob@example.com"])
-        assert not service.notes_enabled(alice)
-        assert service.notes_enabled(bob)
-        # doc_notes requires docs for the same user.
-        fg.set_feature_allowed_users(fg.FEATURE_DOCS, ["alice@example.com"])
-        assert not service.notes_enabled(bob)
-        fg.set_feature_enabled(fg.FEATURE_DOC_NOTES, False)
-        fg.set_feature_allowed_users(fg.FEATURE_DOCS, None)
-        assert not service.notes_enabled(alice) and not service.notes_enabled(bob)
-
 
 # ---------------------------------------------------------------------------
 # Write side: shared literals and helpers
@@ -1127,10 +999,8 @@ def _assets(env, doc_id):
 
 @pytest.fixture()
 def notes_ar_env(request):
-    """``ar_env`` (action-request stores on the docs DB), notes gate open."""
-    env = request.getfixturevalue("ar_env")
-    env.fg.set_feature_enabled(env.fg.FEATURE_DOC_NOTES, True)
-    return env
+    """``ar_env`` (action-request stores on the docs DB)."""
+    return request.getfixturevalue("ar_env")
 
 
 class _Req:
@@ -1711,14 +1581,6 @@ class TestPrecardRefusal:
             "Unknown parameter for write_doc: ['expected_instructions_version']. "
         )
 
-    def test_gate_closed_no_refusal_and_no_pin(self, closed_env, monkeypatch):
-        doc, _memories = noted_doc(closed_env, shares=[("bob", "read")])
-        caller = make_caller(closed_env)
-        _trap_notes_reads(monkeypatch)
-        params = propose(caller, append_params(doc["id"], instructions_version=1))
-        assert list(params) == CARD_KEYS
-        assert seen_files(closed_env) == []
-
     @pytest.mark.parametrize("read_first, recorded", [(False, (0, 2)), (True, (1, 2))])
     def test_cut_instructions_are_not_recorded(
         self, notes_env, monkeypatch, read_first, recorded,
@@ -1879,32 +1741,12 @@ class TestExecute:
         execute(params, caller, request_id=54)
         assert body(doc["id"]) == applied
 
-    def test_card_without_a_pin_applies(self, closed_env):
-        doc, _memories = noted_doc(closed_env, shares=[("bob", "read")])
-        caller = make_caller(closed_env)
-        params = propose(caller, append_params(doc["id"], content="approved"))
-        assert "instructions_version" not in params
-        # The gate opens and the instructions change while the card is open.
-        closed_env.fg.set_feature_enabled(closed_env.fg.FEATURE_DOC_NOTES, True)
-        set_instructions(closed_env, doc["id"], "Figures in USD thousands.")
-        execute(params, caller, request_id=55)
-        assert body(doc["id"]) == ORIGINAL + "\napproved\n"
-
     @pytest.mark.parametrize("forged", ["1", True, 1.0, None])
     def test_a_pin_that_is_not_an_int_is_ignored(self, notes_env, forged):
         caller = make_caller(notes_env)
         doc, _memories, params, applied = _card(notes_env, caller, "append")
         set_instructions(notes_env, doc["id"], "Figures in USD thousands.")
         execute({**params, "instructions_version": forged}, caller, request_id=56)
-        assert body(doc["id"]) == applied
-
-    def test_gate_closed_at_approve_applies(self, notes_env):
-        caller = make_caller(notes_env)
-        doc, _memories, params, applied = _card(notes_env, caller, "append")
-        assert params["instructions_version"] == 1
-        set_instructions(notes_env, doc["id"], "Figures in USD thousands.")
-        notes_env.fg.set_feature_enabled(notes_env.fg.FEATURE_DOC_NOTES, False)
-        execute(params, caller, request_id=57)
         assert body(doc["id"]) == applied
 
     @pytest.mark.parametrize("pin", [-1, True, "1", 1.5])
@@ -2028,35 +1870,4 @@ class TestHiddenWriteParity:
         assert body(hidden["id"]) == ORIGINAL
 
 
-# ---------------------------------------------------------------------------
-# 19. The write gate is the caller's
-# ---------------------------------------------------------------------------
 
-
-class TestWriteGatePerCaller:
-    def test_only_the_caller_with_the_gate_is_refused_and_pinned(self, notes_env):
-        fg = notes_env.fg
-        fg.set_feature_allowed_users(fg.FEATURE_DOC_NOTES, ["bob@example.com"])
-        doc, memories = noted_doc(notes_env, shares=[("bob", "write")])
-
-        bob = make_caller(notes_env, "bob")
-        assert _append(bob, doc["id"], "from bob") == unseen_payload(full_block(memories))
-        assert seen(bob.conversation_id, doc["id"]) == _ns(1, 2)
-        assert _append(bob, doc["id"], "from bob")["error"] == "approval_required"
-        bob_card = propose(bob, append_params(doc["id"], content="from bob"))
-        assert bob_card["instructions_version"] == 1
-
-        # The owner, with the gate closed for her: no refusal, no pin.
-        alice = make_caller(notes_env)
-        alice_card = propose(alice, append_params(doc["id"], content="from alice"))
-        assert list(alice_card) == CARD_KEYS
-        assert not seen_file(notes_env, alice.conversation_id).exists()
-
-        # The owner changes the rules while both cards are open: the
-        # recipient's card (the gate open for bob) refuses, hers applies.
-        set_instructions(notes_env, doc["id"], "Figures in USD thousands.")
-        with pytest.raises(RuntimeError) as exc:
-            execute(bob_card, bob)
-        assert str(exc.value) == INSTRUCTIONS_CHANGED
-        execute(alice_card, alice, request_id=58)
-        assert body(doc["id"]) == ORIGINAL + "\nfrom alice\n"

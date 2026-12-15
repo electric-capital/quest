@@ -662,15 +662,7 @@ class TestInbox:
         assert summaries[env.bob]["pending_count"] == 1
         assert summaries[env.bob]["oldest_created_at"] == datetime.fromisoformat(bobs["created_at"])
 
-    def test_doc_rows_listed_and_counted_with_the_gate_closed(self, env, tmp_path, monkeypatch):
-        import config.feature_gates as fg
-
-        # No gates file: every gate, docs and doc_notes included, is closed.
-        monkeypatch.setattr(fg, "FEATURE_GATES_FILE", tmp_path / "feature_gates.json")
-        email = env.users["alice"]["email"]
-        assert not fg.docs_enabled_for(email)
-        assert not fg.doc_notes_enabled_for(email)
-
+    def test_doc_rows_listed_and_counted_in_inbox(self, env):
         doc_id = _doc(env, "Runbook")
         pending = _doc_suggestion(env, doc_id, "memory", "Fact")
         done = _doc_suggestion(env, doc_id, "memory", "Other")

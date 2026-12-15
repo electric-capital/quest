@@ -32,7 +32,6 @@ import pytest
 
 from chat.tables import service, storage
 from chat.tables.access import DENY_SCHEMA_SLACK
-from chat.tables.constants import tables_disabled_message
 from tests.test_table_service import (  # noqa: F401  (env is a fixture)
     convo,
     env,
@@ -162,25 +161,6 @@ class TestValidateParams:
 
 
 class TestPrecard:
-    def test_gate_closed_before_any_db_work(self, env, monkeypatch):
-        import chat.action_request_types.table_precard as table_precard
-        import db.project_store as project_store
-
-        env.fg.set_feature_enabled(env.fg.FEATURE_TABLES, False)
-
-        async def boom(*_a, **_k):
-            raise AssertionError("DB touched with the gate closed")
-
-        for name in ("get_project",):
-            monkeypatch.setattr(project_store, name, boom)
-        for name in ("title_taken", "list_table_ids_for_user", "create_table"):
-            monkeypatch.setattr(env.store, name, boom)
-        monkeypatch.setattr(table_precard, "project_is_public", boom)
-        for caller in (convo(env), convo(env, project=env.private_project)):
-            assert refusal(caller, params(target="project")) == (
-                f"tables_disabled: {tables_disabled_message()}"
-            )
-
     def test_public_conversation_proposes_a_public_project_table(self, env):
         # create_table is a public-safe action request: a public
         # conversation proposes a public table of its own project, and the
@@ -437,15 +417,6 @@ class TestExecute:
         tamper(validated)
         with pytest.raises(RuntimeError, match="^stale_request: "):
             execute(validated, caller)
-        assert all_tables(env) == []
-
-    def test_gate_closed_at_approve(self, env):
-        caller = convo(env)
-        validated = propose(caller, params())
-        env.fg.set_feature_enabled(env.fg.FEATURE_TABLES, False)
-        with pytest.raises(RuntimeError) as exc:
-            execute(validated, caller)
-        assert str(exc.value) == f"tables_disabled: {tables_disabled_message()}"
         assert all_tables(env) == []
 
     def test_public_project_table_from_its_public_conversation(self, env):

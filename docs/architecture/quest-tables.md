@@ -2,20 +2,20 @@
 
 ## Overview
 
-A **Quest Table** is a typed table that lives inside Quest, owned by a user (a **user table**) or by a project (a **project table**, owned by the project owner). Each table is a `data_tables` row in `quest.db` holding its metadata and ordered column schema, plus a directory `<data_dir>/tables/<table_id>/` for its own `table.db` (rows and change log); the rows never live in `quest.db`. This doc covers the metadata store, the column and value model, schema operations, the table file (row writes, schema changes, change log, restore), the access rule, the service layer, the realtime events, the delete sweeps, prompting and the `tables` [feature gate](feature-gates.md). The query language, refusals, model tools, table action requests and HTTP routes are in the [Quest Tables API](../api/tables-api.md), the UI in [Quest Tables Frontend](quest-tables-frontend.md). Ownership, scope (AutoProject tables included, [AutoProjects](autoprojects.md#docs-and-tables)), modes and shares follow [Quest Docs](quest-docs.md#concepts-and-invariants).
+A **Quest Table** is a typed table that lives inside Quest, owned by a user (a **user table**) or by a project (a **project table**, owned by the project owner). Each table is a `data_tables` row in `quest.db` holding its metadata and ordered column schema, plus a directory `<data_dir>/tables/<table_id>/` for its own `table.db` (rows and change log); the rows never live in `quest.db`. This doc covers the metadata store, the column and value model, schema operations, the table file (row writes, schema changes, change log, restore), the access rule, the service layer, the realtime events, the delete sweeps and prompting. The query language, refusals, model tools, table action requests and HTTP routes are in the [Quest Tables API](../api/tables-api.md), the UI in [Quest Tables Frontend](quest-tables-frontend.md). Ownership, scope (AutoProject tables included, [AutoProjects](autoprojects.md#docs-and-tables)), modes and shares follow [Quest Docs](quest-docs.md#concepts-and-invariants).
 
 ## Key Files
 
 | File | Description |
 |------|-------------|
-| `chat/tables/constants.py` | Caps and value sets shared across modules, the prompt pseudo-key, the not-found and gate-closed texts |
+| `chat/tables/constants.py` | Caps and value sets shared across modules, and the not-found text |
 | `chat/tables/schema.py` | The column model (`Column`), column spec parsing, the stored schema JSON and cell value canonicalization; pure, no I/O |
 | `chat/tables/schema_ops.py` | Schema operations (`apply_schema_operations()`), the side effects they emit, and `schema_diff()`; pure, no I/O |
 | `chat/tables/storage.py` | The table file layer: `table.db` and its guarded open, row writes, schema changes, the change log, reads, the download copy; synchronous `sqlite3` |
 | `chat/tables/revert.py` | Restore to a point by forward replay and the in-effect helpers; its module docstring holds the replay rules |
 | `chat/tables/filters.py` | The query layer: filter, sort and paging compiled to parameterized SQL, and the `run_query()` executor ([Quest Tables API](../api/tables-api.md#queries)) |
 | `chat/tables/access.py` | `resolve_table_access()` and the table wording of its verdicts; the module docstring holds the matrix |
-| `chat/tables/service.py` | The one read/write path for table files: gate, access, the per-table lock, quest.db bumps, events; its module docstring holds the pipeline and the error classes ([Service Layer](#service-layer)) |
+| `chat/tables/service.py` | The one read/write path for table files: access, the per-table lock, quest.db bumps, events; its module docstring holds the pipeline and the error classes ([Service Layer](#service-layer)) |
 | `chat/tables/events.py` / `chat/realtime/events.py` | The two realtime globals: audience and publishers (module docstring); the `make_table_*` envelopes ([Realtime Events](#realtime-events)) |
 | `chat/gemini_api/tool_handlers/tables.py` / `chat/tables/write_request.py` | The model tools over the service and the `write_table_rows` params shape ([Quest Tables API -- Model Tools](../api/tables-api.md#model-tools)) |
 | `chat/action_request_types/table_precard.py` | The table cards' shared pre-card dispatch ([Quest Tables API -- Action Requests](../api/tables-api.md#action-requests)) |
@@ -26,7 +26,6 @@ A **Quest Table** is a typed table that lives inside Quest, owned by a user (a *
 | `db/models.py` | `DataTable`, `DataTableShare` |
 | `alembic/versions/e5c97b362821_create_data_tables_and_shares.py` | Creates `data_tables` + `data_table_shares` and their indexes |
 | `config/paths.py` / `chat/storage.py` | `TABLES_DIR`; `ChatStorage.get_table_dir()`, the sole id-to-path resolver |
-| `config/feature_gates.py` / `api/instructions.py` | `FEATURE_TABLES`, `tables_enabled_for()`; the `tables` pseudo-key in `get_user_connected_services()` and `PSEUDO_SERVICE_KEYS` |
 
 ## Modes
 
@@ -191,7 +190,7 @@ The module's helpers word a verdict for callers ([Refusals](../api/tables-api.md
 
 ## Service Layer
 
-`chat/tables/service.py` is the one read/write path for table files: the model tools, the table action requests and the HTTP routes call it, and nothing else opens a `table.db`. Its module docstring gives the pipeline (gate, lookup, verdict, lock, file call in a thread, `quest.db` bump, events) and the error classes; each function's docstring its result and refusals. Refusals the service decides are `TableError` subclasses with a `code`; those of the storage, filter and schema layers propagate unchanged, so tools and routes map every refusal by its `code` ([Refusals](../api/tables-api.md#refusals)).
+`chat/tables/service.py` is the one read/write path for table files: the model tools, the table action requests and the HTTP routes call it, and nothing else opens a `table.db`. Its module docstring gives the pipeline (lookup, verdict, lock, file call in a thread, `quest.db` bump, events) and the error classes; each function's docstring its result and refusals. Refusals the service decides are `TableError` subclasses with a `code`; those of the storage, filter and schema layers propagate unchanged, so tools and routes map every refusal by its `code` ([Refusals](../api/tables-api.md#refusals)).
 
 **Caller.** A `Caller` carries the user, conversation, project, `is_public` and `run_kind`, which the service passes to `resolve_table_access()` together with the doc-source projects (only a private project's conversations have them). Tool dispatch builds it in `_table_caller()` (`chat/gemini_api/tool_dispatch.py`); a script caller has no conversation id but its sandbox lease's project and public flag ([Quest Docs -- Script Bridge](quest-docs.md#script-bridge)). Routes use `caller_for_ui()` (`run_kind="ui"`).
 
@@ -202,7 +201,7 @@ The module's helpers word a verdict for callers ([Refusals](../api/tables-api.md
 - **Shielding.** Every write (rows, schema, restore, create, delete, metadata, shares) runs shielded from cancellation (`_shielded()`), so the Stop button mid-turn cannot land between the file commit and the `quest.db` bump; the caller still sees the cancellation. `export_table()` instead holds a cancelled caller until the export finishes (`_finish_before_cancel()`), so the lock is never released and the temp directory never removed while `VACUUM INTO` runs.
 - **Lost schema bump.** If the `quest.db` bump of a schema change or restore is lost anyway (the file committed, then `update_schema()` failed or the process died), every later call would fail the file's schema check. On that `schema_mismatch`, `_heal_lost_schema_bump()` records the file's schema, row count and newest source in `quest.db` when the file is exactly one version ahead and tells the audience; the call still refuses, so its retry works.
 - **Schema changes and restores** both record through `update_schema()`, since a restore always bumps `schema_version`. A `rename_table` title goes to `quest.db` first, so a collision refuses before the file changes, and is rolled back if the file change fails.
-- **Create** lays out the directory under a fresh id, then inserts the row; a failed insert removes the directory, so a crash in between leaves an orphan directory, never a row without a file. Creates are serialized per owner (an `owner:<id>` lock), so the store's check-then-insert title rule and per-owner cap hold. Authorizing a create is the caller's job (the routes, the `create_table` card); the service checks the gate, the column specs, the project's owner and the mode (`mode_mismatch`: a conversation creates only tables of its own mode).
+- **Create** lays out the directory under a fresh id, then inserts the row; a failed insert removes the directory, so a crash in between leaves an orphan directory, never a row without a file. Creates are serialized per owner (an `owner:<id>` lock), so the store's check-then-insert title rule and per-owner cap hold. Authorizing a create is the caller's job (the routes, the `create_table` card); the service checks the column specs, the project's owner and the mode (`mode_mismatch`: a conversation creates only tables of its own mode).
 - **Delete** (owner only) runs under the table lock: it captures the audience, deletes the row (the shares cascade), removes the directory best effort and then publishes to it.
 - **Diagnostics.** Creates, failed or slow reads and file-layer refusals leave `[tables]` log lines, the viewer hooks console entries: [Logging -- Quest Tables Diagnostics](logging.md#quest-tables-diagnostics).
 
@@ -222,7 +221,7 @@ The `/tables` views (sidebar blocks, All Tables, the viewer with its grid, schem
 
 `chat/tables/events.py` publishes two transient per-user globals: `table_list_changed` (list views re-fetch) and `table_changed {table_id, updated_at, schema_version}` (an open viewer re-fetches; see [Frontend](#frontend)). A null `updated_at` (with a null `schema_version`) means the table's existence or the receiver's access changed. The envelopes are `make_table_list_changed()` and `make_table_changed()` in `chat/realtime/events.py`; the protocol is in [Realtime](realtime.md#backend-publish-sites-per-user-globals).
 
-The audience is the owner plus every direct share recipient, and every user connected at publish time when the table has an everyone share. It is not filtered by gate or access: such a user can receive a table id, a timestamp and a version, never a title or content, and any fetch goes through the access rule. A delete captures the audience before the share rows cascade away. The module docstring lists who publishes what. An account deletion notifies no one.
+The audience is the owner plus every direct share recipient, and every user connected at publish time when the table has an everyone share. It is not filtered by access: such a user can receive a table id, a timestamp and a version, never a title or content, and any fetch goes through the access rule. A delete captures the audience before the share rows cascade away. The module docstring lists who publishes what. An account deletion notifies no one.
 
 ## Lifecycle
 
@@ -230,14 +229,10 @@ A project delete (`delete_user_project()` in `chat/project_routes.py`) collects 
 
 ## Prompting
 
-- **`system:tables`** (`_tables_content` in `chat/system_skills/catalog.py`) is the model's guide to the tools, verdicts, paging, upserts, the `write_table_rows` handoff and the two cards, ahead of the tool reference the loader appends. It requires the `tables` pseudo-key.
-- **Public prompt**: `_PUBLIC_TABLES_SECTION` stands in for the skill while `tables_enabled`; it covers the tools and the three table cards, with `create_table` and `change_table_schema` examples, and may not name internal-only tools or skills.
-- **Project database**: while `_tables_open()`, the "Project Database" paragraph of the standard and sub-agent prompts ([legacy projects only](project-db.md#deprecation-gate)) gets a note marking `project_db_query` as legacy and pointing new records at tables (`_PROJECT_DB_TABLES_NOTE`, `_SUB_AGENT_PROJECT_DB_TABLES_NOTE`, the read-only variant).
+- **`system:tables`** (`_tables_content` in `chat/system_skills/catalog.py`) is the ungated model guide to the tools, verdicts, paging, upserts, the `write_table_rows` handoff and the two cards, ahead of the tool reference the loader appends.
+- **Public prompt**: `_PUBLIC_TABLES_SECTION` stands in for the skill; it covers the tools and the three table cards, with `create_table` and `change_table_schema` examples, and may not name internal-only tools or skills.
+- **Project database**: the "Project Database" paragraph of the standard and sub-agent prompts ([legacy projects only](project-db.md#deprecation-gate)) carries a note marking `project_db_query` as legacy and pointing new records at tables (`_PROJECT_DB_TABLES_NOTE`, `_SUB_AGENT_PROJECT_DB_TABLES_NOTE`, the read-only variant).
 - No table titles are injected into any prompt; discovery is `list_tables` only.
-
-## Feature Gate
-
-The off-by-default, per-user `tables` gate (`FEATURE_TABLES`, `tables_enabled_for()`) is mirrored into the connected-services map as the pseudo-key `tables` (`TABLES_SERVICE_KEY`), so tools and skills that declare `requires_service: "tables"` drop out of the prompt while the gate is closed for the user. The gate deletes nothing. See [Feature Gates -- Enforcement Layers (Quest Tables)](feature-gates.md#enforcement-layers-quest-tables).
 
 ## Constraints
 
@@ -247,7 +242,7 @@ The off-by-default, per-user `tables` gate (`FEATURE_TABLES`, `tables_enabled_fo
 ## Design Decisions
 
 **Why `data_tables` instead of `tables`?**
-`tables` reads badly next to SQLAlchemy's `Base.metadata.tables`; the feature, gate and constants still say tables.
+`tables` reads badly next to SQLAlchemy's `Base.metadata.tables`; the feature and constants still say tables.
 
 **Why scope title uniqueness per mode?**
 A scope that ignored mode would let a public conversation learn from a collision error that a private table of that title exists.
