@@ -2,12 +2,13 @@
 // placeholder, Send handing the host a submission (never sending on the
 // draft key), the two lock states (busy: no Stop; disabled: Stop), the
 // draft text kept per draft key, and the model seed.
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { AppModelInfo } from '../../api/types';
 import { setModelCatalog } from '../../constants/models';
 import { ConversationModelsProvider, useConversationModels } from '../../contexts/ConversationModelsContext';
-import { setAutoProjectDraft } from '../../store/autoprojectDrafts';
+import { getAutoProjectDraft, setAutoProjectDraft } from '../../store/autoprojectDrafts';
 import { AutoProjectComposer, type AutoProjectComposerProps } from './AutoProjectComposer';
 
 const MODEL = 'claude-sonnet-5';
@@ -149,6 +150,40 @@ describe('AutoProjectComposer', () => {
     expect(input().value).toBe('');
     rerenderWith({ draftKey: '__autoproject__:ap1' });
     expect(input().value).toBe('Half-written prompt');
+  });
+
+  it('clears the saved draft when Send immediately unmounts the composer and remounts empty', () => {
+    const draftKey = '__autoproject__:ap1';
+    function FloatingDockHost() {
+      const [working, setWorking] = useState(false);
+      return (
+        <ConversationModelsProvider>
+          {working ? (
+            <button type="button" onClick={() => setWorking(false)}>Finish</button>
+          ) : (
+            <AutoProjectComposer
+              draftKey={draftKey}
+              initialModel={MODEL}
+              placeholder="What should Atlas do next?"
+              onSubmit={() => setWorking(true)}
+            />
+          )}
+        </ConversationModelsProvider>
+      );
+    }
+
+    render(<FloatingDockHost />);
+    fireEvent.change(input(), { target: { value: 'test' } });
+    expect(getAutoProjectDraft(draftKey)).toBe('test');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(getAutoProjectDraft(draftKey)).toBe('');
+
+    // Simulate the run finishing and the dock turning back into a composer.
+    fireEvent.click(screen.getByRole('button', { name: 'Finish' }));
+    expect(input().value).toBe('');
+    expect(input().placeholder).toBe('What should Atlas do next?');
   });
 
   it('seeds the draft model from the AutoProject and not again on a later prop change', async () => {

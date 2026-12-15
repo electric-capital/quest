@@ -6,6 +6,7 @@
 // Refocus when a run ends: the input takes the focus back only when nothing
 // else holds it (the page body, or already inside the composer), so an input
 // elsewhere on the page (the AutoProject brief editor, a title rename) keeps it.
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { AppModelInfo } from '../api/types';
@@ -189,5 +190,46 @@ describe('Composer refocus when streaming ends', () => {
       </ConversationModelsProvider>,
     );
     expect(document.activeElement).toBe(other);
+  });
+});
+
+describe('Composer onTextChange', () => {
+  beforeEach(() => {
+    setModelCatalog([model('claude-opus-4-8', 'anthropic', 1)]);
+    mocks.available = ['claude-opus-4-8'];
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it('reports clearing the input before onSend even when onSend unmounts the composer', () => {
+    const events: string[] = [];
+    function UnmountingHost() {
+      const [shown, setShown] = useState(true);
+      return (
+        <ConversationModelsProvider>
+          {shown && (
+            <Composer
+              conversationId="c1"
+              isFirstMessage
+              onTextChange={(text) => events.push(`text:${text}`)}
+              onSend={() => {
+                events.push('send');
+                setShown(false);
+              }}
+            />
+          )}
+        </ConversationModelsProvider>
+      );
+    }
+
+    render(<UnmountingHost />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hello' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(events).toEqual(['text:hello', 'text:', 'send']);
   });
 });

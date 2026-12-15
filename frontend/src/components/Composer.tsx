@@ -465,14 +465,23 @@ export function Composer({
 
   // Report text changes to the host (onTextChange). Compared with the last
   // reported text, so the seed and a re-run of the effect stay silent.
+  // Event handlers (typing, Send) call this synchronously before any host
+  // callback that might unmount the composer in the same commit (e.g.
+  // AutoProjectMainColumn swapping to the active-work bar on Send), since a
+  // post-render effect will not run after an unmount. The effect still
+  // catches asynchronous updates (dictation transcripts, upload-failure
+  // restores).
   const onTextChangeRef = useRef(onTextChange);
   onTextChangeRef.current = onTextChange;
   const reportedTextRef = useRef(initialText);
+  const reportTextChange = useCallback((next: string) => {
+    if (next === reportedTextRef.current) return;
+    reportedTextRef.current = next;
+    onTextChangeRef.current?.(next);
+  }, []);
   useEffect(() => {
-    if (inputValue === reportedTextRef.current) return;
-    reportedTextRef.current = inputValue;
-    onTextChangeRef.current?.(inputValue);
-  }, [inputValue]);
+    reportTextChange(inputValue);
+  }, [inputValue, reportTextChange]);
 
   const handleRecordingComplete = useCallback(async (recording: VoiceRecording) => {
     setIsTranscribing(true);
@@ -665,7 +674,10 @@ export function Composer({
 
     // Optimistically clear composer text immediately; attachments are kept
     // queued until the upload completes so we can re-surface them on error.
+    // Report the clear synchronously before onSend so a host that unmounts
+    // the composer during onSend still drops the saved draft.
     setInputValue('');
+    reportTextChange('');
 
     // Reset textarea height
     if (inputRef.current) {
@@ -761,7 +773,7 @@ export function Composer({
       .finally(() => {
         setIsUploadingAttachments(false);
       });
-  }, [inputValue, pendingAttachments, pendingFiles, isStreaming, isUploadingAttachments, hasPendingWait, expensiveResumeBlocked, isRecording, isTranscribing, stopRecording, armSendAfterTranscription, onSend, onAfterSend, selectedModel, selectedThinkingEffort, skipSendLocks, deferImageUpload, conversationId, isProviderLocked, lockConversationProvider, queuedSkills, markSkillsAsLoaded, isFirstMessage, selectedFlags, setPasteNotice]);
+  }, [inputValue, pendingAttachments, pendingFiles, isStreaming, isUploadingAttachments, hasPendingWait, expensiveResumeBlocked, isRecording, isTranscribing, stopRecording, armSendAfterTranscription, onSend, onAfterSend, selectedModel, selectedThinkingEffort, skipSendLocks, deferImageUpload, conversationId, isProviderLocked, lockConversationProvider, queuedSkills, markSkillsAsLoaded, isFirstMessage, selectedFlags, setPasteNotice, reportTextChange]);
 
   // Complete a Send that was pressed mid-dictation. Runs once the recorder
   // is idle and the transcript request has resolved; by then the transcript
@@ -787,13 +799,14 @@ export function Composer({
   // conversation.
   const handleInputChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setInputValue(e.target.value);
+    reportTextChange(e.target.value);
 
     // Auto-resize
     const target = e.target;
     target.style.height = 'auto';
     const newHeight = Math.min(target.scrollHeight, isMobile ? 160 : 200);
     target.style.height = `${newHeight}px`;
-  }, [isMobile]);
+  }, [isMobile, reportTextChange]);
 
   // ----------------------------------------------------------------
   // Composer paste / attachment handling
