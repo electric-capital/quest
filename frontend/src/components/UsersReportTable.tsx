@@ -3,13 +3,14 @@
  *
  * Fetches /admin/system-monitor/user-report for a selected date range (same
  * picker as Top Conversations) and renders one row per user: range-clipped
- * active days and conversation count (both excluding routines), the
- * cost split into non-routine vs routine spend (provider-reported where
- * the provider reports it, list-price estimated otherwise), the routine spend
- * itemized per routine (priciest first), and the per-model token breakdown
- * aggregated across all the user's conversations. On-demand
- * report like Top Conversations: fetches on mount, on range change, and via the
- * manual refresh button.
+ * active days, conversation count (non-routine, with project and AutoProject
+ * breakouts), human-sent messages (with project and AutoProject breakouts),
+ * cost split into non-routine (with project and AutoProject breakouts) vs
+ * routine spend (provider-reported where the provider reports it, list-price
+ * estimated otherwise), the routine spend itemized per routine (priciest
+ * first), and the per-model token breakdown aggregated across all the user's
+ * conversations. On-demand report like Top Conversations: fetches on mount,
+ * on range change, and via the manual refresh button.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -57,17 +58,177 @@ function CostCell({
   );
 }
 
+function formatCostBreakoutTooltip(
+  label: string,
+  cost: number | null,
+  source: AdminCostSource | null,
+): string {
+  if (cost === null) {
+    return `${label}: n/a (${UNPRICED_TITLE.charAt(0).toLowerCase()}${UNPRICED_TITLE.slice(1)})`;
+  }
+  return (
+    `${label}: ${source === 'reported' ? '' : '~'}$${cost.toFixed(4)} ` +
+    `(${describeCostSource(source)})`
+  );
+}
+
+function ScopeCountBreakout({
+  project,
+  autoproject,
+}: {
+  project: number;
+  autoproject: number;
+}) {
+  if (project === 0 && autoproject === 0) return null;
+  return (
+    <div className="cell-breakout">
+      {project > 0 && (
+        <span className="cell-breakout-row">{formatNumber(project)} project</span>
+      )}
+      {autoproject > 0 && (
+        <span className="cell-breakout-row">{formatNumber(autoproject)} AutoProject</span>
+      )}
+    </div>
+  );
+}
+
+function CostBreakout({
+  projectCost,
+  projectSource,
+  autoprojectCost,
+  autoprojectSource,
+}: {
+  projectCost: number | null;
+  projectSource: AdminCostSource | null;
+  autoprojectCost: number | null;
+  autoprojectSource: AdminCostSource | null;
+}) {
+  const showProject = projectCost === null || projectCost > 0;
+  const showAutoProject = autoprojectCost === null || autoprojectCost > 0;
+  if (!showProject && !showAutoProject) return null;
+  return (
+    <div className="cell-breakout">
+      {showProject && (
+        <span
+          className="cell-breakout-row"
+          title={formatCostBreakoutTooltip('Project conversations', projectCost, projectSource)}
+        >
+          {projectCost === null ? (
+            <span className="cell-empty">n/a</span>
+          ) : (
+            <span className="cost-breakout-value">
+              {formatCost(projectCost, projectSource)}
+            </span>
+          )}{' '}
+          project
+        </span>
+      )}
+      {showAutoProject && (
+        <span
+          className="cell-breakout-row"
+          title={formatCostBreakoutTooltip(
+            'AutoProject runs',
+            autoprojectCost,
+            autoprojectSource,
+          )}
+        >
+          {autoprojectCost === null ? (
+            <span className="cell-empty">n/a</span>
+          ) : (
+            <span className="cost-breakout-value">
+              {formatCost(autoprojectCost, autoprojectSource)}
+            </span>
+          )}{' '}
+          AutoProject
+        </span>
+      )}
+    </div>
+  );
+}
+
+function formatConversationsTooltip(row: AdminUserReportRow): string {
+  const base =
+    'Non-routine conversations with at least one model call in the selected range' +
+    (row.routine_conversation_count > 0
+      ? ` (plus ${formatNumber(row.routine_conversation_count)} routine)`
+      : '');
+  const project = row.project_conversation_count;
+  const autoproject = row.autoproject_conversation_count;
+  if (project === 0 && autoproject === 0) {
+    return base;
+  }
+  const standalone = Math.max(0, row.conversation_count - project - autoproject);
+  const parts: string[] = [];
+  if (project > 0) parts.push(`${formatNumber(project)} project`);
+  if (autoproject > 0) parts.push(`${formatNumber(autoproject)} AutoProject`);
+  if (standalone > 0) parts.push(`${formatNumber(standalone)} standalone`);
+  return `${base}\n${parts.join(' · ')}`;
+}
+
 function formatUserMessagesTooltip(row: AdminUserReportRow): string {
   const base =
     'Messages sent by the user in the selected range (excludes automated routine kickoffs, inference API, and subagents)';
-  const { web, slack, autoproject } = row.user_message_channels;
-  if (row.user_message_count === 0 || (slack === 0 && autoproject === 0)) {
+  const lines = [base];
+  const project = row.project_user_message_count;
+  const autoproject = row.autoproject_user_message_count;
+  if (project > 0 || autoproject > 0) {
+    const standalone = Math.max(0, row.user_message_count - project - autoproject);
+    const scopeParts: string[] = [];
+    if (project > 0) scopeParts.push(`${formatNumber(project)} project`);
+    if (autoproject > 0) scopeParts.push(`${formatNumber(autoproject)} AutoProject`);
+    if (standalone > 0) scopeParts.push(`${formatNumber(standalone)} standalone`);
+    lines.push(scopeParts.join(' · '));
+  }
+  const { web, slack, autoproject: apChannel } = row.user_message_channels;
+  if (row.user_message_count > 0 && slack > 0) {
+    const channelParts: string[] = [];
+    if (web > 0) channelParts.push(`${formatNumber(web)} web`);
+    if (slack > 0) channelParts.push(`${formatNumber(slack)} Slack`);
+    if (apChannel > 0) channelParts.push(`${formatNumber(apChannel)} AutoProject`);
+    lines.push(`Channels: ${channelParts.join(' · ')}`);
+  }
+  return lines.join('\n');
+}
+
+function formatNonRoutineCostTooltip(row: AdminUserReportRow): string {
+  const base =
+    "Cost of the user's non-routine conversations in the selected range (~ marks a list-price estimate)";
+  const showProject = row.cost_projects_usd === null || row.cost_projects_usd > 0;
+  const showAutoProject =
+    row.cost_autoprojects_usd === null || row.cost_autoprojects_usd > 0;
+  if (!showProject && !showAutoProject) {
     return base;
   }
   const parts: string[] = [];
-  if (web > 0) parts.push(`${formatNumber(web)} web`);
-  if (slack > 0) parts.push(`${formatNumber(slack)} Slack`);
-  if (autoproject > 0) parts.push(`${formatNumber(autoproject)} AutoProject`);
+  if (showProject) {
+    parts.push(
+      row.cost_projects_usd === null
+        ? 'n/a project'
+        : `${formatCost(row.cost_projects_usd, row.cost_projects_source)} project`,
+    );
+  }
+  if (showAutoProject) {
+    parts.push(
+      row.cost_autoprojects_usd === null
+        ? 'n/a AutoProject'
+        : `${formatCost(row.cost_autoprojects_usd, row.cost_autoprojects_source)} AutoProject`,
+    );
+  }
+  if (
+    row.cost_excluding_routines_usd !== null &&
+    row.cost_projects_usd !== null &&
+    row.cost_autoprojects_usd !== null
+  ) {
+    const standalone =
+      row.cost_excluding_routines_usd -
+      row.cost_projects_usd -
+      row.cost_autoprojects_usd;
+    if (standalone > 1e-6) {
+      parts.push(
+        `${formatCost(standalone, row.cost_excluding_routines_source)} standalone`,
+      );
+    }
+  }
   return `${base}\n${parts.join(' · ')}`;
 }
 
@@ -207,7 +368,7 @@ export function UsersReportTable() {
               <th className="col-conversations">Convos</th>
               <th className="col-messages">Messages</th>
               <th className="col-cost">Cost</th>
-              <th className="col-cost">Routine cost</th>
+              <th className="col-routine-cost">Routine cost</th>
               <th className="col-routines">By routine</th>
               <th className="col-tokens">Token usage</th>
             </tr>
@@ -236,14 +397,17 @@ export function UsersReportTable() {
                 </td>
                 <td
                   className="col-conversations"
-                  title={
-                    'Non-routine conversations with at least one model call in the selected range' +
-                    (row.routine_conversation_count > 0
-                      ? ` (plus ${row.routine_conversation_count} routine)`
-                      : '')
-                  }
+                  title={formatConversationsTooltip(row)}
                 >
-                  {row.conversation_count}
+                  {row.conversation_count > 0 ? (
+                    formatNumber(row.conversation_count)
+                  ) : (
+                    <span className="cell-empty">0</span>
+                  )}
+                  <ScopeCountBreakout
+                    project={row.project_conversation_count}
+                    autoproject={row.autoproject_conversation_count}
+                  />
                 </td>
                 <td
                   className="col-messages"
@@ -254,18 +418,28 @@ export function UsersReportTable() {
                   ) : (
                     <span className="cell-empty">0</span>
                   )}
+                  <ScopeCountBreakout
+                    project={row.project_user_message_count}
+                    autoproject={row.autoproject_user_message_count}
+                  />
                 </td>
                 <td
                   className="col-cost"
-                  title="Cost of the user's non-routine conversations in the selected range (~ marks a list-price estimate)"
+                  title={formatNonRoutineCostTooltip(row)}
                 >
                   <CostCell
                     cost={row.cost_excluding_routines_usd}
                     source={row.cost_excluding_routines_source}
                   />
+                  <CostBreakout
+                    projectCost={row.cost_projects_usd}
+                    projectSource={row.cost_projects_source}
+                    autoprojectCost={row.cost_autoprojects_usd}
+                    autoprojectSource={row.cost_autoprojects_source}
+                  />
                 </td>
                 <td
-                  className="col-cost"
+                  className="col-routine-cost"
                   title="Cost of the user's routine-created conversations in the selected range (~ marks a list-price estimate)"
                 >
                   <CostCell

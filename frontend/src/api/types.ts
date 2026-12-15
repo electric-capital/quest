@@ -2497,12 +2497,22 @@ export interface AdminUserReportRow {
   // Messages the user actually sent in the range (web, Slack, AutoProject,
   // and human follow-ups in routines; excludes automated prompts).
   user_message_count: number;
+  // Subsets of user_message_count sent in project conversations (incl.
+  // human follow-ups in routines) and AutoProject runs.
+  project_user_message_count: number;
+  autoproject_user_message_count: number;
   user_message_channels: AdminUserMessageChannels;
   // Distinct conversations with at least one recorded call in the range.
   conversation_count: number; // non-routine only
+  project_conversation_count: number; // non-routine subset in projects
+  autoproject_conversation_count: number; // non-routine subset in AutoProjects
   routine_conversation_count: number;
   cost_excluding_routines_usd: number | null;
   cost_excluding_routines_source: AdminCostSource | null;
+  cost_projects_usd: number | null;
+  cost_projects_source: AdminCostSource | null;
+  cost_autoprojects_usd: number | null;
+  cost_autoprojects_source: AdminCostSource | null;
   cost_routines_usd: number | null;
   cost_routines_source: AdminCostSource | null;
   // The routine split itemized per routine, most expensive first (ranked

@@ -554,9 +554,15 @@ _EMPTY_USER_USAGE = {
         "cost_source": None,
     },
     "conversation_count": 0,
+    "project_conversation_count": 0,
+    "autoproject_conversation_count": 0,
     "routine_conversation_count": 0,
     "cost_excluding_routines_usd": 0.0,
     "cost_excluding_routines_source": None,
+    "cost_projects_usd": 0.0,
+    "cost_projects_source": None,
+    "cost_autoprojects_usd": 0.0,
+    "cost_autoprojects_source": None,
     "cost_routines_usd": 0.0,
     "cost_routines_source": None,
     "known_cost_usd": 0.0,
@@ -597,13 +603,15 @@ async def admin_user_report(
     the ``llm_calls_*`` rows' ``created_at`` like the most-expensive
     endpoint; the routine/non-routine split comes from the surviving
     conversation rows' ``routine_id`` (calls of deleted conversations count
-    as non-routine -- routine provenance dies with the row), and the routine
-    half is additionally broken out per routine (``routine_costs``, labeled
-    with the routine + project names, most expensive first) so the
-    priciest routines stand out. ``active_days`` is the union of distinct
-    UTC user-message days across the user's non-routine conversations,
-    clipped to the range (read from chat_history.json, so deleted
-    conversations contribute none).
+    as non-routine -- routine provenance dies with the row), the non-routine
+    conversation count and cost are further broken out by project and
+    AutoProject membership (from surviving rows' ``project_id`` /
+    ``autoproject_id``), and the routine half is additionally broken out per
+    routine (``routine_costs``, labeled with the routine + project names,
+    most expensive first) so the priciest routines stand out. ``active_days``
+    is the union of distinct UTC user-message days across the user's
+    non-routine conversations, clipped to the range (read from
+    chat_history.json, so deleted conversations contribute none).
     """
     start_date, end_date, start_dt, end_dt = _resolve_range_window(start, end)
 
@@ -611,8 +619,18 @@ async def admin_user_report(
     routine_by_conv = {
         row["id"]: row["routine_id"] for row in conv_rows if row["routine_id"]
     }
+    project_convs = {
+        row["id"] for row in conv_rows if row["project_id"] and not row["routine_id"]
+    }
+    autoproject_convs = {
+        row["id"] for row in conv_rows if row["autoproject_id"] and not row["routine_id"]
+    }
     usage_by_user = await get_usage_by_user(
-        start=start_dt, end=end_dt, routine_id_by_conversation=routine_by_conv
+        start=start_dt,
+        end=end_dt,
+        routine_id_by_conversation=routine_by_conv,
+        project_conversations=project_convs,
+        autoproject_conversations=autoproject_convs,
     )
     # One batched label lookup for every routine that appears in any
     # user's breakdown (routine name + owning project name).
@@ -666,10 +684,13 @@ async def admin_user_report(
                             in_range += 1
                 if in_range:
                     entry = by_user_messages.setdefault(
-                        row["user_id"], {"count": 0, "web": 0, "slack": 0, "autoproject": 0},
+                        row["user_id"],
+                        {"count": 0, "web": 0, "slack": 0, "autoproject": 0, "project": 0},
                     )
                     entry["count"] += in_range
                     entry[channel] = entry.get(channel, 0) + in_range
+                    if row.get("project_id"):
+                        entry["project"] += in_range
             if row["routine_id"]:
                 continue
             days = ChatStorage.user_message_active_days(row["id"], start_day, end_day)
@@ -691,7 +712,7 @@ async def admin_user_report(
         set(users_by_id) | set(usage_by_user) | set(active_days_by_user) | set(messages_by_user)
     )
 
-    _empty_messages = {"count": 0, "web": 0, "slack": 0, "autoproject": 0}
+    _empty_messages = {"count": 0, "web": 0, "slack": 0, "autoproject": 0, "project": 0}
     rows = []
     for user_id in report_user_ids:
         info = users_by_id.get(user_id)
@@ -703,15 +724,23 @@ async def admin_user_report(
             "user_name": (info.get("name") or "") if info else "(unknown user)",
             "active_days": len(active_days_by_user.get(user_id, ())),
             "user_message_count": msg_info["count"],
+            "project_user_message_count": msg_info["project"],
+            "autoproject_user_message_count": msg_info["autoproject"],
             "user_message_channels": {
                 "web": msg_info["web"],
                 "slack": msg_info["slack"],
                 "autoproject": msg_info["autoproject"],
             },
             "conversation_count": usage["conversation_count"],
+            "project_conversation_count": usage["project_conversation_count"],
+            "autoproject_conversation_count": usage["autoproject_conversation_count"],
             "routine_conversation_count": usage["routine_conversation_count"],
             "cost_excluding_routines_usd": usage["cost_excluding_routines_usd"],
             "cost_excluding_routines_source": usage["cost_excluding_routines_source"],
+            "cost_projects_usd": usage["cost_projects_usd"],
+            "cost_projects_source": usage["cost_projects_source"],
+            "cost_autoprojects_usd": usage["cost_autoprojects_usd"],
+            "cost_autoprojects_source": usage["cost_autoprojects_source"],
             "cost_routines_usd": usage["cost_routines_usd"],
             "cost_routines_source": usage["cost_routines_source"],
             "routine_costs": [

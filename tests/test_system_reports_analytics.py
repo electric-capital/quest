@@ -397,6 +397,63 @@ def test_usage_by_user_date_range_filters_calls(_isolated_db):
     assert result[7]["conversation_count"] == 1
 
 
+def test_usage_by_user_breaks_out_projects_and_autoprojects(_isolated_db):
+    """Non-routine conversations and cost break out by project and AutoProject,
+    while routine conversations stay in the routine split even if passed in
+    project_conversations, and unpriced models null only their own split."""
+    store, models_mod = _isolated_db
+    standalone = str(uuid.uuid4())
+    proj_chat_a, proj_chat_b = str(uuid.uuid4()), str(uuid.uuid4())
+    ap_run = str(uuid.uuid4())
+    routine_in_proj = str(uuid.uuid4())
+
+    def opus_cost(calls, output_tokens):
+        return calls * 100 * 5 / 1_000_000 + output_tokens * 25 / 1_000_000
+
+    _record_anthropic(store, models_mod, standalone, output_tokens=1_000, user_id=1)
+    _record_anthropic(store, models_mod, proj_chat_a, output_tokens=2_000, user_id=1)
+    _record_anthropic(store, models_mod, proj_chat_b, output_tokens=3_000, user_id=1)
+    _record_anthropic(store, models_mod, ap_run, output_tokens=4_000, user_id=1)
+    _record_anthropic(store, models_mod, routine_in_proj, output_tokens=5_000, user_id=1)
+
+    # User 2: unpriced model in standalone + priced project + priced AutoProject.
+    u2_standalone = str(uuid.uuid4())
+    u2_proj = str(uuid.uuid4())
+    u2_ap = str(uuid.uuid4())
+    _record_gemini(store, models_mod, u2_standalone, prompt=1_000, candidates=100,
+                   model="gemini-unpriced-model", user_id=2)
+    _record_anthropic(store, models_mod, u2_proj, output_tokens=1_000, user_id=2)
+    _record_anthropic(store, models_mod, u2_ap, output_tokens=2_000, user_id=2)
+
+    result = _run(store.get_usage_by_user(
+        routine_id_by_conversation={routine_in_proj: "routine-1"},
+        # Routine conversation intentionally included to prove routine wins.
+        project_conversations={proj_chat_a, proj_chat_b, routine_in_proj, u2_proj},
+        autoproject_conversations={ap_run, u2_ap},
+    ))
+
+    user1 = result[1]
+    assert user1["conversation_count"] == 4
+    assert user1["project_conversation_count"] == 2
+    assert user1["autoproject_conversation_count"] == 1
+    assert user1["routine_conversation_count"] == 1
+    assert user1["cost_excluding_routines_usd"] == pytest.approx(opus_cost(4, 10_000), abs=1e-9)
+    assert user1["cost_projects_usd"] == pytest.approx(opus_cost(2, 5_000), abs=1e-9)
+    assert user1["cost_projects_source"] == "estimated"
+    assert user1["cost_autoprojects_usd"] == pytest.approx(opus_cost(1, 4_000), abs=1e-9)
+    assert user1["cost_autoprojects_source"] == "estimated"
+    assert user1["cost_routines_usd"] == pytest.approx(opus_cost(1, 5_000), abs=1e-9)
+
+    user2 = result[2]
+    assert user2["conversation_count"] == 3
+    assert user2["project_conversation_count"] == 1
+    assert user2["autoproject_conversation_count"] == 1
+    # Unpriced standalone chat nulls non-routine total, but project & AutoProject stay exact.
+    assert user2["cost_excluding_routines_usd"] is None
+    assert user2["cost_projects_usd"] == pytest.approx(opus_cost(1, 1_000), abs=1e-9)
+    assert user2["cost_autoprojects_usd"] == pytest.approx(opus_cost(1, 2_000), abs=1e-9)
+
+
 # ---------------------------------------------------------------------------
 # get_usage_by_model
 # ---------------------------------------------------------------------------

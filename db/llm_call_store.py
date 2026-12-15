@@ -555,6 +555,8 @@ async def get_usage_by_user(
     start: Optional[datetime] = None,
     end: Optional[datetime] = None,
     routine_id_by_conversation: Optional[dict[str, str]] = None,
+    project_conversations: Optional[set[str]] = None,
+    autoproject_conversations: Optional[set[str]] = None,
 ) -> dict[int, dict]:
     """Return per-user token usage and cost aggregates for a date window.
 
@@ -566,7 +568,10 @@ async def get_usage_by_user(
     ``routine_id`` on its surviving row -- the store has no routine knowledge
     of its own) splits the cost figure in two and additionally breaks the
     routine half out per routine; conversations absent from the mapping are
-    treated as non-routine.
+    treated as non-routine. ``project_conversations`` and
+    ``autoproject_conversations`` further break out the non-routine subset
+    (routine conversations live in projects too, so they stay in the routine
+    split rather than being double-counted as project conversations/spend).
 
     Returns:
         Mapping of user_id -> {
@@ -575,7 +580,9 @@ async def get_usage_by_user(
                                # user's conversations (routines included)
             "total": {...},    # same coarse total shape/None convention
             # Distinct conversations with at least one call in the window:
-            "conversation_count": N,          # non-routine only
+            "conversation_count": N,             # non-routine only
+            "project_conversation_count": N,     # non-routine subset in projects
+            "autoproject_conversation_count": N, # non-routine subset in AutoProjects
             "routine_conversation_count": N,
             # Cost split; each is None when any model in that split lacks
             # pricing (the usual partial-sum convention, per split), with
@@ -583,6 +590,10 @@ async def get_usage_by_user(
             # None while the split has no priced contribution):
             "cost_excluding_routines_usd": float | None,
             "cost_excluding_routines_source": str | None,
+            "cost_projects_usd": float | None,
+            "cost_projects_source": str | None,
+            "cost_autoprojects_usd": float | None,
+            "cost_autoprojects_source": str | None,
             "cost_routines_usd": float | None,
             "cost_routines_source": str | None,
             # Sum of the priced per-model estimates (both splits) -- the
@@ -606,6 +617,8 @@ async def get_usage_by_user(
         }
     """
     routine_by_conv = routine_id_by_conversation or {}
+    project_convs = project_conversations or set()
+    autoproject_convs = autoproject_conversations or set()
     by_key, user_ids = await _collect_usage_buckets(start=start, end=end)
 
     by_user: dict[int, dict] = {}
@@ -622,9 +635,15 @@ async def get_usage_by_user(
                     "cost_source": None,
                 },
                 "conversations": set(),
+                "project_conversations": set(),
+                "autoproject_conversations": set(),
                 "routine_conversations": set(),
                 "cost_excluding_routines_usd": 0.0,
                 "cost_excluding_routines_source": None,
+                "cost_projects_usd": 0.0,
+                "cost_projects_source": None,
+                "cost_autoprojects_usd": 0.0,
+                "cost_autoprojects_source": None,
                 "cost_routines_usd": 0.0,
                 "cost_routines_source": None,
                 "known_cost_usd": 0.0,
@@ -667,6 +686,24 @@ async def get_usage_by_user(
                 cost,
                 source,
             )
+            if conv_id in project_convs:
+                entry["project_conversations"].add(conv_id)
+                add_cost(
+                    entry,
+                    "cost_projects_usd",
+                    "cost_projects_source",
+                    cost,
+                    source,
+                )
+            elif conv_id in autoproject_convs:
+                entry["autoproject_conversations"].add(conv_id)
+                add_cost(
+                    entry,
+                    "cost_autoprojects_usd",
+                    "cost_autoprojects_source",
+                    cost,
+                    source,
+                )
 
         # Merge into the per-user per-model breakdown. Same-tier pricing is
         # linear in the token fields, and the tier split happened per call
@@ -723,12 +760,24 @@ async def get_usage_by_user(
             "models": models,
             "total": total,
             "conversation_count": len(entry["conversations"]),
+            "project_conversation_count": len(entry["project_conversations"]),
+            "autoproject_conversation_count": len(entry["autoproject_conversations"]),
             "routine_conversation_count": len(entry["routine_conversations"]),
             "cost_excluding_routines_usd": (
                 None if entry["cost_excluding_routines_usd"] is None
                 else round(entry["cost_excluding_routines_usd"], 6)
             ),
             "cost_excluding_routines_source": entry["cost_excluding_routines_source"],
+            "cost_projects_usd": (
+                None if entry["cost_projects_usd"] is None
+                else round(entry["cost_projects_usd"], 6)
+            ),
+            "cost_projects_source": entry["cost_projects_source"],
+            "cost_autoprojects_usd": (
+                None if entry["cost_autoprojects_usd"] is None
+                else round(entry["cost_autoprojects_usd"], 6)
+            ),
+            "cost_autoprojects_source": entry["cost_autoprojects_source"],
             "cost_routines_usd": (
                 None if entry["cost_routines_usd"] is None
                 else round(entry["cost_routines_usd"], 6)
