@@ -273,56 +273,58 @@ export function TotalUsageReport() {
         <div className="total-usage-loading">Loading...</div>
       ) : (
         <>
-          <table className="total-usage-matrix">
-            <thead>
-              <tr>
-                <th className="col-period">Period</th>
-                {METRIC_COLUMNS.map((column) => (
-                  <th key={column.key} title={column.title}>
-                    {column.label}
-                  </th>
+          <div className="report-table-scroll">
+            <table className="total-usage-matrix">
+              <thead>
+                <tr>
+                  <th className="col-period">Period</th>
+                  {METRIC_COLUMNS.map((column) => (
+                    <th key={column.key} title={column.title}>
+                      {column.label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {report.windows.map((window) => (
+                  <tr key={window.days}>
+                    <td className="col-period">
+                      <div className="usage-period-label">{describeWindow(window.days)}</div>
+                      <div className="usage-period-range">
+                        {formatDateRange(window.current.start, window.current.end)}
+                      </div>
+                    </td>
+                    {METRIC_COLUMNS.map((column) => (
+                      <MetricCell
+                        key={column.key}
+                        column={column}
+                        current={window.current}
+                        previous={window.previous}
+                        days={window.days}
+                      />
+                    ))}
+                  </tr>
                 ))}
-              </tr>
-            </thead>
-            <tbody>
-              {report.windows.map((window) => (
-                <tr key={window.days}>
+                <tr className="usage-lifetime-row">
                   <td className="col-period">
-                    <div className="usage-period-label">{describeWindow(window.days)}</div>
+                    <div className="usage-period-label">All time</div>
                     <div className="usage-period-range">
-                      {formatDateRange(window.current.start, window.current.end)}
+                      since {formatDateRange(report.lifetime.start, report.lifetime.start)}
                     </div>
                   </td>
                   {METRIC_COLUMNS.map((column) => (
                     <MetricCell
                       key={column.key}
                       column={column}
-                      current={window.current}
-                      previous={window.previous}
-                      days={window.days}
+                      current={report.lifetime}
+                      previous={null}
+                      days={null}
                     />
                   ))}
                 </tr>
-              ))}
-              <tr className="usage-lifetime-row">
-                <td className="col-period">
-                  <div className="usage-period-label">All time</div>
-                  <div className="usage-period-range">
-                    since {formatDateRange(report.lifetime.start, report.lifetime.start)}
-                  </div>
-                </td>
-                {METRIC_COLUMNS.map((column) => (
-                  <MetricCell
-                    key={column.key}
-                    column={column}
-                    current={report.lifetime}
-                    previous={null}
-                    days={null}
-                  />
-                ))}
-              </tr>
-            </tbody>
-          </table>
+              </tbody>
+            </table>
+          </div>
 
           <div className="total-usage-trends-header">
             <span className="total-usage-trends-title">Trends</span>

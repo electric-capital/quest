@@ -158,7 +158,7 @@ export function PolledReportFrame({
       ) : rowCount === 0 ? (
         <div className="latest-active-conversations-empty">{emptyLabel}</div>
       ) : (
-        children
+        <div className="report-table-scroll">{children}</div>
       )}
       {report.error && (
         <div className="latest-active-conversations-error">error: {report.error}</div>

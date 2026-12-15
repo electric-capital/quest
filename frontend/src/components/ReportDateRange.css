@@ -9,6 +9,7 @@
   color: rgba(255, 255, 255, 0.85);
   font-size: 0.6875rem;
   padding: 0.125rem 0.25rem;
+  max-width: 100%;
   cursor: pointer;
   color-scheme: dark;
 }
@@ -23,8 +24,10 @@
 
 .report-custom-range {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.25rem;
+  max-width: 100%;
 }
 
 .report-custom-range input[type='date'] {
@@ -34,10 +37,31 @@
   color: rgba(255, 255, 255, 0.85);
   font-size: 0.6875rem;
   padding: 0.125rem 0.25rem;
+  min-width: 0;
+  max-width: 100%;
   color-scheme: dark;
 }
 
 .report-custom-range-sep {
   font-size: 0.6875rem;
   color: rgba(255, 255, 255, 0.45);
+}
+
+@media (max-width: 768px) {
+  .report-range-select {
+    min-height: 32px;
+    padding: 0.25rem 0.5rem;
+  }
+
+  /* Keep the preset select + refresh button together on the first row and put
+     the two custom date inputs neatly on their own line underneath. */
+  .report-custom-range {
+    order: 5;
+    flex-basis: 100%;
+  }
+
+  .report-custom-range input[type='date'] {
+    min-height: 32px;
+    padding: 0.25rem 0.375rem;
+  }
 }

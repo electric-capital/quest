@@ -78,7 +78,21 @@
   background-color: rgba(234, 179, 8, 0.16);
 }
 
+.providers-report table {
+  min-width: 1060px;
+}
+
 .providers-report .provider-status-unconfigured {
   color: rgba(255, 255, 255, 0.6);
   background-color: rgba(255, 255, 255, 0.08);
+}
+
+@media (max-width: 768px) {
+  .providers-report .col-provider {
+    width: 140px;
+  }
+
+  .providers-report .col-tokens {
+    width: 300px;
+  }
 }

@@ -108,12 +108,12 @@ export function FeatureUsageReportFrame({
     <div className="feature-report">
       <div className="feature-report-header">
         <h3>{title}</h3>
+        {summary && (
+          <span className="feature-report-summary" title={summaryTitle}>
+            {summary}
+          </span>
+        )}
         <div className="header-actions">
-          {summary && (
-            <span className="feature-report-summary" title={summaryTitle}>
-              {summary}
-            </span>
-          )}
           <ReportDateRange {...range} />
           <button
             type="button"
@@ -132,7 +132,7 @@ export function FeatureUsageReportFrame({
       ) : emptyMessage ? (
         <div className="feature-report-empty">{emptyMessage}</div>
       ) : (
-        children
+        <div className="report-table-scroll">{children}</div>
       )}
       {error && <div className="feature-report-error">error: {error}</div>}
     </div>

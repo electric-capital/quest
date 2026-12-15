@@ -78,7 +78,7 @@ export function SkillsReportTable() {
       emptyMessage={rows && rows.length === 0 ? 'No skill loads in the selected range.' : null}
       error={error}
     >
-      <table>
+      <table className="feature-report-compact">
         <thead>
           <tr>
             <th className="col-owner col-w32">Skill</th>

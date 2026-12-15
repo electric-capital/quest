@@ -11,8 +11,10 @@
 
 .top-conversations-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 0.375rem 0.75rem;
   padding: 0.375rem 0.75rem;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
@@ -28,8 +30,9 @@
 
 .top-conversations-header .header-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.375rem;
+  gap: 0.375rem 0.5rem;
 }
 
 /* The range select + custom date inputs are the shared ReportDateRange
@@ -72,6 +75,7 @@
 
 .top-conversations table {
   width: 100%;
+  min-width: 1180px;
   border-collapse: collapse;
   table-layout: fixed;
 }
@@ -172,4 +176,94 @@
   background-color: rgba(255, 80, 80, 0.08);
   color: rgba(255, 150, 150, 0.9);
   font-size: 0.75rem;
+}
+
+/* Pin both # and Conversation together as one sticky lead block on narrow
+   viewports, with col-tokens absorbing any leftover width so col-rank stays
+   an exact 32px without a seam. */
+@media (max-width: 1024px) {
+  .top-conversations .col-rank {
+    width: 32px;
+    padding-left: 0.5rem;
+    padding-right: 0.25rem;
+    border-right: none;
+    box-shadow: none;
+  }
+
+  .top-conversations thead th.col-title,
+  .top-conversations tbody td.col-title {
+    position: sticky;
+    left: 32px;
+    z-index: 1;
+    width: 145px;
+    padding-left: 0.375rem;
+    border-right: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 4px 0 10px -2px rgba(0, 0, 0, 0.45);
+  }
+
+  .top-conversations thead th.col-title {
+    z-index: 2;
+    background-color: #232323;
+  }
+
+  .top-conversations tbody td.col-title {
+    background-color: #1f1f1f;
+  }
+
+  .top-conversations .col-tokens {
+    width: 280px;
+  }
+}
+
+@media (max-width: 768px) {
+  .top-conversations-header .refresh-button {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0.375rem;
+  }
+
+  .top-conversations thead th,
+  .top-conversations tbody td {
+    padding: 0.4rem 0.5rem;
+  }
+
+  .top-conversations tbody td {
+    vertical-align: top;
+  }
+
+  .top-conversations .col-rank {
+    width: 28px;
+    padding-left: 0.4rem;
+    padding-right: 0.2rem;
+  }
+
+  .top-conversations thead th.col-title,
+  .top-conversations tbody td.col-title {
+    left: 28px;
+    width: 120px;
+  }
+
+  .top-conversations .col-user {
+    width: 110px;
+  }
+
+  .top-conversations .user-cell-name,
+  .top-conversations .user-cell-email {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .top-conversations .user-cell-email {
+    margin-left: 0;
+    font-size: 0.6875rem;
+  }
+
+  .top-conversations .col-cost {
+    width: 82px;
+  }
+
+  .top-conversations .col-tokens {
+    width: 280px;
+  }
 }

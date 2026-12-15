@@ -172,7 +172,7 @@ export function MemoriesReportTable() {
       emptyMessage={rows && rows.length === 0 ? 'No memories or suggestions in the system.' : null}
       error={error}
     >
-      <table>
+      <table className="feature-report-wide">
         <thead>
           <tr>
             <th className="col-owner col-w14">User</th>
