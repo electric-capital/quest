@@ -19,9 +19,10 @@
  * - "Require approval for agent writes" (can_require_approval, owner): PUT
  *   require_approval without a concurrency token (row writes move
  *   updated_at); the menu stays open so the new state is visible;
- * - Share (can_share, owner): a reserved slot, disabled until a host passes
- *   `onOpenShare` (the sharing dialog is phase C2; the viewer passes none).
- *   The disabled item says why in visible secondary text
+ * - Share (can_share, owner): opens the Share dialog through `onOpenShare`
+ *   (from the menu, the `S` shortcut, the header's Share button or the
+ *   owner's share chips). A host that passes no `onOpenShare` gets a
+ *   disabled slot saying why in visible secondary text
  *   (SHARE_UNAVAILABLE_NOTE), linked with aria-describedby: a `title` alone
  *   is neither shown on touch screens nor read on a disabled button;
  * - Delete (can_delete, owner): DocConfirmDialog naming the row count, then
@@ -50,9 +51,11 @@
  * Beside the title: the mode badge (a public table only, as for docs), an
  * "Approval required" chip while the switch is on, the project chip (a link
  * to that project's tables when the project is the viewer's own, plain text
- * otherwise) and the share chips -- for the owner one read-only chip per
- * grant ("Everyone" for the everyone grant, "· can edit" for write), for a
- * recipient who shared it and whether they can edit.
+ * otherwise) and the share chips -- for the owner one chip per grant
+ * ("Everyone" for the everyone grant, "· can edit" for write; clickable to
+ * open the Share dialog when `onOpenShare` is wired), for a recipient who
+ * shared it and whether they can edit. On the right, the Share action button
+ * when `can_share` and `onOpenShare` are set (mirroring DocHeader).
  */
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react';
@@ -101,7 +104,7 @@ const REQUIRE_APPROVAL_ON_NOTICE = 'Agents now need your approval before changin
 const REQUIRE_APPROVAL_OFF_NOTICE = 'Agents can change this table without approval again.';
 export const TABLE_APPROVAL_CHIP_TITLE =
   "Conversations need the owner's approval before changing this table.";
-/** Why the disabled Share slot does nothing (sharing UI: phase C2). */
+/** Why the disabled Share slot does nothing when a host omits `onOpenShare`. */
 export const SHARE_UNAVAILABLE_NOTE = "Sharing isn't available here yet";
 /** Why the disabled Edit rows slot does nothing (no row editing in the UI yet). */
 export const EDIT_ROWS_UNAVAILABLE_NOTE = "Editing rows here isn't available yet";
@@ -190,7 +193,7 @@ export interface TableHeaderProps {
   onOpenColumns?: () => void;
   /** Open the History drawer (editors); no History item without it. */
   onOpenHistory?: () => void;
-  /** Open the Share dialog (owner; phase C2); a disabled slot without it. */
+  /** Open the Share dialog (owner); a disabled slot without it. */
   onOpenShare?: () => void;
   /** The title (menu) button, for the host to return focus to. */
   menuButtonRef?: Ref<HTMLButtonElement>;
@@ -652,24 +655,49 @@ export function TableHeader({
                   <span className="doc-header-project-name">AutoProject table</span>
                 </span>
               )}
-              {shownShares.map((share) => (
-                <span
-                  key={share.id}
-                  className="doc-header-project-chip doc-header-chip--static table-header-share-chip"
-                  title={share.user?.email ?? (share.user_id === null ? 'Everyone on this install' : undefined)}
-                >
-                  <Users size={12} strokeWidth={2.25} aria-hidden="true" />
-                  <span className="doc-header-project-name">{tableShareLabel(share)}</span>
-                </span>
-              ))}
-              {hiddenShares.length > 0 && (
-                <span
-                  className="doc-header-project-chip doc-header-chip--static table-header-share-chip"
-                  title={hiddenShares.map(tableShareLabel).join('\n')}
-                >
-                  <span className="doc-header-project-name">+{hiddenShares.length}</span>
-                </span>
-              )}
+              {shownShares.map((share) => {
+                const title =
+                  share.user?.email ?? (share.user_id === null ? 'Everyone on this install' : undefined);
+                return shareEnabled ? (
+                  <button
+                    key={share.id}
+                    type="button"
+                    className="doc-header-project-chip doc-header-share-chip table-header-share-chip"
+                    onClick={runShare}
+                    title={title}
+                  >
+                    <Users size={12} strokeWidth={2.25} aria-hidden="true" />
+                    <span className="doc-header-project-name">{tableShareLabel(share)}</span>
+                  </button>
+                ) : (
+                  <span
+                    key={share.id}
+                    className="doc-header-project-chip doc-header-chip--static table-header-share-chip"
+                    title={title}
+                  >
+                    <Users size={12} strokeWidth={2.25} aria-hidden="true" />
+                    <span className="doc-header-project-name">{tableShareLabel(share)}</span>
+                  </span>
+                );
+              })}
+              {hiddenShares.length > 0 &&
+                (shareEnabled ? (
+                  <button
+                    type="button"
+                    className="doc-header-project-chip doc-header-share-chip table-header-share-chip"
+                    onClick={runShare}
+                    title={hiddenShares.map(tableShareLabel).join('\n')}
+                  >
+                    <span className="doc-header-project-name">+{hiddenShares.length}</span>
+                  </button>
+                ) : (
+                  <span
+                    className="doc-header-project-chip doc-header-chip--static table-header-share-chip"
+                    title={hiddenShares.map(tableShareLabel).join('\n')}
+                  >
+                    <span className="doc-header-project-name">+{hiddenShares.length}</span>
+                  </span>
+                ))}
               {table.shared_with_me && (
                 <span
                   className="doc-header-project-chip doc-header-chip--static table-header-share-chip"
@@ -684,6 +712,20 @@ export function TableHeader({
             </div>
           )}
         </div>
+
+        {shareEnabled && (
+          <div className="doc-header-actions">
+            <button
+              type="button"
+              className="doc-header-action-button"
+              onClick={runShare}
+              title="Share the table"
+            >
+              <Users size={16} aria-hidden="true" />
+              <span>Share</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {notice && (
