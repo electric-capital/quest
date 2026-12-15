@@ -1,9 +1,10 @@
 """Shared Google Drive plumbing for Drive-backed action request handlers.
 
-Used by ``upload_to_drive.py`` and ``create_drive_folder.py``: API base
-constants, the ``drive.file`` scope check helpers, Google-API error
-extraction, best-effort folder-name resolution for preview cards, and the
-``create_folder()`` call both handlers share.
+Used by ``upload_to_drive.py``, ``create_drive_folder.py``, and
+``update_drive_sharing.py``: API base constants, Drive OAuth scope check
+helpers, Google-API error extraction, best-effort folder-name resolution
+for preview cards, and the ``create_folder()`` call shared by uploads and
+folder creation.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3"
 DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
 
 DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
+DRIVE_WRITE_SCOPES = (DRIVE_FILE_SCOPE, DRIVE_SCOPE)
 
 _FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 
@@ -32,6 +35,13 @@ def _drive_reauth_message() -> str:
     return (
         "Google Drive write access requires reconnecting Google Services via "
         "Settings > Data Connections."
+    )
+
+
+def _drive_sharing_reauth_message() -> str:
+    return (
+        "Managing Google Drive sharing settings requires full Drive access. "
+        "Please reconnect Google Services via Settings > Data Connections."
     )
 
 

@@ -34,6 +34,7 @@ def _snippet(type_name: str, params: dict) -> str:
     ("create_calendar_invite", "Created"),
     ("edit_calendar_event", "Updated"),
     ("create_drive_folder", "Created"),
+    ("update_drive_sharing", "Updated"),
     ("create_skill", "Created"),
     ("edit_skill", "Saved"),
     ("edit_google_spreadsheet", "Saved"),
@@ -74,6 +75,11 @@ def test_drive_snippets_cover_multi_and_legacy_shapes():
     }) == "2 files: a.txt, ..."
     # Legacy single {path, filename?} shape.
     assert _snippet("upload_to_drive", {"path": "x/y.csv"}) == "y.csv"
+    assert _snippet("update_drive_sharing", {
+        "file_id": "F1",
+        "add": [{"type": "user", "email": "alice@example.com", "role": "writer"}],
+        "current_sharing": {"file_name": "Q3 Budget"},
+    }) == "Q3 Budget -- alice@example.com (Editor)"
 
 
 def test_spreadsheet_and_skill_snippets():

@@ -115,4 +115,5 @@ The result carries `filename`, `size_bytes`, `format`, `export_mime_type`, and `
 - Presentation IDs can be found in Google Slides URLs (e.g., `https://docs.google.com/presentation/d/PRESENTATION_ID/edit`).
 - `pageObjectId` is the `objectId` of a slide/master/layout found in the presentation's `slides[]`, `masters[]`, or `layouts[]`.
 - The Slides API has no list endpoint; to list presentations you MUST use the Drive API with `mimeType='application/vnd.google-apps.presentation'` in the `q` parameter. Use URL encoding for query strings (spaces become %20, quotes become %27).
-- Use the `fields` parameter to request only the data you need, which reduces response size and saves tokens. A full untrimmed presentation will often exceed the response size limit."""
+- Use the `fields` parameter to request only the data you need, which reduces response size and saves tokens. A full untrimmed presentation will often exceed the response size limit.
+- **Sharing & permissions:** Google Slides sharing is managed through Google Drive -- load `system:drive` to read permissions (`authed_get` on `/drive/v3/files/PRESENTATION_ID/permissions`) or change sharing settings (`update_drive_sharing` action request)."""

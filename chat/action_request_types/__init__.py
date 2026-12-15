@@ -34,6 +34,7 @@ from chat.action_request_types.create_memory import CreateMemoryHandler
 from chat.action_request_types.archive_memory import ArchiveMemoryHandler
 from chat.action_request_types.upload_to_drive import UploadToDriveHandler
 from chat.action_request_types.create_drive_folder import CreateDriveFolderHandler
+from chat.action_request_types.update_drive_sharing import UpdateDriveSharingHandler
 from chat.action_request_types.create_skill import CreateSkillHandler
 from chat.action_request_types.edit_skill import EditSkillHandler
 from chat.action_request_types.create_routine import CreateRoutineHandler
@@ -56,6 +57,7 @@ register_handler(CreateMemoryHandler())
 register_handler(ArchiveMemoryHandler())
 register_handler(UploadToDriveHandler())
 register_handler(CreateDriveFolderHandler())
+register_handler(UpdateDriveSharingHandler())
 register_handler(CreateSkillHandler())
 register_handler(EditSkillHandler())
 register_handler(CreateRoutineHandler())

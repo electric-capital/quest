@@ -118,4 +118,5 @@ tool_call(tool_name="google_export_doc", arguments={{"document_id": "DOCUMENT_ID
 **Important Notes:**
 - Document IDs can be found in Google Docs URLs (e.g., `https://docs.google.com/document/d/DOCUMENT_ID/edit`)
 - To list Google Docs, you MUST include `mimeType='application/vnd.google-apps.document'` in the `q` parameter of the Drive API query. Use URL encoding for query strings (spaces become %20, quotes become %27).
-- Use the `fields` parameter to request only the data you need, which reduces response size and saves tokens."""
+- Use the `fields` parameter to request only the data you need, which reduces response size and saves tokens.
+- **Sharing & permissions:** Google Docs sharing is managed through Google Drive -- load `system:drive` to read permissions (`authed_get` on `/drive/v3/files/DOCUMENT_ID/permissions`) or change sharing settings (`update_drive_sharing` action request)."""

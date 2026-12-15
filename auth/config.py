@@ -139,6 +139,7 @@ GOOGLE_SERVICE_SCOPES = [
     "https://www.googleapis.com/auth/calendar.events",
     "https://www.googleapis.com/auth/drive.readonly",
     "https://www.googleapis.com/auth/drive.file",  # Create/edit app-created files (e.g., save markdown as Google Docs)
+    "https://www.googleapis.com/auth/drive",  # Full Drive access (sharing/permissions on existing files and shared drives)
     "https://www.googleapis.com/auth/documents.readonly",
     "https://www.googleapis.com/auth/spreadsheets.readonly",
     "https://www.googleapis.com/auth/spreadsheets",  # Cell writes via the edit_google_spreadsheet action request

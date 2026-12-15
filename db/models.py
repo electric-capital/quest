@@ -47,6 +47,7 @@ class ActionRequestType(StrEnum):
     ARCHIVE_MEMORY = "archive_memory"
     UPLOAD_TO_DRIVE = "upload_to_drive"
     CREATE_DRIVE_FOLDER = "create_drive_folder"
+    UPDATE_DRIVE_SHARING = "update_drive_sharing"
     CREATE_SKILL = "create_skill"
     EDIT_SKILL = "edit_skill"
     CREATE_ROUTINE = "create_routine"
