@@ -95,17 +95,47 @@ async def _agent_brief_authorship(
 
 
 # ---------------------------------------------------------------------------
+# Folders
+# ---------------------------------------------------------------------------
+
+
+def folder_view(folder: dict, *, ancestors: Optional[list[dict]] = None) -> dict:
+    """Shape of an AutoProject folder for list and detail responses."""
+    row = {
+        "id": folder["id"],
+        "name": folder["name"],
+        "parent_id": folder["parent_id"],
+        "pinned": folder["pinned"],
+        "pinned_at": folder["pinned_at"],
+        "subfolder_count": folder.get("subfolder_count", 0),
+        "autoproject_count": folder.get("autoproject_count", 0),
+        "created_at": folder["created_at"],
+        "updated_at": folder["updated_at"],
+    }
+    if ancestors is not None:
+        row["ancestors"] = ancestors
+    return row
+
+
+async def build_folder_detail(user_id: int, folder: dict) -> dict:
+    """Folder detail with its ancestor chain (root down to itself)."""
+    ancestors = await autoproject_store.get_folder_ancestors(user_id, folder["id"])
+    return folder_view(folder, ancestors=ancestors)
+
+
+# ---------------------------------------------------------------------------
 # AutoProjects
 # ---------------------------------------------------------------------------
 
 
 def autoproject_list_row(autoproject: dict) -> dict:
     """A ``GET /autoprojects`` row from an ``autoproject_store.list_autoprojects`` row:
-    ``{id, title, archived, last_activity_at, active_run, unread, event_seq,
+    ``{id, title, folder_id, archived, last_activity_at, active_run, unread, event_seq,
     unread_seq, read_seq}``."""
     return {
         "id": autoproject["id"],
         "title": autoproject["title"],
+        "folder_id": autoproject.get("folder_id"),
         "archived": autoproject["archived"],
         "last_activity_at": autoproject["last_activity_at"],
         "active_run": autoproject.get("active_run"),
@@ -122,8 +152,8 @@ async def build_autoproject_detail(autoproject: dict) -> dict:
 
     Shape::
 
-        {id, title, title_is_default, archived, brief, brief_version,
-         brief_updated_at, brief_source, brief_run_seq,
+        {id, title, title_is_default, folder_id, folder_path, archived, brief,
+         brief_version, brief_updated_at, brief_source, brief_run_seq,
          model, thinking_effort, run_count, active_run: {id, seq, status}
          | None, event_seq, unread_seq, read_seq, unread, created_at,
          updated_at, last_activity_at}
@@ -137,10 +167,18 @@ async def build_autoproject_detail(autoproject: dict) -> dict:
     agent_brief_source, agent_brief_run_seq = await _agent_brief_authorship(
         autoproject_id, autoproject["agent_brief_version"],
     )
+    folder_id = autoproject.get("folder_id")
+    folder_path = (
+        await autoproject_store.get_folder_ancestors(autoproject["user_id"], folder_id)
+        if folder_id
+        else []
+    )
     return {
         "id": autoproject_id,
         "title": autoproject["title"],
         "title_is_default": autoproject["title_is_default"],
+        "folder_id": folder_id,
+        "folder_path": folder_path,
         "archived": autoproject["archived"],
         "brief": autoproject["brief"],
         "brief_version": autoproject["brief_version"],

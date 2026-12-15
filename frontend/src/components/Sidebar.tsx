@@ -50,7 +50,14 @@ import { useTables } from '../hooks/useTables';
 import { parseTablesRoute, tableViewerPath, tablesListPath } from '../utils/tablesRoute';
 import { SIDEBAR_TABLE_LIMIT } from '../utils/allTablesGrouping';
 import { useAutoProjects } from '../hooks/useAutoProjects';
-import { newAutoProjectPath, parseAutoProjectsRoute, autoprojectPath, autoprojectsListPath } from '../utils/autoprojectsRoute';
+import { useAutoProjectFolders } from '../hooks/useAutoProjectFolders';
+import {
+  autoprojectFolderPath,
+  autoprojectPath,
+  autoprojectsListPath,
+  newAutoProjectPath,
+  parseAutoProjectsRoute,
+} from '../utils/autoprojectsRoute';
 import { SearchModal } from './SearchModal';
 import { QuestLogo } from './QuestLogo';
 import { RequestsBadge } from './sidebar/RequestsBadge';
@@ -155,9 +162,12 @@ export const Sidebar = React.memo(function Sidebar({
   // a run open highlights its AutoProject's row too.
   const autoprojectsEnabled = enabledFeatures.includes(AUTOPROJECTS_FEATURE);
   const userAutoProjects = useAutoProjects({ enabled: autoprojectsEnabled });
+  const userAutoProjectFolders = useAutoProjectFolders({ enabled: autoprojectsEnabled });
   const autoprojectsRoute = parseAutoProjectsRoute(location.pathname, location.search);
   const activeAutoProjectId =
     autoprojectsRoute?.kind === 'page' || autoprojectsRoute?.kind === 'run' ? autoprojectsRoute.autoprojectId : null;
+  const activeAutoProjectFolderId =
+    autoprojectsRoute?.kind === 'folder' ? autoprojectsRoute.folderId : null;
 
   // Per-project conversation filters. Default to false (hide archived, hide
   // Slack conversations) on every page load; no persistence. Independent of
@@ -555,10 +565,13 @@ export const Sidebar = React.memo(function Sidebar({
             {autoprojectsEnabled && (
               <AutoProjectsSection
                 autoprojects={userAutoProjects.autoprojects}
+                folders={userAutoProjectFolders.folders}
                 loading={userAutoProjects.loading}
                 error={userAutoProjects.error}
                 activeAutoProjectId={activeAutoProjectId}
+                activeFolderId={activeAutoProjectFolderId}
                 onOpenAutoProject={(id) => handleOpenAutoProjectsPath(autoprojectPath(id))}
+                onOpenFolder={(id) => handleOpenAutoProjectsPath(autoprojectFolderPath(id))}
                 onOpenAll={() => handleOpenAutoProjectsPath(autoprojectsListPath())}
                 onOpenArchived={() => handleOpenAutoProjectsPath(autoprojectsListPath({ archived: true }))}
                 onNewAutoProject={() => handleOpenAutoProjectsPath(newAutoProjectPath())}

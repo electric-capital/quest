@@ -32,12 +32,52 @@
 }
 
 .autoproject-new-page-note {
-  margin: 0 auto 1.5rem;
+  margin: 0 auto 1.25rem;
   max-width: 34rem;
   font-size: 0.95rem;
   line-height: 1.5;
   text-align: center;
   color: var(--text-secondary);
+}
+
+.autoproject-new-page-folder-row {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 1rem;
+}
+
+.autoproject-new-page-folder-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  max-width: 100%;
+  height: 2rem;
+  padding: 0 0.85rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background-color: var(--surface-raised);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s, color 0.12s;
+}
+
+.autoproject-new-page-folder-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.autoproject-new-page-folder-btn:hover:not(:disabled) {
+  background-color: var(--hover);
+  color: var(--text);
+}
+
+.autoproject-new-page-folder-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .autoproject-new-page-error {

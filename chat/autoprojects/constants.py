@@ -23,6 +23,11 @@ AUTOPROJECT_BRIEF_MAX_VERSIONS = 50
 # Unarchived AutoProjects per user; creating (or unarchiving) beyond it is refused.
 MAX_ACTIVE_AUTOPROJECTS_PER_USER = 200
 
+# --- AutoProject folders (``autoproject_folders`` row) -----------------------------------
+
+AUTOPROJECT_FOLDER_NAME_MAX_CHARS = 120
+MAX_AUTOPROJECT_FOLDERS_PER_USER = 500
+
 # --- Run log entry (``autoproject_runs`` row) -------------------------------------
 
 # The run's prompt (the run conversation's one user message), stored verbatim.
@@ -119,6 +124,11 @@ def autoproject_not_found_message(autoproject_id: str) -> str:
     one). Never build an AutoProject not-found message any other way.
     """
     return f"AutoProject not found: {autoproject_id}"
+
+
+def autoproject_folder_not_found_message(folder_id: str) -> str:
+    """The ONE not-found text for AutoProject folders (missing and foreign)."""
+    return f"AutoProject folder not found: {folder_id}"
 
 
 def autoprojects_disabled_message() -> str:

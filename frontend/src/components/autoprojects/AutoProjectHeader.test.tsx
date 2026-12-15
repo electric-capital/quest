@@ -27,11 +27,17 @@ vi.mock('../../api/autoprojectsApi', async (importOriginal) => ({
   deleteAutoProject: mocks.deleteAutoProject,
 }));
 
+vi.mock('../../hooks/useAutoProjectFolders', () => ({
+  useAutoProjectFolders: () => ({ folders: [], loading: false, error: null, refresh: vi.fn() }),
+}));
+
 function autoproject(overrides: Partial<AutoProject> = {}): AutoProject {
   return {
     id: 'ap1',
     title: 'Market study',
     title_is_default: false,
+    folder_id: null,
+    folder_path: [],
     archived: false,
     brief: '',
     brief_version: 0,
@@ -99,7 +105,9 @@ describe('AutoProjectHeader menu', () => {
     openMenuByClick();
     expect(menu()).not.toBeNull();
     expect(titleButton().getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getAllByRole('menuitem').map((b) => b.textContent)).toEqual(['RenameR', 'ArchiveA', 'DeleteD']);
+    expect(screen.getAllByRole('menuitem').map((b) => b.textContent)).toEqual([
+      'RenameR', 'Move to folderM', 'ArchiveA', 'DeleteD',
+    ]);
     fireEvent.click(document.body);
     expect(menu()).toBeNull();
   });
@@ -221,6 +229,8 @@ describe('AutoProjectHeader keyboard', () => {
     expect(document.activeElement).toBe(item('Rename'));
 
     fireEvent.keyDown(document, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(item('Move to folder'));
+    fireEvent.keyDown(document, { key: 'ArrowDown' });
     expect(document.activeElement).toBe(item('Archive'));
     fireEvent.keyDown(document, { key: 'ArrowDown' });
     expect(document.activeElement).toBe(item('Delete'));
@@ -239,11 +249,28 @@ describe('AutoProjectHeader keyboard', () => {
     fireEvent.keyDown(titleButton(), { key: 'ArrowDown' });
     expect(document.activeElement).toBe(item('Rename'));
     fireEvent.keyDown(document, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(item('Move to folder'));
+    fireEvent.keyDown(document, { key: 'ArrowDown' });
     expect(document.activeElement).toBe(item('Delete'));
     fireEvent.keyDown(document, { key: 'Escape' });
 
     fireEvent.keyDown(titleButton(), { key: 'ArrowUp' });
     expect(document.activeElement).toBe(item('Delete'));
+  });
+
+  it('renders a clickable folder chip when the AutoProject belongs to a folder', () => {
+    renderHeader(
+      autoproject({
+        folder_id: 'f2',
+        folder_path: [
+          { id: 'f1', name: 'Engineering' },
+          { id: 'f2', name: 'Q4' },
+        ],
+      }),
+    );
+    const chip = screen.getByRole('link', { name: 'Q4' });
+    expect(chip.getAttribute('href')).toBe('/autoprojects/folders/f2');
+    expect(chip.getAttribute('title')).toBe('Engineering / Q4');
   });
 
   it('acts on the single-key shortcuts while open', async () => {

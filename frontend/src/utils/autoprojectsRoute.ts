@@ -3,34 +3,39 @@
  * view is showing (no NavigationContext state), as for Quest Docs and Quest
  * Tables (utils/docsRoute.ts, utils/tablesRoute.ts):
  *
- *   /autoprojects                              AutoProjects list (unarchived)
+ *   /autoprojects                              Root folder listing (unarchived)
  *   /autoprojects?archived=true                Archived AutoProjects
+ *   /autoprojects/folders/<folder id>          Folder listing (stable permalink by id)
  *   /autoprojects/new                          New AutoProject (creates the
- *                                              AutoProject on first send)
+ *                                              AutoProject on first send; optional
+ *                                              ?folder=<folder id>)
  *   /autoprojects/<id>                         AutoProject page
  *   /autoprojects/<id>/runs/<conversation id>  AutoProject page with that run's
  *                                              transcript open in its detail panel
  *
- * `new` is reserved and never an AutoProject id. Any other shape is not an AutoProjects
- * route. The server serves the SPA for all of these (quest.py
- * serve_spa_autoprojects). The run's conversation is deliberately not the
- * router's `conversationId` param (App.tsx): a run conversation never becomes
- * the active sidebar conversation.
+ * `new` and `folders` are reserved and never an AutoProject id. Any other shape
+ * is not an AutoProjects route. The server serves the SPA for all of these
+ * (quest.py serve_spa_autoprojects). The run's conversation is deliberately not
+ * the router's `conversationId` param (App.tsx): a run conversation never
+ * becomes the active sidebar conversation.
  */
 
 export type AutoProjectsRoute =
   | { kind: 'list'; archived: boolean }
-  | { kind: 'new' }
+  | { kind: 'folder'; folderId: string }
+  | { kind: 'new'; folderId: string | null }
   | { kind: 'page'; autoprojectId: string }
   | { kind: 'run'; autoprojectId: string; conversationId: string }
 
 const AUTOPROJECTS_PREFIX = '/autoprojects'
 const NEW_SEGMENT = 'new'
+const FOLDERS_SEGMENT = 'folders'
 const RUNS_SEGMENT = 'runs'
+const RESERVED_SEGMENTS = new Set([NEW_SEGMENT, FOLDERS_SEGMENT])
 
 /**
- * Shape of an AutoProject or conversation id in the URL: uuid-like, nothing
- * that could change a path.
+ * Shape of an AutoProject, folder, or conversation id in the URL: uuid-like,
+ * nothing that could change a path.
  */
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 
@@ -52,8 +57,7 @@ function decodeId(segment: string): string | null {
 /**
  * Parse a location into an AutoProjects route, or null when the location is not
  * an AutoProjects URL. `search` is `location.search` (with or without the leading
- * "?"); only the list view reads it (`archived=true`, any other value =
- * the unarchived list).
+ * "?").
  */
 export function parseAutoProjectsRoute(pathname: string, search: string): AutoProjectsRoute | null {
   if (pathname === AUTOPROJECTS_PREFIX || pathname === `${AUTOPROJECTS_PREFIX}/`) {
@@ -69,29 +73,49 @@ export function parseAutoProjectsRoute(pathname: string, search: string): AutoPr
   const segments = rest.split('/')
 
   if (segments.length === 1) {
-    if (segments[0] === NEW_SEGMENT) return { kind: 'new' }
+    if (segments[0] === NEW_SEGMENT) {
+      const rawFolder = new URLSearchParams(search).get('folder')
+      const folderId = rawFolder && ID_RE.test(rawFolder) ? rawFolder : null
+      return { kind: 'new', folderId }
+    }
     const autoprojectId = decodeId(segments[0])
-    if (autoprojectId === null || autoprojectId === NEW_SEGMENT) return null
+    if (autoprojectId === null || RESERVED_SEGMENTS.has(autoprojectId)) return null
     return { kind: 'page', autoprojectId }
+  }
+
+  if (segments.length === 2 && segments[0] === FOLDERS_SEGMENT) {
+    const folderId = decodeId(segments[1])
+    if (folderId === null) return null
+    return { kind: 'folder', folderId }
   }
 
   if (segments.length === 3 && segments[1] === RUNS_SEGMENT) {
     const autoprojectId = decodeId(segments[0])
     const conversationId = decodeId(segments[2])
-    if (autoprojectId === null || autoprojectId === NEW_SEGMENT || conversationId === null) return null
+    if (autoprojectId === null || RESERVED_SEGMENTS.has(autoprojectId) || conversationId === null) {
+      return null
+    }
     return { kind: 'run', autoprojectId, conversationId }
   }
 
   return null
 }
 
-/** URL of the AutoProjects list: the unarchived AutoProjects, or the archived ones. */
+/** URL of the AutoProjects list: the root folder listing, or the archived ones. */
 export function autoprojectsListPath(opts: { archived?: boolean } = {}): string {
   return opts.archived ? `${AUTOPROJECTS_PREFIX}?archived=true` : AUTOPROJECTS_PREFIX
 }
 
-/** URL of the New AutoProject page (an empty page that creates the AutoProject on first send). */
-export function newAutoProjectPath(): string {
+/** Permalink URL of one AutoProject folder (keyed by folder id). */
+export function autoprojectFolderPath(folderId: string): string {
+  return `${AUTOPROJECTS_PREFIX}/${FOLDERS_SEGMENT}/${encodeURIComponent(folderId)}`
+}
+
+/** URL of the New AutoProject page (optionally scoped to a target folder). */
+export function newAutoProjectPath(opts: { folderId?: string | null } = {}): string {
+  if (opts.folderId) {
+    return `${AUTOPROJECTS_PREFIX}/${NEW_SEGMENT}?folder=${encodeURIComponent(opts.folderId)}`
+  }
   return `${AUTOPROJECTS_PREFIX}/${NEW_SEGMENT}`
 }
 

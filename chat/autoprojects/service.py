@@ -70,6 +70,7 @@ from db.conversation_store import delete_abandoned_autoproject_conversations
 from db.models import ToolWaitHandleStatus
 from db.autoproject_store import (
     AutoProjectArchivedError,
+    AutoProjectFolderNotFoundError,
     AutoProjectNotFoundError,
     AutoProjectRunActiveError,
     AutoProjectRunExistsError,
@@ -434,6 +435,74 @@ async def require_owned_autoproject(user: dict, autoproject_id: str) -> dict:
     return autoproject
 
 
+async def require_owned_folder(user: dict, folder_id: str) -> dict:
+    """The folder ``user`` owns: the gate first, then ownership.
+
+    Raises:
+        AutoProjectsDisabledError; AutoProjectFolderNotFoundError for a missing
+        folder and for one owned by someone else (the same text).
+    """
+    require_autoprojects_enabled(user)
+    folder = await autoproject_store.get_folder(user["id"], folder_id)
+    if folder is None:
+        raise AutoProjectFolderNotFoundError(folder_id)
+    return folder
+
+
+async def create_folder(
+    user: dict,
+    *,
+    name: str,
+    parent_id: Optional[str] = None,
+    pinned: bool = False,
+) -> dict:
+    """Create an AutoProject folder and publish ``autoproject_list_changed``."""
+    require_autoprojects_enabled(user)
+    folder = await autoproject_store.create_folder(
+        user["id"], name=name, parent_id=parent_id, pinned=pinned,
+    )
+    logger.info(
+        "AutoProject folder created (folder=%s, parent=%s, user=%s)",
+        folder["id"], folder["parent_id"], user["id"],
+    )
+    events.publish_autoproject_list_changed(user["id"])
+    return folder
+
+
+async def update_folder(
+    user: dict,
+    folder_id: str,
+    *,
+    name: Any = autoproject_store.UNSET,
+    parent_id: Any = autoproject_store.UNSET,
+    pinned: Any = autoproject_store.UNSET,
+) -> dict:
+    """Rename, move, or pin/unpin an AutoProject folder and publish
+    ``autoproject_list_changed``."""
+    await require_owned_folder(user, folder_id)
+    folder = await autoproject_store.update_folder(
+        user["id"], folder_id, name=name, parent_id=parent_id, pinned=pinned,
+    )
+    logger.info("AutoProject folder updated (folder=%s, user=%s)", folder_id, user["id"])
+    events.publish_autoproject_list_changed(user["id"])
+    return folder
+
+
+async def delete_folder(user: dict, folder_id: str) -> dict:
+    """Delete an AutoProject folder (reparenting direct subfolders and
+    AutoProjects to its parent) and publish realtime updates."""
+    await require_owned_folder(user, folder_id)
+    result = await autoproject_store.delete_folder(user["id"], folder_id)
+    logger.info(
+        "AutoProject folder deleted (folder=%s, parent=%s, user=%s)",
+        folder_id, result["parent_id"], user["id"],
+    )
+    for ap_id in result["reparented_autoproject_ids"]:
+        await events.publish_autoproject_state(ap_id, list_changed=False)
+    events.publish_autoproject_list_changed(user["id"])
+    return result
+
+
 def _check_model_allowed(model: Any) -> None:
     """Refuse an AutoProject default model unticked for private conversations. A
     None or malformed value is left to the store's shape check."""
@@ -452,6 +521,7 @@ async def create_autoproject(
     prompt: Optional[str] = None,
     model: Optional[str] = None,
     thinking_effort: Optional[str] = None,
+    folder_id: Optional[str] = None,
 ) -> dict:
     """Create an AutoProject (``POST /autoprojects``) and publish ``autoproject_list_changed``.
 
@@ -465,9 +535,10 @@ async def create_autoproject(
         The AutoProject dict.
 
     Raises:
-        AutoProjectsDisabledError, AutoProjectModelNotAllowedError, AutoProjectValidationError
-        (``invalid_title``, ``invalid_model``, ``invalid_thinking_effort``),
-        AutoProjectCapReachedError.
+        AutoProjectsDisabledError, AutoProjectModelNotAllowedError,
+        AutoProjectFolderNotFoundError, AutoProjectValidationError
+        (``invalid_title``, ``invalid_model``, ``invalid_thinking_effort``,
+        ``invalid_folder_id``), AutoProjectCapReachedError.
     """
     require_autoprojects_enabled(user)
     if title is not None:
@@ -483,6 +554,7 @@ async def create_autoproject(
         title_is_default=title_is_default,
         model=model,
         thinking_effort=thinking_effort,
+        folder_id=folder_id,
     )
     logger.info("AutoProject created (autoproject=%s, user=%s)", autoproject["id"], user["id"])
     events.publish_autoproject_list_changed(user["id"])
@@ -496,17 +568,19 @@ async def update_autoproject(
     title: Any = autoproject_store.UNSET,
     model: Any = autoproject_store.UNSET,
     thinking_effort: Any = autoproject_store.UNSET,
+    folder_id: Any = autoproject_store.UNSET,
 ) -> dict:
     """Edit the user-owned fields (``PATCH /autoprojects/{id}``); fields left at
     ``autoproject_store.UNSET`` stay, None clears ``model`` / ``thinking_effort``
-    (a None ``title`` is refused by the store). Publishes ``autoproject_changed``
-    and ``autoproject_list_changed`` when something changed.
+    / ``folder_id`` (a None ``title`` is refused by the store). Publishes
+    ``autoproject_changed`` and ``autoproject_list_changed`` when something changed.
 
     Returns:
         The AutoProject dict.
 
     Raises:
-        AutoProjectsDisabledError, AutoProjectNotFoundError, AutoProjectModelNotAllowedError,
+        AutoProjectsDisabledError, AutoProjectNotFoundError,
+        AutoProjectFolderNotFoundError, AutoProjectModelNotAllowedError,
         AutoProjectValidationError.
     """
     before = await require_owned_autoproject(user, autoproject_id)
@@ -515,6 +589,7 @@ async def update_autoproject(
     autoproject = await autoproject_store.update_autoproject(
         user["id"], autoproject_id,
         title=title, model=model, thinking_effort=thinking_effort,
+        folder_id=folder_id,
     )
     if autoproject["event_seq"] != before["event_seq"]:
         await events.publish_autoproject_state(autoproject_id)

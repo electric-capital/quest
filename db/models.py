@@ -1100,6 +1100,64 @@ class RoutineScheduleRun(Base):
     )
 
 
+class AutoProjectFolder(Base):
+    """A folder that organizes a user's AutoProjects in an arbitrary-depth tree.
+
+    Keyed by a UUID primary key so renaming or moving a folder never changes its
+    permalink (``/autoprojects/folders/<id>``). ``parent_id`` is NULL for root
+    folders and references another ``autoproject_folders`` row for nested
+    folders (cycles are refused in db/autoproject_store.py). ``pinned`` pins
+    the folder as a shortcut in the sidebar AutoProjects section, ordered by
+    ``pinned_at``. Private and owned by one user; cascade-deleted with the
+    user. Deleting a folder reparents its direct subfolders and AutoProjects to
+    its parent (``ON DELETE SET NULL`` as a DB-level safety net).
+    """
+
+    __tablename__ = "autoproject_folders"
+    __table_args__ = (
+        sa.Index("ix_autoproject_folders_user_id_parent_id", "user_id", "parent_id"),
+        sa.Index("ix_autoproject_folders_user_id_pinned", "user_id", "pinned"),
+    )
+
+    # UUID string primary key (stable permalink across renames and moves)
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+
+    # Owner (integer FK to users.id); cascade-deleted with the user
+    user_id: Mapped[int] = mapped_column(
+        sa.Integer,
+        sa.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+
+    # Display name (max AUTOPROJECT_FOLDER_NAME_MAX_CHARS, enforced in app layer)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+
+    # Optional parent folder (NULL = root); arbitrary nesting depth allowed
+    parent_id: Mapped[Optional[str]] = mapped_column(
+        String(36),
+        sa.ForeignKey("autoproject_folders.id", ondelete="SET NULL"),
+        nullable=True,
+        default=None,
+    )
+
+    # Pinned to the sidebar AutoProjects section as a navigational shortcut
+    pinned: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, default=False, server_default=sa.false()
+    )
+    pinned_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True, default=None
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc)
+    )
+
+
 class AutoProject(Base):
     """An AutoProject: a long-lived unit of work the owner keeps prompting into.
 
@@ -1118,6 +1176,7 @@ class AutoProject(Base):
             "ix_autoprojects_user_id_archived_last_activity",
             "user_id", "archived", "last_activity_at",
         ),
+        sa.Index("ix_autoprojects_user_id_folder_id", "user_id", "folder_id"),
     )
 
     # UUID string primary key
@@ -1130,6 +1189,14 @@ class AutoProject(Base):
         sa.Integer,
         sa.ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
+    )
+
+    # Optional containing folder (NULL = root); SET NULL if folder is deleted
+    folder_id: Mapped[Optional[str]] = mapped_column(
+        String(36),
+        sa.ForeignKey("autoproject_folders.id", ondelete="SET NULL"),
+        nullable=True,
+        default=None,
     )
 
     # Display title (max AUTOPROJECT_TITLE_MAX_CHARS, enforced at application layer)

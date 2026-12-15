@@ -5,7 +5,7 @@
 // Sidebar.test.tsx.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import type { AutoProjectListRow } from '../../api/types';
+import type { AutoProjectFolder, AutoProjectListRow } from '../../api/types';
 import { AutoProjectsSection, type AutoProjectsSectionProps } from './AutoProjectsSection';
 
 let nextId = 0;
@@ -16,6 +16,7 @@ function row(title: string, overrides: Partial<AutoProjectListRow> = {}): AutoPr
   return {
     id: `sec-ap-${nextId}`,
     title,
+    folder_id: null,
     archived: false,
     last_activity_at: `2026-11-${String(10 + (nextId % 10)).padStart(2, '0')}T10:00:00`,
     active_run: null,
@@ -132,5 +133,48 @@ describe('AutoProjectsSection', () => {
     rerender(<AutoProjectsSection {...base} loading={false} error="boom" />);
     expect(screen.getByText("Couldn't load AutoProjects")).toBeTruthy();
     expect(screen.queryByText('No AutoProjects yet')).toBeNull();
+  });
+
+  it('shows pinned folders as navigational shortcuts with full path tooltips', () => {
+    const folders: AutoProjectFolder[] = [
+      {
+        id: 'f-root',
+        name: 'Engineering',
+        parent_id: null,
+        pinned: false,
+        pinned_at: null,
+        subfolder_count: 1,
+        autoproject_count: 0,
+        created_at: '2026-12-01T10:00:00',
+        updated_at: '2026-12-01T10:00:00',
+      },
+      {
+        id: 'f-sub',
+        name: 'Q4',
+        parent_id: 'f-root',
+        pinned: true,
+        pinned_at: '2026-12-02T10:00:00',
+        subfolder_count: 0,
+        autoproject_count: 2,
+        created_at: '2026-12-01T11:00:00',
+        updated_at: '2026-12-01T11:00:00',
+      },
+    ];
+    const onOpenFolder = vi.fn();
+    renderSection({
+      autoprojects: [row('Recent item')],
+      folders,
+      activeFolderId: 'f-sub',
+      onOpenFolder,
+    });
+
+    // Unpinned folder does not appear; pinned nested folder does with full path tooltip.
+    expect(screen.queryByRole('button', { name: 'Engineering' })).toBeNull();
+    const shortcut = screen.getByTitle('Engineering / Q4');
+    expect(shortcut.textContent).toContain('Q4');
+    expect(shortcut.getAttribute('aria-current')).toBe('page');
+
+    fireEvent.click(shortcut);
+    expect(onOpenFolder).toHaveBeenCalledWith('f-sub');
   });
 });

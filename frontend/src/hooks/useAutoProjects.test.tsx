@@ -41,6 +41,7 @@ function row(id: string, overrides: Partial<AutoProjectListRow> = {}): AutoProje
   return {
     id,
     title: `AutoProject ${id}`,
+    folder_id: null,
     archived: false,
     last_activity_at: '2026-11-10T10:00:00',
     active_run: null,

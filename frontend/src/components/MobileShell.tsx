@@ -178,11 +178,13 @@ export function MobileShell({
   const autoprojectsRouteKey = autoprojectsRoute
     ? autoprojectsRoute.kind === 'list'
       ? `list:${autoprojectsRoute.archived ? 'archived' : 'active'}`
-      : autoprojectsRoute.kind === 'new'
-        ? 'new'
-        : autoprojectsRoute.kind === 'page'
-          ? `page:${autoprojectsRoute.autoprojectId}`
-          : `run:${autoprojectsRoute.autoprojectId}:${autoprojectsRoute.conversationId}`
+      : autoprojectsRoute.kind === 'folder'
+        ? `folder:${autoprojectsRoute.folderId}`
+        : autoprojectsRoute.kind === 'new'
+          ? `new:${autoprojectsRoute.folderId ?? ''}`
+          : autoprojectsRoute.kind === 'page'
+            ? `page:${autoprojectsRoute.autoprojectId}`
+            : `run:${autoprojectsRoute.autoprojectId}:${autoprojectsRoute.conversationId}`
     : null
   useEffect(() => {
     if (autoprojectsRouteKey === null) return

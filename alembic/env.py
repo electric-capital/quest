@@ -77,6 +77,7 @@ _INLINE_FKS = {
     ("conversations", ("autoproject_id",)),  # migration 4b57cca1158c
     ("docs", ("autoproject_id",)),  # migration c5e8a1d3f7b2
     ("data_tables", ("autoproject_id",)),  # migration c5e8a1d3f7b2
+    ("autoprojects", ("folder_id",)),  # migration e9b3f1a6c2d4
 }
 
 

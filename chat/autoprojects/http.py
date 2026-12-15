@@ -32,11 +32,13 @@ from db.autoproject_store import AutoProjectStoreError, AutoProjectValidationErr
 _STATUS_BY_CODE: dict[str, int] = {
     "autoprojects_disabled": 403,
     "autoproject_not_found": 404,
+    "autoproject_folder_not_found": 404,
     "autoproject_run_not_found": 404,
     "question_not_found": 404,
     "brief_version_not_found": 404,
     "agent_brief_version_not_found": 404,
     "autoprojects_cap_reached": 409,
+    "autoproject_folders_cap_reached": 409,
     "autoproject_archived": 409,
     "autoproject_run_active": 409,
     "autoproject_run_finished": 409,
@@ -79,6 +81,18 @@ async def require_autoproject_for_route(user: dict, autoproject_id: str) -> dict
 
     try:
         return await require_owned_autoproject(user, autoproject_id)
+    except AutoProjectStoreError as exc:
+        raise autoproject_http_exception(exc) from exc
+
+
+async def require_folder_for_route(user: dict, folder_id: str) -> dict:
+    """The folder dict through ``service.require_owned_folder`` (gate, then
+    ownership), its refusal as the HTTP error: 403 ``autoprojects_disabled`` /
+    404 ``autoproject_folder_not_found`` (same body for missing and foreign)."""
+    from chat.autoprojects.service import require_owned_folder
+
+    try:
+        return await require_owned_folder(user, folder_id)
     except AutoProjectStoreError as exc:
         raise autoproject_http_exception(exc) from exc
 

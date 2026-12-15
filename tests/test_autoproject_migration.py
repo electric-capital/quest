@@ -398,7 +398,13 @@ def test_fresh_database_matches_the_orm(keyed, tmp_path):
     drift = metadata_drift(db_path)
     mine = [
         d for d in drift
-        if "autoproject" in d and not any(t in d for t in inline_tables)
+        if "autoproject" in d
+        and not any(t in d for t in inline_tables)
+        and not (
+            d.startswith(("('remove_fk'", "('add_fk'"))
+            and "'folder_id'" in d
+            and "autoproject_folders" in d
+        )
     ]
     assert mine == []
     conv_drift = [d for d in drift if "autoproject_id" in d
