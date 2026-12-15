@@ -265,7 +265,7 @@ The UI at `/docs`: browse, read, create empty docs, rename, download and delete;
 | `components/docs/DocViewer.tsx`, `DocHeader.tsx`, `DocNotesPanel.tsx`, `DocAssetsPanel.tsx`, `DocImageLightbox.tsx` | The viewer, its title unit, and its Notes and Assets panels |
 | `components/docs/DocEditor.tsx` + `utils/markdownFormatting.ts`, `hooks/useUnsavedChangesGuard.ts`, `utils/docDraftBackup.ts`, `components/docs/DocDraftRecovery.tsx` | The body editor, its formatting edits, its leave guard and the per-user draft backup |
 | `components/docs/DocHistory.tsx` | The History view |
-| `components/docs/DocShareDialog.tsx` + `utils/docSharing.ts` | The owner's Share dialog and the sharing texts |
+| `components/docs/DocShareDialog.tsx`, `components/docs/ArtifactShareDialog.tsx` + `utils/docSharing.ts` | The owner's Share dialog (shared with Quest Tables) and the sharing texts |
 | `components/docs/DocConfirmDialog.tsx` | The shared confirm, on `ModalShell` |
 | `components/docs/DocModeBadge.tsx` + `utils/docMode.ts` | The mode pill; `shouldShowDocModeBadge()` shows it on public docs only |
 | `components/docs/DocsGateClosed.tsx` | Shown on a `/docs*` URL while the gate is closed |

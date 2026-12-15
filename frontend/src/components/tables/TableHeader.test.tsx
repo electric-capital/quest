@@ -240,11 +240,13 @@ describe('TableHeader', () => {
       ]);
     });
 
-    it('slots are enabled and call back once wired', () => {
+    it('slots are enabled and call back once wired, and the header shows a Share button', () => {
       const onOpenColumns = vi.fn();
       const onOpenHistory = vi.fn();
       const onOpenShare = vi.fn();
       renderHeader(detail(), { onOpenColumns, onOpenHistory, onOpenShare });
+      fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+      expect(onOpenShare).toHaveBeenCalledTimes(1);
       fireEvent.click(within(openMenu()).getByRole('menuitem', { name: /Columns/ }));
       expect(onOpenColumns).toHaveBeenCalledTimes(1);
       expect(screen.queryByRole('menu')).toBeNull();
@@ -252,7 +254,15 @@ describe('TableHeader', () => {
       expect(onOpenHistory).toHaveBeenCalledTimes(1);
       openMenu();
       fireEvent.keyDown(document, { key: 's' });
-      expect(onOpenShare).toHaveBeenCalledTimes(1);
+      expect(onOpenShare).toHaveBeenCalledTimes(2);
+    });
+
+    it('hides the header Share button for non-owners and when onOpenShare is unset', () => {
+      renderHeader(detail());
+      expect(screen.queryByRole('button', { name: 'Share' })).toBeNull();
+      cleanup();
+      renderHeader(READER, { onOpenShare: vi.fn() });
+      expect(screen.queryByRole('button', { name: 'Share' })).toBeNull();
     });
   });
 
@@ -357,7 +367,8 @@ describe('TableHeader', () => {
   });
 
   describe('chips', () => {
-    it('shows the project chip as a link to that project tables, and share chips', () => {
+    it('shows the project chip as a link to that project tables, and clickable share chips when wired', () => {
+      const onOpenShare = vi.fn();
       renderHeader(
         detail({
           project_id: 'p1',
@@ -367,13 +378,18 @@ describe('TableHeader', () => {
           shares: [
             { id: 1, user_id: null, permission: 'read', created_at: '2026-10-01T00:00:00', user: null },
             { id: 2, user_id: 5, permission: 'write', created_at: '2026-10-01T00:00:00', user: { id: 5, name: 'Ana', email: 'ana@example.com' } },
+            { id: 3, user_id: 6, permission: 'read', created_at: '2026-10-01T00:00:00', user: { id: 6, name: 'Bo', email: 'bo@example.com' } },
+            { id: 4, user_id: 7, permission: 'read', created_at: '2026-10-01T00:00:00', user: { id: 7, name: 'Cy', email: 'cy@example.com' } },
           ],
         }),
+        { onOpenShare },
       );
       expect(screen.getByRole('link', { name: 'Launch Plan' }).getAttribute('href')).toBe('/tables?project=p1');
-      expect(screen.getByText('Everyone')).toBeTruthy();
-      expect(screen.getByText('Ana · can edit')).toBeTruthy();
       expect(screen.getByText('Public')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Everyone' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Ana · can edit' }));
+      fireEvent.click(screen.getByRole('button', { name: '+1' }));
+      expect(onOpenShare).toHaveBeenCalledTimes(3);
     });
   });
 

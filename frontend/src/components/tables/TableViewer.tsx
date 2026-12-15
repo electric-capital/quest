@@ -66,17 +66,19 @@
  *   then), the viewer bumps the rows refresh key itself, so the grid can
  *   never keep showing pre-restore rows.
  *
- * Closing a panel (its Close, Escape inside it, a discard confirm)
- * returns focus to the header's title (menu) button, which opened it --
- * unless focus already went somewhere else on the page. Switching panels
- * leaves focus to the new panel (its heading).
+ * Closing a panel or the Share dialog returns focus to the header's title
+ * (menu) button when focus fell to the page (e.g. opened from the menu or a
+ * removed share chip). Switching panels leaves focus to the new panel (its
+ * heading).
  *
  * Empty results: the grid says how rows get in (asking Quest, unless rows
  * are denied to this viewer) or, under a filter, offers Clear filter,
  * which navigates like the bar's.
  *
- * Plug-in point for a later phase: the header's `onOpenShare` (phase C2),
- * left unset so the menu shows Share as a disabled slot.
+ * The owner's Share dialog (TableShareDialog) opens over the viewer (and
+ * over any open side panel) from the header's Share button, share chips or
+ * Share menu item (`onOpenShare`), applying returned rows through
+ * `useTable.applyRow`.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -101,6 +103,7 @@ import { TableFooter } from './TableFooter';
 import { TableHeader } from './TableHeader';
 import { TableHistory } from './TableHistory';
 import { TableSchemaEditor, type TableSchemaEditorHandle } from './TableSchemaEditor';
+import { TableShareDialog } from './TableShareDialog';
 import '../docs/DocViewer.css';
 import './TableViewer.css';
 
@@ -326,12 +329,18 @@ function TableViewerBody({
   }, []);
   const openColumns = useCallback(() => openPanel('columns'), [openPanel]);
   const openHistory = useCallback(() => openPanel('history'), [openPanel]);
+  const [shareOpen, setShareOpen] = useState(false);
+  const openShare = useCallback(() => setShareOpen(true), []);
   // Focus goes back to the menu button that opened the panel, once the
   // panel is gone (when focus fell to the page with it).
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const [panelClosed, setPanelClosed] = useState(0);
   const closePanel = useCallback(() => {
     setPanel(null);
+    setPanelClosed((n) => n + 1);
+  }, []);
+  const closeShare = useCallback(() => {
+    setShareOpen(false);
     setPanelClosed((n) => n + 1);
   }, []);
   useEffect(() => {
@@ -408,6 +417,7 @@ function TableViewerBody({
         onStale={() => void refresh()}
         onOpenColumns={openColumns}
         onOpenHistory={openHistory}
+        onOpenShare={openShare}
         menuButtonRef={menuButtonRef}
       />
 
@@ -472,6 +482,16 @@ function TableViewerBody({
       </div>
 
       {panel === 'history' && <TableHistory table={table} onClose={closePanel} onRestored={handleRestored} />}
+
+      {table.access.can_share && (
+        <TableShareDialog
+          key={`share:${table.id}`}
+          table={table}
+          isOpen={shareOpen}
+          onClose={closeShare}
+          onRowApplied={applyRow}
+        />
+      )}
     </div>
   );
 }

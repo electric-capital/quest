@@ -17,6 +17,8 @@ import { TableViewer, filterColumnNames, parseFilterParam, parseSortParam, resol
 
 const mocks = vi.hoisted(() => ({
   queryTableRows: vi.fn(),
+  addTableShare: vi.fn(),
+  removeTableShare: vi.fn(),
   view: null as unknown as TableView,
   restoreResponse: null as unknown as RestoreTableResponse,
 }));
@@ -24,6 +26,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../api/tablesApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/tablesApi')>()),
   queryTableRows: mocks.queryTableRows,
+  addTableShare: mocks.addTableShare,
+  removeTableShare: mocks.removeTableShare,
 }));
 
 vi.mock('../../hooks/useTable', () => ({
@@ -193,6 +197,8 @@ describe('route param parsing', () => {
 describe('TableViewer', () => {
   beforeEach(() => {
     mocks.queryTableRows.mockReset();
+    mocks.addTableShare.mockReset();
+    mocks.removeTableShare.mockReset();
     mocks.queryTableRows.mockImplementation(async (_id: string, opts: { offset?: number }) =>
       page(350, opts.offset ?? 0),
     );
@@ -621,6 +627,76 @@ describe('TableViewer', () => {
       mocks.view = view({ table: restored, applyDetail });
       rerender(ui());
       await waitFor(() => expect(mocks.queryTableRows).toHaveBeenCalledTimes(2));
+    });
+  });
+
+  describe('sharing', () => {
+    it('opens TableShareDialog from the header Share button, applies returned rows, and closes cleanly', async () => {
+      const applyRow = vi.fn();
+      const updated = {
+        ...detail(),
+        shared: true,
+        shares: [
+          {
+            id: 7,
+            user_id: 2,
+            permission: 'read' as const,
+            created_at: '2026-10-02T00:00:00',
+            user: { id: 2, name: 'Ana', email: 'ana@example.com' },
+          },
+        ],
+      };
+      mocks.addTableShare.mockResolvedValueOnce(updated);
+      mocks.view = view({ applyRow });
+      render(ui());
+      await screen.findByText('row at 0');
+
+      const shareButton = screen.getByRole('button', { name: 'Share' });
+      shareButton.focus();
+      fireEvent.click(shareButton);
+      const dialog = screen.getByRole('dialog', { name: "Share 'Leads'" });
+      fireEvent.change(within(dialog).getByRole('combobox', { name: 'Name or email' }), {
+        target: { value: 'ana@example.com' },
+      });
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Add' }));
+      });
+      expect(mocks.addTableShare).toHaveBeenCalledWith('t1', {
+        user_email: 'ana@example.com',
+        permission: 'read',
+      });
+      expect(applyRow).toHaveBeenCalledWith(updated);
+
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
+      expect(screen.queryByRole('dialog', { name: "Share 'Leads'" })).toBeNull();
+      expect(document.activeElement).toBe(shareButton);
+    });
+
+    it('opens TableShareDialog from the menu Share item and returns focus to the title button on close', async () => {
+      render(ui());
+      await screen.findByText('row at 0');
+      const menuButton = screen.getByRole('button', { name: 'Leads' });
+      fireEvent.click(menuButton);
+      fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: /Share/ }));
+      const dialog = screen.getByRole('dialog', { name: "Share 'Leads'" });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
+      expect(screen.queryByRole('dialog', { name: "Share 'Leads'" })).toBeNull();
+      expect(document.activeElement).toBe(menuButton);
+    });
+
+    it('does not mount Share controls for a non-owner', async () => {
+      mocks.view = view({
+        table: detail({
+          shared: true,
+          shared_with_me: true,
+          permission: 'read',
+          shares: null,
+          access: { ...detail().access, can_share: false, can_edit: false },
+        }),
+      });
+      render(ui());
+      await screen.findByText('row at 0');
+      expect(screen.queryByRole('button', { name: 'Share' })).toBeNull();
     });
   });
 });
