@@ -43,7 +43,7 @@ from auth.google_credentials import make_authenticated_request
 from chat.action_request_types import _drive
 from chat.action_request_types._drive import (
     DRIVE_UPLOAD_BASE,
-    DRIVE_FILE_SCOPE as _DRIVE_FILE_SCOPE,
+    DRIVE_WRITE_SCOPES as _DRIVE_WRITE_SCOPES,
     _drive_reauth_message,
     _resolve_folder_name,
 )
@@ -404,7 +404,7 @@ class UploadToDriveHandler(ActionRequestHandler):
         conversation_id: str | None = None,
         project_id: str | None = None,
     ) -> dict:
-        require_google_scope(user, _DRIVE_FILE_SCOPE, _drive_reauth_message())
+        require_google_scope(user, _DRIVE_WRITE_SCOPES, _drive_reauth_message())
 
         if conversation_id is None:
             raise RuntimeError(

@@ -66,9 +66,10 @@ Access the Google Drive API using `authed_get` with the full Google Drive API UR
 - `q`: Query string for filtering drives
 
 **Permissions Parameters:** (`files/{{fileId}}/permissions`)
-- `fields`: e.g. `permissions(id,type,role,emailAddress,domain,displayName,deleted)`. `type` is `user`, `group`, `domain` or `anyone`; `role` is `owner`, `organizer`, `fileOrganizer`, `writer`, `commenter` or `reader`. A `type=anyone` entry means the file is link-shared.
+- `fields`: e.g. `permissions(id,type,role,emailAddress,domain,displayName,allowFileDiscovery,deleted)`. `type` is `user`, `group`, `domain` or `anyone`; `role` is `owner`, `organizer`, `fileOrganizer`, `writer`, `commenter` or `reader`. A `type=anyone` entry means the file is link-shared (`allowFileDiscovery=true` means public/searchable).
 - `supportsAllDrives`: Required (`true`) for shared-drive files.
 - `pageSize` / `pageToken`: Pagination (default 100).
+- To inspect file-level sharing restrictions (works for Docs, Sheets, Slides, folders, and files alike), read `files/{{fileId}}?fields=id,name,mimeType,copyRequiresWriterPermission,writersCanShare,capabilities(canShare)&supportsAllDrives=true`.
 
 **Revisions Parameters:** (`files/{{fileId}}/revisions`)
 - `fields`: e.g. `revisions(id,modifiedTime,lastModifyingUser(displayName,emailAddress),size,keepForever)`. Revisions come oldest-first; the last entry is the current version.
@@ -185,10 +186,12 @@ tool_call(tool_name="get_workspace_file", arguments={{"path": "report.pdf"}})
 
 ## Google Drive Write Operations (via create_action_request)
 
-Uploading a workspace file to the user's Google Drive or creating a
-Drive folder goes through `create_action_request` so the user can
-approve before anything is written to their Drive. Never POST to the
-Drive upload or files API directly.
+Uploading workspace files to the user's Google Drive, creating a Drive
+folder, or changing sharing settings / permissions on a Drive file,
+folder, Doc, Sheet, or Slides presentation goes through
+`create_action_request` so the user can approve before anything is
+changed in their Drive. Never POST/PATCH/DELETE to the Drive API
+directly.
 `create_action_request` is top-level only -- if you are running as a
 sub-agent, do not call it; return the proposed `request_type` and
 `params` to the parent via `agent_task_response` instead.
@@ -303,4 +306,79 @@ Best practices:
 - Drive allows multiple sibling folders with the same name. Search for an
   existing folder first via `authed_get` with
   `q=mimeType = 'application/vnd.google-apps.folder' and name = '...'`
-  (URL-encoded) to avoid creating duplicates."""
+  (URL-encoded) to avoid creating duplicates.
+
+### `update_drive_sharing` — manage sharing & permissions on a Drive file, folder, Doc, Sheet, or Slides
+
+Adds, updates, or removes permissions and/or updates file-level sharing
+restrictions on any Google Drive item (regular file, folder, Google Doc,
+Google Sheet, or Google Slides -- they all share the Drive permissions
+model; shared drives supported).
+
+**Batch all sharing changes for the same file into one request.** You
+can combine `add`, `update`, `remove`, and file-level flags in a single
+`update_drive_sharing` request (up to 25 permission operations per
+request) so the user approves once instead of per person.
+
+**Read current permissions first** via `authed_get` on
+`{DRIVE_API_BASE}/files/FILE_ID/permissions?fields=permissions(id,type,role,emailAddress,domain,displayName,allowFileDiscovery)&supportsAllDrives=true`
+so you have the exact `permission_id`s needed for `update` / `remove`
+and avoid proposing duplicate grants or no-ops.
+
+Parameters:
+- `file_id` (string, required): Bare Drive file / folder / Doc / Sheet /
+  Slides ID (not the full URL).
+- `add` (list of objects, optional): New permissions to grant. Each
+  entry accepts:
+  - `type` (string, required): `"user"`, `"group"`, `"domain"`, or
+    `"anyone"`.
+  - `role` (string, required): `"reader"` (Viewer), `"commenter"`
+    (Commenter), `"writer"` (Editor), `"fileOrganizer"` (Content manager,
+    shared drives), or `"organizer"` (Manager, shared drives). Ownership
+    transfer (`"owner"`) is not supported.
+  - `email` (string): Required for `"user"` and `"group"`; forbidden
+    otherwise.
+  - `domain` (string): Required for `"domain"` (e.g. `"example.com"`);
+    forbidden otherwise.
+  - `allow_file_discovery` (bool, optional): Only for `"domain"` and
+    `"anyone"`. Defaults to `false` for `"anyone"` (link-shared only,
+    not web-searchable).
+- `update` (list of objects, optional): Change the role on existing
+  permissions. Each entry has `permission_id` (string, required) and
+  `role` (string, required; same allowed roles, no `"owner"`).
+- `remove` (list of strings, optional): List of existing
+  `permission_id`s to revoke (cannot remove an `"owner"` permission).
+- `send_notification_email` (bool, optional): Whether Google sends email
+  notifications for `"user"` / `"group"` entries in `add` (defaults to
+  `true`). Only valid when `add` includes a `"user"` or `"group"`.
+- `email_message` (string, optional): Custom message included in the
+  notification email (max 2000 chars). Requires `"user"` / `"group"` in
+  `add` and `send_notification_email` not `false`.
+- `copy_requires_writer_permission` (bool, optional): `true` disables
+  download, print, and copy for viewers and commenters; `false` allows
+  them.
+- `writers_can_share` (bool, optional): `true` lets editors change
+  permissions and share; `false` restricts sharing to owners/managers.
+
+At least one change (`add`, `update`, `remove`,
+`copy_requires_writer_permission`, or `writers_can_share`) is required.
+
+Example params (share with two people, downgrade one, revoke link sharing):
+```json
+{{
+  "file_id": "1AbCdEfGhIjKlMnOpQrStUvWxYz",
+  "add": [
+    {{"type": "user", "email": "alice@example.com", "role": "writer"}},
+    {{"type": "user", "email": "bob@example.com", "role": "commenter"}}
+  ],
+  "update": [
+    {{"permission_id": "12345678901234567890", "role": "reader"}}
+  ],
+  "remove": ["anyoneWithLink"],
+  "send_notification_email": true,
+  "email_message": "Please review the Q3 numbers by Friday."
+}}
+```
+
+The result carries `file_id`, `file_name`, `url`, `added` (with new
+`permission_id`s), `updated`, `removed`, and `settings_updated`."""

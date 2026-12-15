@@ -1,6 +1,6 @@
 # Drive API Documentation
 
-This document describes how Quest accesses Google Drive data for reads (file metadata, permissions, revisions, comments, changes, quota, shared drives), file downloads and Google Workspace exports, and writes (Save to Drive plus the agent-driven `upload_to_drive` and `create_drive_folder` action requests).
+This document describes how Quest accesses Google Drive data for reads (file metadata, permissions, revisions, comments, changes, quota, shared drives), file downloads and Google Workspace exports, and writes (Save to Drive plus the agent-driven `upload_to_drive`, `create_drive_folder`, and `update_drive_sharing` action requests).
 
 ## Overview
 
@@ -12,7 +12,8 @@ Drive reads require the user to have connected Google Services. The `authed_get`
 
 **OAuth scopes required** (granted via the separate Google Services OAuth flow at `/auth/google-services`):
 - `drive.readonly` - Read access to Drive files and metadata
-- `drive.file` - Write access to files created by the app (used by Save to Drive)
+- `drive.file` - Write access to files created by the app (used by Save to Drive, uploads, and folder creation)
+- `drive` - Full Drive access, required to manage sharing settings and permissions on arbitrary existing Drive files, folders, Google Docs, Sheets, and Slides via `update_drive_sharing` (and allows targeting pre-existing Drive folders on uploads/folder creation). Read-only endpoints in `authed_get` remain restricted by `allowed_endpoints` at the application layer.
 
 The Google Drive entry in `_SERVICE_REGISTRY` sets `requires_user: True` (per-user OAuth credentials) and `retry_on_401: True` (automatic token refresh and retry on 401 responses).
 
@@ -87,13 +88,21 @@ The agent creates a Drive folder by proposing a `create_drive_folder` action req
 
 **Handler:** `CreateDriveFolderHandler` in `chat/action_request_types/create_drive_folder.py`. Validation rules, the Folder / Parent preview rows, and the server-injected `parent_folder_name` enrichment are documented in [Action Requests Architecture](../architecture/action-requests.md). Both Drive handlers share constants, scope/error helpers, folder-name resolution, and the `create_folder()` call via `chat/action_request_types/_drive.py`.
 
+## Drive Sharing & Permissions (via `update_drive_sharing` Action Request)
+
+The agent manages sharing permissions and file-level sharing restrictions on any Google Drive item (regular file, folder, Google Doc, Google Sheet, or Google Slides presentation; shared drives supported) by proposing an `update_drive_sharing` action request (`create_action_request(request_type="update_drive_sharing", params={...})`).
+
+**Handler:** `UpdateDriveSharingHandler` in `chat/action_request_types/update_drive_sharing.py` (registered alongside `UploadToDriveHandler` and `CreateDriveFolderHandler`).
+
+- **Batchable per-file payload:** One request targets a single `file_id` and may combine `add` (grant `user`, `group`, `domain`, or `anyone` permissions), `update` (change `role` by `permission_id`), `remove` (revoke by `permission_id`), optional `send_notification_email` / `email_message` (for `user`/`group` grants only), and optional file-level flags (`copy_requires_writer_permission`, `writers_can_share`), capped at `_MAX_OPERATIONS_PER_REQUEST` permission operations per request. Ownership transfer (`role="owner"`) and modifying/removing existing owner permissions are rejected; ownership changes stay in the Google Drive UI.
+- **Proposal-time upstream validation (`validate_against_upstream()`):** Fetches live file metadata and permissions so missing files (404), non-shareable files (`capabilities.canShare == false`), duplicate grants (pointing the model at `update` with the existing `permission_id`), unknown permission IDs, owner-permission mutations, and no-op requests fail on the same turn with no card. Injects the server-only `current_sharing` snapshot so `render_preview()` displays the file's name and kind, human principal labels (with explicit public/searchable warnings for `anyone`), and before → after roles/settings. Transient upstream errors log a warning and defer to `execute()`.
+- **Execution (`execute()`):** Enforces the full `drive` OAuth scope (`DRIVE_SCOPE` in `chat/action_request_types/_drive.py`), executes grants (`POST /files/{id}/permissions`), updates (`PATCH /files/{id}/permissions/{pid}`), removals (`DELETE /files/{id}/permissions/{pid}`), and file-flag updates (`PATCH /files/{id}`) sequentially with `supportsAllDrives=true`, and distinguishes OAuth scope 403s from file-level ACL 403s. If a batch fails partway through, the error lists the already-applied changes so a retry does not duplicate work.
+
 ## Shared Notes for Drive Write Action Requests
 
-**Auth:** Both request types require connected Google Services with the `drive.file` scope (same scope as Save to Drive). Legacy connections that predate the write scope must reconnect via Settings > Data Connections.
+**Auth:** `upload_to_drive` and `create_drive_folder` accept either `drive.file` or `drive` (`DRIVE_WRITE_SCOPES` in `chat/action_request_types/_drive.py`). `update_drive_sharing` requires the full `drive` scope (`DRIVE_SCOPE`), which is part of `GOOGLE_SERVICE_SCOPES` in `auth/config.py`; legacy connections that predate the full `drive` scope are flagged `needs_reauth` and must reconnect via Settings > Data Connections.
 
-**Scope caveat:** Under `drive.file` the app can only see files and folders it created or that were opened with it, so targeting an arbitrary pre-existing folder id (`folder_id` / `new_folder_parent_id` / `parent_folder_id`) can fail with a Drive 404 if that folder is not app-accessible. Folders created through `create_drive_folder` or the `new_folder_name` path are app-created and always usable as parents.
-
-**Model-facing instructions:** `api/drive.py` (`get_instructions()`, "Google Drive Write Operations" section), surfaced via the `system:drive` skill. The `system:action_requests` routing map in `chat/system_skills/catalog.py` points the model to `system:drive` for Drive uploads and folder creation, and its generic "Minimize approval round trips" section (plus the drive skill's "Batch your uploads" note) instructs the model to batch same-destination uploads into one request's `files` list, fold folder creation into the upload via `new_folder_name` rather than a separate `create_drive_folder` request, and only split batches across requests for >10 files or multiple destination folders.
+**Model-facing instructions:** `api/drive.py` (`get_instructions()`, "Google Drive Write Operations" section), surfaced via the `system:drive` skill (with pointers from `api/docs.py`, `api/sheets.py`, and `api/slides.py`). The `system:action_requests` routing map in `chat/system_skills/catalog.py` points the model to `system:drive` for Drive uploads, folder creation, and sharing changes, and its generic "Minimize approval round trips" section (plus the drive skill's batching notes) instructs the model to batch same-destination uploads into one `files` list, fold folder creation into `upload_to_drive` via `new_folder_name`, and combine all sharing changes for one file into a single `update_drive_sharing` request.
 
 The instructions also direct the model to search for an existing folder via `authed_get` before proposing `create_drive_folder` (Drive allows same-name sibling folders).
 
@@ -107,8 +116,8 @@ Drive reads are standard Google Drive API GET requests. Using `authed_get` with 
 **Why a separate `download_drive_file` tool instead of `alt=media` via `authed_get`?**
 Binary file content is useless to the LLM directly. The `download_drive_file` tool downloads the file to the workspace, where `get_workspace_file` can properly handle it (inline for text, uploaded via the provider's file API for binary/large files). The `alt=media` parameter is blocked in the `authed_get` tool call path to enforce this pattern. The `POST /api/authed-get` proxy endpoint still supports `alt=media` for sandbox scripts.
 
-**Why `drive.file` scope instead of `drive` (full access)?**
-The `drive.file` scope limits write access to files created by the application, following the principle of least privilege. Users' existing Drive files remain read-only (via `drive.readonly`). This scope requires users to re-authorize Google Services after the upgrade.
+**Why request the full `drive` scope alongside `drive.readonly` and `drive.file`?**
+Managing sharing permissions on arbitrary existing Drive files, folders, Docs, Sheets, and Slides requires the `drive` scope (`drive.file` only covers files created or opened by the app). Keeping write safety at the application layer mirrors the GCP (`cloud-platform`) and Sheets (`spreadsheets`) connectors: `authed_get` remains restricted to its read-only `allowed_endpoints` allow-list, and every Drive mutation goes through an explicit user-approved action request. Existing users see a reconnect prompt via `needs_reauth` until they grant the updated scope.
 
 **Why support shared drives parameters?**
 Many organizations use Google Workspace with shared drives. The `supportsAllDrives`, `includeItemsFromAllDrives`, `corpora`, and `driveId` parameters enable access to both personal and shared drive content.

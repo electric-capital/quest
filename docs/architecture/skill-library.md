@@ -218,7 +218,7 @@ Current catalog (registered in order):
 |----|------|---------|
 | `system:gmail` | `google_services` | Gmail Simple tools + Raw API read/draft/send-self/archive (delegates to `api.gmail.get_instructions`) |
 | `system:calendar` | `google_services` | Google Calendar reads via `authed_get` plus the `create_calendar_invite` / `edit_calendar_event` action-request specs (delegates to `api.calendar.get_instructions`) |
-| `system:drive` | `google_services` | Google Drive reads, `download_drive_file`, Save-to-Drive, plus `upload_to_drive` / `create_drive_folder` action-request specs (delegates to `api.drive.get_instructions`) |
+| `system:drive` | `google_services` | Drive reads, `download_drive_file`, Save-to-Drive, and `upload_to_drive` / `create_drive_folder` / `update_drive_sharing` specs (`api.drive.get_instructions`) |
 | `system:docs` | `google_services` | Google Docs reads (`api.docs.get_instructions`) |
 | `system:sheets` | `google_services` | Google Sheets reads (delegates to `api.sheets.get_instructions`) |
 | `system:slides` | `google_services` | Read-only Google Slides reads via `authed_get` (delegates to `api.slides.get_instructions`). See [Slides API](../api/slides-api.md) |

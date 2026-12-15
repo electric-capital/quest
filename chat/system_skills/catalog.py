@@ -863,7 +863,7 @@ catalog** — exact `request_type` names and their required / optional
 - Twitter/X DMs → `system:twitter`
 - Google Calendar invites → `system:calendar`
 - Gmail forwards of an existing message (`forward_gmail_message`) → `system:gmail`
-- Google Drive uploads and folder creation (`upload_to_drive`, `create_drive_folder`) → `system:drive`
+- Google Drive uploads, folder creation, and sharing/permissions (`upload_to_drive`, `create_drive_folder`, `update_drive_sharing`) → `system:drive`
 - Google Sheets cell edits (`edit_google_spreadsheet`) → `system:sheets`
 - GCP VM hard resets (`reset_gcp_instance`) → `system:gcp`
 - Memory writes (`create_memory`, `archive_memory`) → `system:memory`
@@ -2109,8 +2109,8 @@ _register(SystemSkill(
 _register(SystemSkill(
     id="system:drive",
     name="Google Drive",
-    description="Drive list/search/download, access/revision/comment/change reads, exports; upload_to_drive, create_drive_folder.",
-    when_to_load="Load when the user asks about Drive files, who has access to a file, a file's version history or comments, or what changed in Drive.",
+    description="Drive files/access/comments/changes, downloads/exports; upload_to_drive, create_drive_folder, update_drive_sharing.",
+    when_to_load="Load when the user asks about Drive files, who has access to a file, changing sharing/permissions on a Drive file/Doc/Sheet/Slides, a file's version history or comments, or what changed in Drive.",
     requires="google_services",
     content_builder=lambda base_url, _api_key: drive_api.get_instructions(base_url),
 ))

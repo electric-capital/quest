@@ -150,6 +150,18 @@ def test_create_drive_folder_rejects_unknown_field():
         })
 
 
+def test_update_drive_sharing_rejects_unknown_field():
+    from chat.action_request_types.update_drive_sharing import UpdateDriveSharingHandler
+
+    handler = UpdateDriveSharingHandler()
+    with pytest.raises(ValueError, match="Unknown parameter for update_drive_sharing"):
+        handler.validate_params({
+            "file_id": "F1",
+            "remove": ["p1"],
+            "current_sharing": {"file_name": "Spec"},  # server-injected
+        })
+
+
 def test_forward_gmail_message_rejects_unknown_field():
     from chat.action_request_types.forward_gmail_message import ForwardGmailMessageHandler
 

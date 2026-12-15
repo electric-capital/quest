@@ -23,6 +23,7 @@ PER_SERVICE_TYPE_NAMES = [
     "edit_calendar_event",
     "upload_to_drive",
     "create_drive_folder",
+    "update_drive_sharing",
     "create_skill",
     "edit_skill",
 ]
@@ -153,6 +154,13 @@ def test_system_drive_documents_upload():
 def test_system_drive_documents_create_folder():
     content = _skill_content("system:drive")
     assert "create_drive_folder" in content
+
+
+def test_system_drive_documents_update_sharing():
+    content = _skill_content("system:drive")
+    assert "update_drive_sharing" in content
+    for sibling in ("system:docs", "system:sheets", "system:slides"):
+        assert "update_drive_sharing" in _skill_content(sibling)
 
 
 def test_system_skill_management_documents_create_and_edit():
