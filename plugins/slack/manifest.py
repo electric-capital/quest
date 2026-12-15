@@ -2,7 +2,7 @@
 
 An oauth-kind plugin (the GitHub shape: non-expiring user tokens) that
 packages the Slack *integration surface*: the admin credential card, the
-per-user OAuth connection, the nine dynamic tools (reads +
+per-user OAuth connection, the dynamic tools (reads, file download, and
 ``send_slack_dm_to_self``), the two send action requests, the
 ``system:slack`` skill, and the sandbox-script bridge entries.
 
@@ -41,11 +41,16 @@ from config.plugin_types import CredentialField, QuestPlugin, UserConnectionSpec
 
 from plugins.slack.handlers import SendSlackDmHandler, SendSlackMessageHandler
 from plugins.slack.oauth import router as slack_oauth_router
-from plugins.slack.tools import ALL_TOOLS, ALL_TOOL_NAMES, SCRIPT_TOOL_NAMES
+from plugins.slack.tools import (
+    ALL_TOOLS,
+    LEGACY_UNPREFIXED_TOOL_NAMES,
+    SCRIPT_TOOL_NAMES,
+)
 from plugins.slack.upstream import (
     SLACK_USER_SCOPES,
     slack_connected,
     slack_is_configured,
+    slack_needs_reauth,
 )
 
 _PLUGIN_DIR = Path(__file__).parent
@@ -85,6 +90,7 @@ def get_plugin() -> QuestPlugin:
             connected=slack_connected,
             oauth_router=slack_oauth_router,
             scopes=SLACK_USER_SCOPES,
+            needs_reauth=slack_needs_reauth,
         ),
         system_skills=(
             SystemSkill(
@@ -92,11 +98,11 @@ def get_plugin() -> QuestPlugin:
                 name="Slack",
                 description=(
                     "Slack read tools (search/history/replies, "
-                    "channels/users/teams), self-DMs with file "
-                    "attachments, send actions."
+                    "channels/users/teams), file downloads, self-DMs, "
+                    "send actions."
                 ),
                 when_to_load=(
-                    "Load when the user asks about Slack messages, "
+                    "Load when the user asks about Slack messages, files, "
                     "channels, or wants to send a Slack message."
                 ),
                 requires="slack",
@@ -113,5 +119,5 @@ def get_plugin() -> QuestPlugin:
             "send_slack_message",
             "send_slack_dm",
         }),
-        unprefixed_tools=ALL_TOOL_NAMES,
+        unprefixed_tools=LEGACY_UNPREFIXED_TOOL_NAMES,
     )

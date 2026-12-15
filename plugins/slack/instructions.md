@@ -14,6 +14,7 @@ Read Slack through dedicated dynamic tools invoked via `tool_call`:
 | `get_slack_user_info` | Get information about a user by user ID |
 | `list_slack_users` | List all users in a workspace |
 | `find_slack_channel` | Look up channel IDs by name substring (for sends) |
+| `slack_download_file` | Download a Slack-hosted file (PDF, image, document, etc.) into the conversation workspace |
 
 **Workspace Selection (team_id):**
 - `list_slack_conversations`, `search_slack_messages`, and `list_slack_users` accept an optional `team_id` to target a specific workspace
@@ -46,11 +47,25 @@ tool_call(tool_name="get_slack_user_info", arguments={"user_id": "U1234567890"})
 
 # List all users
 tool_call(tool_name="list_slack_users", arguments={})
+
+# Download a file (e.g. PDF or image) attached to a Slack message
+tool_call(tool_name="slack_download_file", arguments={"file_id": "F0123456789"})
 ```
+
+### Downloading Slack Files (`slack_download_file`)
+
+Messages with attached files returned by `get_slack_conversation_history`, `get_slack_conversation_replies`, or `search_slack_messages` include a `files` array whose entries contain `id` (starts with `F`, e.g. `F0123456789`), `name`, `mimetype`, and `size`.
+
+- Call `tool_call(tool_name="slack_download_file", arguments={"file_id": "F0123456789"})` to download a Slack-hosted file into `slack-files/<original name>` in this conversation's workspace (pass `path` to override the destination; a trailing `/` puts the original filename inside that directory).
+- After downloading, read PDFs/images with `get_workspace_file` (or `read_file` with `chat://` in project conversations), or process the file with `run_python` / `run_script`.
+- Size limit is 50 MB. Externally hosted files (e.g. Google Drive links) have no Slack binary upload -- use the appropriate external tool (such as `download_drive_file`) instead.
+- Requires the `files:read` Slack user scope. If `slack_download_file` returns a `missing_scope` or auth error, ask the user to re-authorize Slack in Settings > Data Connections.
+- Conversation-tool-only (requires a conversation workspace; not available via the script `/api/tool-call` bridge).
 
 **Important Notes:**
 - Channel IDs start with 'C' (e.g., C1234567890)
 - User IDs start with 'U' (e.g., U1234567890)
+- File IDs start with 'F' (e.g., F0123456789)
 - Timestamps are in Unix timestamp format with microseconds (e.g., 1234567890.123456)
 - List results are capped at 50 per call -- **paginate** with the `cursor` from `response_metadata.next_cursor` while the response has `has_more: true` (`search_slack_messages` paginates by `page` number instead)
 - Slack search syntax: https://slack.com/help/articles/202528808-Search-in-Slack

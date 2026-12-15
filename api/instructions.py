@@ -210,7 +210,7 @@ def _preamble_instructions(base_url: str, api_key: str, connected_services: dict
         api_items.append(f"{counter}. **Google Tasks API** (via `authed_get`) - Access Google Tasks data using the authed_get tool with `https://tasks.googleapis.com/tasks/v1/...` URLs.")
         counter += 1
     if sl:
-        api_items.append(f"{counter}. **Slack Read Tools** (`search_slack_messages`, `get_slack_conversation_history`, ... via `tool_call` only; no HTTP endpoints) - Search messages and read conversations. Returns Slack API responses.")
+        api_items.append(f"{counter}. **Slack Read Tools** (`search_slack_messages`, `get_slack_conversation_history`, `slack_download_file`, ... via `tool_call` only; no HTTP endpoints) - Search messages, read conversations, and download Slack files to the workspace. Returns Slack API responses.")
         counter += 1
     if tg:
         api_items.append(f"{counter}. **Telegram Read Tools** (`telegram_list_dialogs`, `telegram_get_messages`, `telegram_list_contacts`, `telegram_get_me` via `tool_call` only; no HTTP endpoints) - Read Telegram dialogs, messages, and contacts.")

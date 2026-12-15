@@ -52,8 +52,9 @@ Only one process can hold a Socket Mode connection per App-Level Token. When mul
 ### Per-User Token
 
 - Stored in the `oauth_blob` of the user's `slack` row in `user_service_credentials` (`data/quest.db`), managed via `db/user_service_credential_store.py`
-- Fields: `access_token`, `default_team_id`, `user_id`, `authorized_at`
-- Used for: read operations (search, channels, history, users), channel search via `find_slack_channel` LLM tool, user-initiated writes via `send_slack_message` action requests
+- Fields: `access_token`, `default_team_id`, `user_id`, `scope`, `scopes`, `authorized_at`
+- Used for: read operations (search, channels, history, users), private file downloads via `slack_download_file` (requires `files:read` in `SLACK_USER_SCOPES`), channel search via `find_slack_channel` LLM tool, user-initiated writes via `send_slack_message` action requests
+- Re-authorization: `slack_needs_reauth()` in `plugins/slack/upstream.py` checks granted scopes against `SLACK_USER_SCOPES` and flags connections missing any required scope in Settings > Data Connections
 
 ### Cross-Workspace Queries
 
