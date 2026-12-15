@@ -126,9 +126,10 @@ async def get_current_user_from_cookie(request: Request):
 async def get_app_config():
     """Return public app configuration (no auth required).
 
-    Used by the frontend to detect the run mode (page title shows
-    "DevQuest" in local mode and the sign-in screen offers canned-account
-    login) and to filter the model picker to models that are actually
+    Used by the frontend to detect the run mode (app name / page title shows
+    "DevQuest" in local mode and "StagingQuest" in staging mode; the sign-in
+    screen offers canned-account login in local mode) and to filter the model
+    picker to models that are actually
     working: backend credentials configured and no failing verdict in the
     model-health store (see chat/llm/health.py).
     """

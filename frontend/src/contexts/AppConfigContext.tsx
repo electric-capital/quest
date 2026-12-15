@@ -19,7 +19,7 @@ const VERSION_POLL_INTERVAL_MS = 60_000;
 export type LoginMethod = 'google' | 'password';
 
 export interface AppConfigContextValue {
-  // App name: "DevQuest" in local mode, "Quest" in staging/production
+  // App name: "DevQuest" in local mode, "StagingQuest" in staging, "Quest" in prod
   appName: string;
   // Whether running in local mode (QUEST_ENV=local; legacy alias "dev").
   // Enables the canned-account sign-in picker.
@@ -71,7 +71,7 @@ const DEFAULT_MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
 const AppConfigContext = createContext<AppConfigContextValue | null>(null);
 
 export function AppConfigProvider({ children }: { children: React.ReactNode }) {
-  // App name: "DevQuest" in local mode, "Quest" in staging/production.
+  // App name: "DevQuest" in local mode, "StagingQuest" in staging, "Quest" in prod.
   // Defaults to "Quest" until the backend config is fetched.
   const [appName, setAppName] = useState('Quest');
   const [isDevMode, setIsDevMode] = useState(false);
@@ -130,6 +130,8 @@ export function AppConfigProvider({ children }: { children: React.ReactNode }) {
           if (data.quest_env === 'local' || data.quest_env === 'dev') {
             setAppName('DevQuest');
             setIsDevMode(true);
+          } else if (data.quest_env === 'staging') {
+            setAppName('StagingQuest');
           }
           applyConfig(data);
           if (typeof data.login_restriction === 'string' && data.login_restriction) {
@@ -164,6 +166,18 @@ export function AppConfigProvider({ children }: { children: React.ReactNode }) {
     };
     void doFetchVersion();
   }, [applyConfig, configLoaded]);
+
+  // Keep browser tab title and iOS home-screen title in step with appName
+  // across every route (including signed-out and admin-only routes).
+  useEffect(() => {
+    document.title = appName;
+    const appleTitle = document.querySelector<HTMLMetaElement>(
+      'meta[name="apple-mobile-web-app-title"]',
+    );
+    if (appleTitle) {
+      appleTitle.content = appName;
+    }
+  }, [appName]);
 
   // Poll for server version changes
   useEffect(() => {

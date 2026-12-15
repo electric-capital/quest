@@ -38,6 +38,7 @@ logger = logging.getLogger("quest")
 
 # Configuration
 PROJECT_ROOT = Path(__file__).parent
+from config import environment
 from config.paths import DATA_DIR, migrate_legacy_database_file
 # Instruction text aggregation (moved to api/instructions.py)
 from api.instructions import get_instructions_content
@@ -770,13 +771,39 @@ async def serve_spa_set_password():
     resets; the one-time token rides in the URL fragment)."""
     return FileResponse(FRONTEND_BUILD_DIR / "index.html")
 
-# Serve other static files (vite.svg, etc.)
+# Serve other static files (favicon.svg, PWA icons, manifest.webmanifest, etc.)
 @app.get("/{filename}")
 async def serve_chat_static(filename: str):
-    """Serve static files from chat app root."""
-    file_path = FRONTEND_BUILD_DIR / filename
-    if file_path.exists() and file_path.is_file():
-        return FileResponse(file_path)
+    """Serve static files from chat app root.
+
+    Mode-specific brand/PWA files resolve via ``environment.static_brand_asset``
+    (e.g. staging serves the yellow-and-gray icon variants and staging web
+    manifest) with ``Cache-Control: no-cache`` so browsers revalidate if a
+    host switches modes or updates its icon.
+    """
+    if "/" in filename or "\\" in filename or filename in ("", ".", ".."):
+        raise HTTPException(status_code=404)
+
+    base_dir = os.path.realpath(str(FRONTEND_BUILD_DIR))
+    prefix = base_dir + os.sep
+
+    resolved = environment.static_brand_asset(filename)
+    fullpath = os.path.realpath(os.path.join(base_dir, resolved))
+    if not fullpath.startswith(prefix):
+        raise HTTPException(status_code=404)
+
+    if not os.path.isfile(fullpath) and resolved != filename:
+        fullpath = os.path.realpath(os.path.join(base_dir, filename))
+        if not fullpath.startswith(prefix):
+            raise HTTPException(status_code=404)
+
+    if os.path.isfile(fullpath):
+        headers = (
+            {"Cache-Control": "no-cache"}
+            if environment.is_mode_brand_asset(filename)
+            else None
+        )
+        return FileResponse(fullpath, headers=headers)
     raise HTTPException(status_code=404)
 
 

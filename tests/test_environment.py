@@ -116,6 +116,104 @@ class TestCapabilityFlags:
         monkeypatch.setenv("QUEST_ENV", "dev")  # legacy alias canonicalizes
         assert environment.image_suffix() == "local"
 
+    def test_static_brand_asset_maps_staging_variants(self, monkeypatch):
+        assets = {
+            "favicon.svg": "favicon-staging.svg",
+            "apple-touch-icon.png": "apple-touch-icon-staging.png",
+            "icon-192.png": "icon-192-staging.png",
+            "icon-512.png": "icon-512-staging.png",
+            "manifest.webmanifest": "manifest-staging.webmanifest",
+        }
+        for filename, staging_name in assets.items():
+            assert environment.is_mode_brand_asset(filename) is True
+            monkeypatch.setenv("QUEST_ENV", "staging")
+            assert environment.static_brand_asset(filename) == staging_name
+            for env in ("local", "prod"):
+                monkeypatch.setenv("QUEST_ENV", env)
+                assert environment.static_brand_asset(filename) == filename
+
+        assert environment.is_mode_brand_asset("other.txt") is False
+        monkeypatch.setenv("QUEST_ENV", "staging")
+        assert environment.static_brand_asset("other.txt") == "other.txt"
+
+
+class TestServeChatStaticBrandAssets:
+    """Exercise quest.serve_chat_static() in an isolated subprocess so
+    ``import quest`` never registers plugins into the pytest worker."""
+
+    def test_brand_assets_fallback_and_path_confinement(self, tmp_path):
+        import subprocess
+        import sys
+
+        script = r"""
+import asyncio, os, sys
+from pathlib import Path
+from fastapi import HTTPException
+import quest as quest_mod
+
+tmp = Path(sys.argv[1])
+
+# 1. Staging serves staging brand assets with Cache-Control: no-cache;
+#    non-brand static files are served without that header; prod serves defaults.
+dist = tmp / "dist_full"
+dist.mkdir()
+(dist / "favicon.svg").write_text("<svg>prod</svg>")
+(dist / "favicon-staging.svg").write_text("<svg>staging</svg>")
+(dist / "manifest.webmanifest").write_text('{"name":"Quest"}')
+(dist / "manifest-staging.webmanifest").write_text('{"name":"StagingQuest"}')
+(dist / "robots.txt").write_text("User-agent: *")
+quest_mod.FRONTEND_BUILD_DIR = dist
+
+os.environ["QUEST_ENV"] = "staging"
+res = asyncio.run(quest_mod.serve_chat_static("favicon.svg"))
+assert Path(res.path) == dist.resolve() / "favicon-staging.svg"
+assert res.headers.get("cache-control") == "no-cache"
+
+manifest_res = asyncio.run(quest_mod.serve_chat_static("manifest.webmanifest"))
+assert Path(manifest_res.path) == dist.resolve() / "manifest-staging.webmanifest"
+assert manifest_res.headers.get("cache-control") == "no-cache"
+
+other_res = asyncio.run(quest_mod.serve_chat_static("robots.txt"))
+assert Path(other_res.path) == dist.resolve() / "robots.txt"
+assert "cache-control" not in other_res.headers
+
+os.environ["QUEST_ENV"] = "prod"
+prod_res = asyncio.run(quest_mod.serve_chat_static("favicon.svg"))
+assert Path(prod_res.path) == dist.resolve() / "favicon.svg"
+assert prod_res.headers.get("cache-control") == "no-cache"
+
+# 2. Staging falls back to the default file when the staging variant is missing.
+dist_fallback = tmp / "dist_fallback"
+dist_fallback.mkdir()
+(dist_fallback / "favicon.svg").write_text("<svg>prod</svg>")
+quest_mod.FRONTEND_BUILD_DIR = dist_fallback
+os.environ["QUEST_ENV"] = "staging"
+
+fallback_res = asyncio.run(quest_mod.serve_chat_static("favicon.svg"))
+assert Path(fallback_res.path) == dist_fallback.resolve() / "favicon.svg"
+
+# 3. Path traversal and symlinks escaping FRONTEND_BUILD_DIR return 404.
+outside = tmp / "secret.txt"
+outside.write_text("top-secret")
+(dist_fallback / "escape.txt").symlink_to(outside)
+os.environ["QUEST_ENV"] = "prod"
+
+for bad_name in ("../secret.txt", "/etc/passwd", "a/b.txt", "escape.txt", ".."):
+    try:
+        asyncio.run(quest_mod.serve_chat_static(bad_name))
+    except HTTPException as exc:
+        assert exc.status_code == 404, (bad_name, exc.status_code)
+    else:
+        raise AssertionError(f"Expected 404 for {bad_name!r}")
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", script, str(tmp_path)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
 
 # ---------------------------------------------------------------------------
 # check_user_allowed integration (domain bypass keyed off the environment)

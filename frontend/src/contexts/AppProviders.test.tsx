@@ -228,4 +228,40 @@ describe('AppProviders', () => {
     });
     await waitFor(() => expect(screen.getByTestId('session').textContent).toBe('done:password'));
   });
+
+  it('derives StagingQuest branding and syncs document title + apple web app title in staging', async () => {
+    const meta = document.createElement('meta');
+    meta.name = 'apple-mobile-web-app-title';
+    meta.content = 'Quest';
+    document.head.appendChild(meta);
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/app/api/config') {
+        return okJson({ quest_env: 'staging', models: [], login_method: 'google' });
+      }
+      return okJson({});
+    }));
+
+    function StagingProbe() {
+      const { appName, isDevMode } = useAppConfig();
+      return <div data-testid="staging-probe">{`${appName}:${isDevMode}`}</div>;
+    }
+
+    try {
+      render(
+        <AppProviders>
+          <StagingProbe />
+        </AppProviders>,
+      );
+
+      await waitFor(() =>
+        expect(screen.getByTestId('staging-probe').textContent).toBe('StagingQuest:false'),
+      );
+      expect(document.title).toBe('StagingQuest');
+      expect(meta.content).toBe('StagingQuest');
+    } finally {
+      meta.remove();
+    }
+  });
 });
