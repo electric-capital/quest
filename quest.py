@@ -781,17 +781,29 @@ async def serve_chat_static(filename: str):
     manifest) with ``Cache-Control: no-cache`` so browsers revalidate if a
     host switches modes or updates its icon.
     """
+    if "/" in filename or "\\" in filename or filename in ("", ".", ".."):
+        raise HTTPException(status_code=404)
+
+    base_dir = os.path.realpath(str(FRONTEND_BUILD_DIR))
+    prefix = base_dir + os.sep
+
     resolved = environment.static_brand_asset(filename)
-    file_path = FRONTEND_BUILD_DIR / resolved
-    if not (file_path.exists() and file_path.is_file()) and resolved != filename:
-        file_path = FRONTEND_BUILD_DIR / filename
-    if file_path.exists() and file_path.is_file():
+    fullpath = os.path.realpath(os.path.join(base_dir, resolved))
+    if not fullpath.startswith(prefix):
+        raise HTTPException(status_code=404)
+
+    if not os.path.isfile(fullpath) and resolved != filename:
+        fullpath = os.path.realpath(os.path.join(base_dir, filename))
+        if not fullpath.startswith(prefix):
+            raise HTTPException(status_code=404)
+
+    if os.path.isfile(fullpath):
         headers = (
             {"Cache-Control": "no-cache"}
             if environment.is_mode_brand_asset(filename)
             else None
         )
-        return FileResponse(file_path, headers=headers)
+        return FileResponse(fullpath, headers=headers)
     raise HTTPException(status_code=404)
 
 

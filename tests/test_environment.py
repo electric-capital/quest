@@ -174,7 +174,24 @@ class TestServeChatStaticBrandAssets:
         monkeypatch.setenv("QUEST_ENV", "staging")
 
         res = _run(quest_mod.serve_chat_static("favicon.svg"))
-        assert Path(res.path) == tmp_path / "favicon.svg"
+        assert Path(res.path) == tmp_path.resolve() / "favicon.svg"
+
+    def test_rejects_path_traversal_and_escaping_symlinks(self, monkeypatch, tmp_path):
+        from fastapi import HTTPException
+        import quest as quest_mod
+
+        build_dir = tmp_path / "dist"
+        build_dir.mkdir()
+        outside = tmp_path / "secret.txt"
+        outside.write_text("top-secret")
+        (build_dir / "escape.txt").symlink_to(outside)
+        monkeypatch.setattr(quest_mod, "FRONTEND_BUILD_DIR", build_dir)
+        monkeypatch.setenv("QUEST_ENV", "prod")
+
+        for bad_name in ("../secret.txt", "/etc/passwd", "a/b.txt", "escape.txt", ".."):
+            with pytest.raises(HTTPException) as exc:
+                _run(quest_mod.serve_chat_static(bad_name))
+            assert exc.value.status_code == 404
 
 
 # ---------------------------------------------------------------------------
