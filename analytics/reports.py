@@ -146,9 +146,12 @@ def query_user_message_counts_by_user(
     cur, start_dt: Optional[datetime] = None, end_dt: Optional[datetime] = None,
 ) -> dict[int, dict]:
     """Per-user human message counts in the half-open ``[start_dt, end_dt)``
-    UTC window, with channel splits.
+    UTC window, with channel and scope splits.
 
-    Returns ``{user_id: {"count", "web", "slack", "autoproject"}}``.
+    Returns ``{user_id: {"count", "web", "slack", "autoproject", "project"}}``.
+    ``project`` counts messages sent inside a project conversation
+    (``project_id IS NOT NULL``, including human follow-ups in routine
+    conversations); ``autoproject`` counts AutoProject run prompts.
     """
     where, params = _window_clause(start_dt, end_dt)
     rows = cur.execute(
@@ -157,7 +160,8 @@ def query_user_message_counts_by_user(
                COUNT(*) AS message_count,
                COUNT(*) FILTER (WHERE channel = 'web') AS web_count,
                COUNT(*) FILTER (WHERE channel = 'slack') AS slack_count,
-               COUNT(*) FILTER (WHERE channel = 'autoproject') AS autoproject_count
+               COUNT(*) FILTER (WHERE channel = 'autoproject') AS autoproject_count,
+               COUNT(*) FILTER (WHERE project_id IS NOT NULL) AS project_count
         FROM user_messages{where}
         GROUP BY user_id
         """,
@@ -169,6 +173,7 @@ def query_user_message_counts_by_user(
             "web": int(row[2]),
             "slack": int(row[3]),
             "autoproject": int(row[4]),
+            "project": int(row[5]),
         }
         for row in rows
     }

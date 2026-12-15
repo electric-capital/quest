@@ -376,7 +376,7 @@ def test_run_backfills_populates_user_messages_end_to_end(
 def test_user_message_report_queries(mem_store):
     ledger = Ledger(mem_store)
     ledger.record_user_message(
-        conversation_id="c1", user_id=1, channel="web",
+        conversation_id="c1", user_id=1, channel="web", project_id="p1",
         created_at=datetime(2026, 4, 1, 10, 0),
     )
     ledger.record_user_message(
@@ -386,6 +386,10 @@ def test_user_message_report_queries(mem_store):
     ledger.record_user_message(
         conversation_id="c2", user_id=1, channel="slack",
         created_at=datetime(2026, 4, 2, 9, 0),
+    )
+    ledger.record_user_message(
+        conversation_id="c4", user_id=1, channel="web", project_id="p1", routine_id="r1",
+        created_at=datetime(2026, 4, 2, 10, 0),
     )
     ledger.record_user_message(
         conversation_id="c3", user_id=2, channel="autoproject", autoproject_id="ap1",
@@ -401,8 +405,8 @@ def test_user_message_report_queries(mem_store):
                 "web_count": 2, "slack_count": 0, "autoproject_count": 0,
             },
             "2026-04-02": {
-                "day": "2026-04-02", "message_count": 2,
-                "web_count": 0, "slack_count": 1, "autoproject_count": 1,
+                "day": "2026-04-02", "message_count": 3,
+                "web_count": 1, "slack_count": 1, "autoproject_count": 1,
             },
         }
         # Half-open window [2026-04-02, 2026-04-03) excludes April 1.
@@ -412,8 +416,8 @@ def test_user_message_report_queries(mem_store):
             end_dt=datetime(2026, 4, 3, tzinfo=timezone.utc),
         )
         assert by_user == {
-            1: {"count": 1, "web": 0, "slack": 1, "autoproject": 0},
-            2: {"count": 1, "web": 0, "slack": 0, "autoproject": 1},
+            1: {"count": 2, "web": 1, "slack": 1, "autoproject": 0, "project": 1},
+            2: {"count": 1, "web": 0, "slack": 0, "autoproject": 1, "project": 0},
         }
         assert query_user_message_counts_by_conversation(cur, ["c1", "c3", "missing"]) == {
             "c1": 2, "c3": 1,
@@ -496,8 +500,12 @@ def test_admin_reports_thread_user_message_counts(isolated_db, mem_store, monkey
         ))["users"]
     }
     assert users[alice["id"]]["user_message_count"] == 2
+    assert users[alice["id"]]["project_user_message_count"] == 2
+    assert users[alice["id"]]["autoproject_user_message_count"] == 0
     assert users[alice["id"]]["user_message_channels"] == {"web": 2, "slack": 0, "autoproject": 0}
     assert users[bob["id"]]["user_message_count"] == 1
+    assert users[bob["id"]]["project_user_message_count"] == 0
+    assert users[bob["id"]]["autoproject_user_message_count"] == 0
     assert users[bob["id"]]["user_message_channels"] == {"web": 0, "slack": 1, "autoproject": 0}
 
     # Range clipping on Users report excludes May 1 for Alice.
@@ -532,6 +540,134 @@ def test_admin_reports_thread_user_message_counts(isolated_db, mem_store, monkey
     degraded_usage = _run(admin_mod.admin_usage_report(user=ADMIN))
     assert degraded_usage["lifetime"]["user_messages"] is None
     assert degraded_usage["user_messages_backfill"] is None
+
+
+def test_admin_user_report_project_and_autoproject_breakouts(
+    isolated_db, mem_store, tmp_path, monkeypatch,
+):
+    """End-to-end check of project and AutoProject breakouts in the Users
+    report (convos, messages, cost), including routine exclusion and degraded
+    transcript-fallback mode."""
+    import chat.routes.admin as admin_mod
+    import chat.storage as storage_mod
+    from config import paths
+    import db.autoproject_store as ap_store
+    import db.conversation_store as conv_store
+    import db.llm_call_store as llm_store
+    import db.project_store as project_store
+    import db.routine_store as routine_store
+    import db.user_store as user_store
+
+    chats_dir = tmp_path / "chats"
+    chats_dir.mkdir()
+    monkeypatch.setattr(paths, "CHATS_DIR", chats_dir)
+    monkeypatch.setattr(storage_mod, "CHATS_DIR", chats_dir)
+    monkeypatch.setattr(store_mod, "_current", mem_store)
+
+    alice = _run(user_store.create_user("alice@example.com", "Alice", "key-a"))
+    proj = _run(project_store.create_project(alice["id"], "Research"))
+    routine = _run(routine_store.create_routine(alice["id"], proj["id"], "Daily", "run"))
+    ap = _run(ap_store.create_autoproject(alice["id"], title="Tracker"))
+
+    t0 = datetime(2026, 6, 10, 12, 0, tzinfo=timezone.utc)
+    conv_plain = str(uuid.uuid4())
+    conv_proj = str(uuid.uuid4())
+    conv_routine = str(uuid.uuid4())
+    conv_ap = str(uuid.uuid4())
+
+    _run(conv_store.create_conversation(alice["id"], conv_plain, t0))
+    _run(conv_store.create_conversation(alice["id"], conv_proj, t0, project_id=proj["id"]))
+    _run(conv_store.create_conversation(
+        alice["id"], conv_routine, t0, project_id=proj["id"], routine_id=routine["id"],
+    ))
+    _run(conv_store.create_conversation(
+        alice["id"], conv_ap, t0, autoproject_id=ap["id"], origin="autoproject",
+    ))
+
+    # Write minimal transcripts so degraded mode (store is None) also counts them.
+    for cid, meta, msg_count in (
+        (conv_plain, {}, 1),
+        (conv_proj, {}, 2),
+        # Routine: 1st message is canned kickoff (dropped), 2nd is human follow-up (kept).
+        (conv_routine, {"routine_id": routine["id"]}, 2),
+        (conv_ap, {"origin": "autoproject", "autoproject_id": ap["id"]}, 1),
+    ):
+        d = chats_dir / cid
+        d.mkdir()
+        (d / "chat_history.json").write_text(json.dumps({
+            **meta,
+            "messages": [
+                {"role": "user", "content": f"m{i}", "timestamp": "2026-06-10T12:00:00Z"}
+                for i in range(msg_count)
+            ],
+        }))
+
+    # Record distinct output token counts per conversation so each split's cost is distinct.
+    for cid, out_toks in (
+        (conv_plain, 1_000),
+        (conv_proj, 2_000),
+        (conv_ap, 4_000),
+        (conv_routine, 8_000),
+    ):
+        row = _run(llm_store.record_api_call(
+            conversation_id=cid, user_id=alice["id"], model="claude-opus-4-8",
+            call_type=isolated_db.models.ApiCallType.TOP_LEVEL,
+            input_tokens=100, output_tokens=out_toks, duration_ms=10,
+            provider="anthropic",
+            raw_usage={
+                "input_tokens": 100, "output_tokens": out_toks,
+                "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0,
+            },
+        ))
+        async def _backdate(row_id=row["id"]):
+            from sqlalchemy import update
+            async with llm_store.AsyncSessionLocal() as db:
+                await db.execute(
+                    update(isolated_db.models.LlmCallAnthropic)
+                    .where(isolated_db.models.LlmCallAnthropic.id == row_id)
+                    .values(created_at=t0)
+                )
+                await db.commit()
+        _run(_backdate())
+
+    ledger = Ledger(mem_store)
+    ledger.record_user_message(conversation_id=conv_plain, user_id=alice["id"], channel="web", created_at=t0)
+    ledger.record_user_message(conversation_id=conv_proj, user_id=alice["id"], channel="web", project_id=proj["id"], created_at=t0)
+    ledger.record_user_message(conversation_id=conv_proj, user_id=alice["id"], channel="web", project_id=proj["id"], created_at=t0)
+    # Human follow-up inside the routine conversation (which belongs to proj).
+    ledger.record_user_message(
+        conversation_id=conv_routine, user_id=alice["id"], channel="web",
+        project_id=proj["id"], routine_id=routine["id"], created_at=t0,
+    )
+    ledger.record_user_message(
+        conversation_id=conv_ap, user_id=alice["id"], channel="autoproject",
+        autoproject_id=ap["id"], created_at=t0,
+    )
+    ledger.flush()
+
+    def opus_cost(calls, out_toks):
+        return round(calls * 100 * 5 / 1_000_000 + out_toks * 25 / 1_000_000, 6)
+
+    for degraded in (False, True):
+        if degraded:
+            monkeypatch.setattr(store_mod, "_current", None)
+        report = _run(admin_mod.admin_user_report(
+            start="2026-06-10", end="2026-06-10", user=ADMIN,
+        ))
+        row = next(r for r in report["users"] if r["user_id"] == alice["id"])
+        assert row["conversation_count"] == 3
+        assert row["project_conversation_count"] == 1
+        assert row["autoproject_conversation_count"] == 1
+        assert row["routine_conversation_count"] == 1
+        assert row["user_message_count"] == 5
+        assert row["project_user_message_count"] == 3
+        assert row["autoproject_user_message_count"] == 1
+        assert row["cost_excluding_routines_usd"] == pytest.approx(opus_cost(3, 7_000))
+        assert row["cost_projects_usd"] == pytest.approx(opus_cost(1, 2_000))
+        assert row["cost_projects_source"] == "estimated"
+        assert row["cost_autoprojects_usd"] == pytest.approx(opus_cost(1, 4_000))
+        assert row["cost_autoprojects_source"] == "estimated"
+        assert row["cost_routines_usd"] == pytest.approx(opus_cost(1, 8_000))
 
 
 # ---------------------------------------------------------------------------
