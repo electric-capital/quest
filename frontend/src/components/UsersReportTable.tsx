@@ -360,106 +360,108 @@ export function UsersReportTable() {
       ) : rows.length === 0 ? (
         <div className="users-report-empty">No users.</div>
       ) : (
-        <table>
-          <thead>
-            <tr>
-              <th className="col-user">User</th>
-              <th className="col-active-days">Active days</th>
-              <th className="col-conversations">Convos</th>
-              <th className="col-messages">Messages</th>
-              <th className="col-cost">Cost</th>
-              <th className="col-routine-cost">Routine cost</th>
-              <th className="col-routines">By routine</th>
-              <th className="col-tokens">Token usage</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.user_id}>
-                <td
-                  className="col-user"
-                  title={row.user_name ? `${row.user_name} <${row.user_email}>` : row.user_email}
-                >
-                  {row.user_name ? (
-                    <>
-                      <span className="user-cell-name">{row.user_name}</span>
-                      <span className="user-cell-email">{row.user_email}</span>
-                    </>
-                  ) : (
-                    <span className="user-cell-name">{row.user_email}</span>
-                  )}
-                </td>
-                <td
-                  className="col-active-days"
-                  title="Distinct UTC days with at least one user message in the selected range, across the user's non-routine conversations"
-                >
-                  {row.active_days}
-                </td>
-                <td
-                  className="col-conversations"
-                  title={formatConversationsTooltip(row)}
-                >
-                  {row.conversation_count > 0 ? (
-                    formatNumber(row.conversation_count)
-                  ) : (
-                    <span className="cell-empty">0</span>
-                  )}
-                  <ScopeCountBreakout
-                    project={row.project_conversation_count}
-                    autoproject={row.autoproject_conversation_count}
-                  />
-                </td>
-                <td
-                  className="col-messages"
-                  title={formatUserMessagesTooltip(row)}
-                >
-                  {row.user_message_count > 0 ? (
-                    formatNumber(row.user_message_count)
-                  ) : (
-                    <span className="cell-empty">0</span>
-                  )}
-                  <ScopeCountBreakout
-                    project={row.project_user_message_count}
-                    autoproject={row.autoproject_user_message_count}
-                  />
-                </td>
-                <td
-                  className="col-cost"
-                  title={formatNonRoutineCostTooltip(row)}
-                >
-                  <CostCell
-                    cost={row.cost_excluding_routines_usd}
-                    source={row.cost_excluding_routines_source}
-                  />
-                  <CostBreakout
-                    projectCost={row.cost_projects_usd}
-                    projectSource={row.cost_projects_source}
-                    autoprojectCost={row.cost_autoprojects_usd}
-                    autoprojectSource={row.cost_autoprojects_source}
-                  />
-                </td>
-                <td
-                  className="col-routine-cost"
-                  title="Cost of the user's routine-created conversations in the selected range (~ marks a list-price estimate)"
-                >
-                  <CostCell
-                    cost={row.cost_routines_usd}
-                    source={row.cost_routines_source}
-                  />
-                </td>
-                <td className="col-routines">
-                  <RoutineCostsCell routines={row.routine_costs} />
-                </td>
-                <td className="col-tokens">
-                  <ConversationUsageCell
-                    usageByModel={row.usage_by_model}
-                    usageTotal={row.usage_total}
-                  />
-                </td>
+        <div className="report-table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th className="col-user">User</th>
+                <th className="col-active-days">Active days</th>
+                <th className="col-conversations">Convos</th>
+                <th className="col-messages">Messages</th>
+                <th className="col-cost">Cost</th>
+                <th className="col-routine-cost">Routine cost</th>
+                <th className="col-routines">By routine</th>
+                <th className="col-tokens">Token usage</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.user_id}>
+                  <td
+                    className="col-user"
+                    title={row.user_name ? `${row.user_name} <${row.user_email}>` : row.user_email}
+                  >
+                    {row.user_name ? (
+                      <>
+                        <span className="user-cell-name">{row.user_name}</span>
+                        <span className="user-cell-email">{row.user_email}</span>
+                      </>
+                    ) : (
+                      <span className="user-cell-name">{row.user_email}</span>
+                    )}
+                  </td>
+                  <td
+                    className="col-active-days"
+                    title="Distinct UTC days with at least one user message in the selected range, across the user's non-routine conversations"
+                  >
+                    {row.active_days}
+                  </td>
+                  <td
+                    className="col-conversations"
+                    title={formatConversationsTooltip(row)}
+                  >
+                    {row.conversation_count > 0 ? (
+                      formatNumber(row.conversation_count)
+                    ) : (
+                      <span className="cell-empty">0</span>
+                    )}
+                    <ScopeCountBreakout
+                      project={row.project_conversation_count}
+                      autoproject={row.autoproject_conversation_count}
+                    />
+                  </td>
+                  <td
+                    className="col-messages"
+                    title={formatUserMessagesTooltip(row)}
+                  >
+                    {row.user_message_count > 0 ? (
+                      formatNumber(row.user_message_count)
+                    ) : (
+                      <span className="cell-empty">0</span>
+                    )}
+                    <ScopeCountBreakout
+                      project={row.project_user_message_count}
+                      autoproject={row.autoproject_user_message_count}
+                    />
+                  </td>
+                  <td
+                    className="col-cost"
+                    title={formatNonRoutineCostTooltip(row)}
+                  >
+                    <CostCell
+                      cost={row.cost_excluding_routines_usd}
+                      source={row.cost_excluding_routines_source}
+                    />
+                    <CostBreakout
+                      projectCost={row.cost_projects_usd}
+                      projectSource={row.cost_projects_source}
+                      autoprojectCost={row.cost_autoprojects_usd}
+                      autoprojectSource={row.cost_autoprojects_source}
+                    />
+                  </td>
+                  <td
+                    className="col-routine-cost"
+                    title="Cost of the user's routine-created conversations in the selected range (~ marks a list-price estimate)"
+                  >
+                    <CostCell
+                      cost={row.cost_routines_usd}
+                      source={row.cost_routines_source}
+                    />
+                  </td>
+                  <td className="col-routines">
+                    <RoutineCostsCell routines={row.routine_costs} />
+                  </td>
+                  <td className="col-tokens">
+                    <ConversationUsageCell
+                      usageByModel={row.usage_by_model}
+                      usageTotal={row.usage_total}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       {error && <div className="users-report-error">error: {error}</div>}
     </div>

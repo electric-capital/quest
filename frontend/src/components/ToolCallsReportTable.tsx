@@ -63,7 +63,7 @@ export function ToolCallsReportTable() {
       emptyMessage={rows && rows.length === 0 ? 'No tool calls in the selected range.' : null}
       error={error}
     >
-      <table>
+      <table className="feature-report-compact">
         <thead>
           <tr>
             <th className="col-owner col-w32">Tool</th>

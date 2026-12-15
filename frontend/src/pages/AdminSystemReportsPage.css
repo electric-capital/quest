@@ -1,5 +1,6 @@
 .admin-system-reports-page {
   min-height: 100vh;
+  min-height: 100dvh;
   background-color: #1a1a1a;
   color: rgba(255, 255, 255, 0.9);
   display: flex;
@@ -12,6 +13,7 @@
   gap: 0.75rem;
   padding: 0.5rem 1.25rem;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background-color: #1a1a1a;
 }
 
 .admin-system-reports-header h1 {
@@ -59,9 +61,19 @@
   cursor: pointer;
 }
 
+.admin-system-reports-nav-item:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.admin-system-reports-nav-item:focus-visible {
+  outline: 2px solid var(--accent, #646cff);
+  outline-offset: -2px;
+}
+
 .admin-system-reports-nav-item:hover {
   color: rgba(255, 255, 255, 0.9);
   background-color: rgba(255, 255, 255, 0.05);
+  border-color: transparent;
 }
 
 .admin-system-reports-nav-item.active {
@@ -78,6 +90,143 @@
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+}
+
+/* Shared horizontal scroll container for every System Reports table so narrow
+   desktop windows, tablets and phones scroll cleanly inside the card instead
+   of crushing fixed-percentage columns. */
+.report-table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+/* System Reports is always dark, even when the OS prefers light mode; keep the
+   floating AdminOpsMenu trigger on a matching dark surface. */
+.admin-system-reports-page .admin-ops-button:not(.shutting-down):not(.impersonating) {
+  background-color: #2a2a2a;
+  border-color: rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.75);
+}
+
+.admin-system-reports-page .admin-ops-button:not(.shutting-down):not(.impersonating):hover {
+  background-color: #3a3a3a;
+  color: rgba(255, 255, 255, 0.95);
+}
+
+/* Tablets and phones: pin the leading identity column while scrolling wide
+   tables horizontally. Separate borders keep sticky cell dividers and opaque
+   surfaces intact across browsers. */
+@media (max-width: 1024px) {
+  .report-table-scroll table {
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+
+  .report-table-scroll thead th:first-child,
+  .report-table-scroll tbody td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    border-right: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 4px 0 10px -2px rgba(0, 0, 0, 0.45);
+  }
+
+  .report-table-scroll thead th:first-child {
+    z-index: 2;
+    background-color: #232323;
+  }
+
+  .report-table-scroll tbody td:first-child {
+    background-color: #1f1f1f;
+  }
+}
+
+/* Phone breakpoint (768px, matching useIsMobile / MobileShell): replace the
+   180px sidebar with a sticky horizontal pill strip so the report gets the
+   full viewport width. */
+@media (max-width: 768px) {
+  .admin-system-reports-header {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    min-height: 44px;
+    padding: 0.5rem 0.75rem;
+    box-sizing: border-box;
+  }
+
+  .admin-system-reports-header .back-link {
+    padding: 0.375rem 0.25rem;
+    margin: -0.375rem -0.25rem;
+    font-size: 0.875rem;
+  }
+
+  .admin-system-reports-header h1 {
+    font-size: 1rem;
+  }
+
+  .admin-system-reports-body {
+    flex-direction: column;
+  }
+
+  .admin-system-reports-nav {
+    position: sticky;
+    top: 44px;
+    z-index: 19;
+    width: 100%;
+    box-sizing: border-box;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.5rem 0.75rem;
+    background-color: #1a1a1a;
+    border-right: none;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+
+  .admin-system-reports-nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .admin-system-reports-nav-item {
+    flex-shrink: 0;
+    white-space: nowrap;
+    text-align: center;
+    padding: 0.4375rem 0.75rem;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background-color: rgba(255, 255, 255, 0.03);
+    font-size: 0.8125rem;
+    line-height: 1.2;
+  }
+
+  .admin-system-reports-nav-item:hover {
+    border-color: rgba(255, 255, 255, 0.16);
+  }
+
+  .admin-system-reports-nav-item.active,
+  .admin-system-reports-nav-item.active:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.28);
+    color: rgba(255, 255, 255, 0.98);
+  }
+
+  .admin-system-reports-content {
+    padding: 0.75rem 0.75rem calc(4.25rem + env(safe-area-inset-bottom, 0px));
+    overflow-y: visible;
+  }
+
+  /* iOS Safari auto-zoom guard: match MobileShell / SettingsModal so tapping
+     the range dropdown or date inputs doesn't zoom the viewport. */
+  .admin-system-reports-page select,
+  .admin-system-reports-page input[type='date'] {
+    font-size: 16px;
+  }
 }
 
 .admin-system-reports-unauthorized {

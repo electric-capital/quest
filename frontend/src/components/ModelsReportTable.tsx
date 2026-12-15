@@ -177,81 +177,83 @@ export function ModelsReportTable() {
       ) : rows.length === 0 ? (
         <div className="models-report-empty">No model calls in this range.</div>
       ) : (
-        <table>
-          <thead>
-            <tr>
-              <th className="col-model">Model</th>
-              <th className="col-cost">Cost</th>
-              <th className="col-users">Users</th>
-              <th className="col-top-users">Top users</th>
-              <th className="col-cost">Routine cost</th>
-              <th className="col-cost">Subagent cost</th>
-              <th className="col-tokens">Token usage</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => {
-              const displayName = getModelDisplayName(row.model);
-              return (
-                <tr key={row.model}>
-                  <td className="col-model" title={`${row.model} (${row.provider})`}>
-                    <span className="model-cell-name">{displayName}</span>
-                    {displayName !== row.model && (
-                      <span className="model-cell-id">{row.model}</span>
-                    )}
-                  </td>
-                  <td
-                    className="col-cost"
-                    title="Total cost of every call to this model in the selected range, across all users (~ marks a list-price estimate)"
-                  >
-                    <CostCell
-                      cost={row.usage_total.estimated_cost_usd}
-                      source={row.usage_total.cost_source}
-                    />
-                  </td>
-                  <td
-                    className="col-users"
-                    title={
-                      `${row.user_count} distinct user${row.user_count === 1 ? '' : 's'} ` +
-                      `across ${row.conversation_count} conversation${
-                        row.conversation_count === 1 ? '' : 's'
-                      } with at least one call to this model in the selected range`
-                    }
-                  >
-                    {row.user_count}
-                  </td>
-                  <td className="col-top-users">
-                    <TopUsersCell users={row.top_users} />
-                  </td>
-                  <td
-                    className="col-cost"
-                    title="Share of this model's cost accrued in routine-created conversations in the selected range (~ marks a list-price estimate)"
-                  >
-                    <CostCell
-                      cost={row.cost_routines_usd}
-                      source={row.cost_routines_source}
-                    />
-                  </td>
-                  <td
-                    className="col-cost"
-                    title="Share of this model's cost accrued by sub-agent calls in the selected range, wherever the parent conversation ran (~ marks a list-price estimate)"
-                  >
-                    <CostCell
-                      cost={row.cost_subagents_usd}
-                      source={row.cost_subagents_source}
-                    />
-                  </td>
-                  <td className="col-tokens">
-                    <ConversationUsageCell
-                      usageByModel={row.usage_by_model}
-                      usageTotal={row.usage_total}
-                    />
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <div className="report-table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th className="col-model">Model</th>
+                <th className="col-cost">Cost</th>
+                <th className="col-users">Users</th>
+                <th className="col-top-users">Top users</th>
+                <th className="col-cost">Routine cost</th>
+                <th className="col-cost">Subagent cost</th>
+                <th className="col-tokens">Token usage</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => {
+                const displayName = getModelDisplayName(row.model);
+                return (
+                  <tr key={row.model}>
+                    <td className="col-model" title={`${row.model} (${row.provider})`}>
+                      <span className="model-cell-name">{displayName}</span>
+                      {displayName !== row.model && (
+                        <span className="model-cell-id">{row.model}</span>
+                      )}
+                    </td>
+                    <td
+                      className="col-cost"
+                      title="Total cost of every call to this model in the selected range, across all users (~ marks a list-price estimate)"
+                    >
+                      <CostCell
+                        cost={row.usage_total.estimated_cost_usd}
+                        source={row.usage_total.cost_source}
+                      />
+                    </td>
+                    <td
+                      className="col-users"
+                      title={
+                        `${row.user_count} distinct user${row.user_count === 1 ? '' : 's'} ` +
+                        `across ${row.conversation_count} conversation${
+                          row.conversation_count === 1 ? '' : 's'
+                        } with at least one call to this model in the selected range`
+                      }
+                    >
+                      {row.user_count}
+                    </td>
+                    <td className="col-top-users">
+                      <TopUsersCell users={row.top_users} />
+                    </td>
+                    <td
+                      className="col-cost"
+                      title="Share of this model's cost accrued in routine-created conversations in the selected range (~ marks a list-price estimate)"
+                    >
+                      <CostCell
+                        cost={row.cost_routines_usd}
+                        source={row.cost_routines_source}
+                      />
+                    </td>
+                    <td
+                      className="col-cost"
+                      title="Share of this model's cost accrued by sub-agent calls in the selected range, wherever the parent conversation ran (~ marks a list-price estimate)"
+                    >
+                      <CostCell
+                        cost={row.cost_subagents_usd}
+                        source={row.cost_subagents_source}
+                      />
+                    </td>
+                    <td className="col-tokens">
+                      <ConversationUsageCell
+                        usageByModel={row.usage_by_model}
+                        usageTotal={row.usage_total}
+                      />
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
       {error && <div className="models-report-error">error: {error}</div>}
     </div>

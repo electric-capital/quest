@@ -7,7 +7,7 @@
  * at the default section; deep-linking per section hasn't been needed).
  */
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { LatestActiveConversationsTable } from '../components/LatestActiveConversationsTable';
@@ -99,6 +99,16 @@ type SectionKey = (typeof SECTIONS)[number]['key'];
 export function AdminSystemReportsPage() {
   const { isAdmin } = useAuth();
   const [sectionKey, setSectionKey] = useState<SectionKey>('latest');
+  const navButtonRefs = useRef<Partial<Record<SectionKey, HTMLButtonElement | null>>>({});
+
+  // Keep the active pill visible in the horizontal mobile nav strip.
+  useEffect(() => {
+    navButtonRefs.current[sectionKey]?.scrollIntoView?.({
+      behavior: 'smooth',
+      block: 'nearest',
+      inline: 'center',
+    });
+  }, [sectionKey]);
 
   if (!isAdmin) {
     return (
@@ -126,10 +136,14 @@ export function AdminSystemReportsPage() {
           {SECTIONS.map((s) => (
             <button
               key={s.key}
+              ref={(el) => {
+                navButtonRefs.current[s.key] = el;
+              }}
               type="button"
               className={`admin-system-reports-nav-item${
                 s.key === sectionKey ? ' active' : ''
               }`}
+              aria-current={s.key === sectionKey ? 'page' : undefined}
               onClick={() => setSectionKey(s.key)}
             >
               {s.label}

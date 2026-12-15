@@ -25,6 +25,7 @@
 }
 
 .tokens-model-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -43,4 +44,21 @@
 .tokens-cost {
   color: rgba(134, 239, 172, 0.85);
   white-space: nowrap;
+}
+
+/* On phones, stack model name over its provider-native counts so long counts
+   don't collapse into a narrow vertical column beside a truncated model id. */
+@media (max-width: 768px) {
+  .tokens-by-model {
+    gap: 0.25rem;
+  }
+
+  .tokens-model-row {
+    flex-direction: column;
+    gap: 0.05rem;
+  }
+
+  .tokens-model-counts {
+    text-align: left;
+  }
 }
