@@ -138,60 +138,81 @@ class TestCapabilityFlags:
 
 
 class TestServeChatStaticBrandAssets:
-    def test_staging_serves_staging_brand_assets(self, monkeypatch, tmp_path):
-        import quest as quest_mod
+    """Exercise quest.serve_chat_static() in an isolated subprocess so
+    ``import quest`` never registers plugins into the pytest worker."""
 
-        (tmp_path / "favicon.svg").write_text("<svg>prod</svg>")
-        (tmp_path / "favicon-staging.svg").write_text("<svg>staging</svg>")
-        (tmp_path / "manifest.webmanifest").write_text('{"name":"Quest"}')
-        (tmp_path / "manifest-staging.webmanifest").write_text('{"name":"StagingQuest"}')
-        (tmp_path / "robots.txt").write_text("User-agent: *")
-        monkeypatch.setattr(quest_mod, "FRONTEND_BUILD_DIR", tmp_path)
+    def test_brand_assets_fallback_and_path_confinement(self, tmp_path):
+        import subprocess
+        import sys
 
-        monkeypatch.setenv("QUEST_ENV", "staging")
-        res = _run(quest_mod.serve_chat_static("favicon.svg"))
-        assert Path(res.path) == tmp_path / "favicon-staging.svg"
-        assert res.headers.get("cache-control") == "no-cache"
+        script = r"""
+import asyncio, os, sys
+from pathlib import Path
+from fastapi import HTTPException
+import quest as quest_mod
 
-        manifest_res = _run(quest_mod.serve_chat_static("manifest.webmanifest"))
-        assert Path(manifest_res.path) == tmp_path / "manifest-staging.webmanifest"
-        assert manifest_res.headers.get("cache-control") == "no-cache"
+tmp = Path(sys.argv[1])
 
-        other_res = _run(quest_mod.serve_chat_static("robots.txt"))
-        assert Path(other_res.path) == tmp_path / "robots.txt"
-        assert "cache-control" not in other_res.headers
+# 1. Staging serves staging brand assets with Cache-Control: no-cache;
+#    non-brand static files are served without that header; prod serves defaults.
+dist = tmp / "dist_full"
+dist.mkdir()
+(dist / "favicon.svg").write_text("<svg>prod</svg>")
+(dist / "favicon-staging.svg").write_text("<svg>staging</svg>")
+(dist / "manifest.webmanifest").write_text('{"name":"Quest"}')
+(dist / "manifest-staging.webmanifest").write_text('{"name":"StagingQuest"}')
+(dist / "robots.txt").write_text("User-agent: *")
+quest_mod.FRONTEND_BUILD_DIR = dist
 
-        monkeypatch.setenv("QUEST_ENV", "prod")
-        prod_res = _run(quest_mod.serve_chat_static("favicon.svg"))
-        assert Path(prod_res.path) == tmp_path / "favicon.svg"
-        assert prod_res.headers.get("cache-control") == "no-cache"
+os.environ["QUEST_ENV"] = "staging"
+res = asyncio.run(quest_mod.serve_chat_static("favicon.svg"))
+assert Path(res.path) == dist.resolve() / "favicon-staging.svg"
+assert res.headers.get("cache-control") == "no-cache"
 
-    def test_staging_falls_back_when_variant_missing(self, monkeypatch, tmp_path):
-        import quest as quest_mod
+manifest_res = asyncio.run(quest_mod.serve_chat_static("manifest.webmanifest"))
+assert Path(manifest_res.path) == dist.resolve() / "manifest-staging.webmanifest"
+assert manifest_res.headers.get("cache-control") == "no-cache"
 
-        (tmp_path / "favicon.svg").write_text("<svg>prod</svg>")
-        monkeypatch.setattr(quest_mod, "FRONTEND_BUILD_DIR", tmp_path)
-        monkeypatch.setenv("QUEST_ENV", "staging")
+other_res = asyncio.run(quest_mod.serve_chat_static("robots.txt"))
+assert Path(other_res.path) == dist.resolve() / "robots.txt"
+assert "cache-control" not in other_res.headers
 
-        res = _run(quest_mod.serve_chat_static("favicon.svg"))
-        assert Path(res.path) == tmp_path.resolve() / "favicon.svg"
+os.environ["QUEST_ENV"] = "prod"
+prod_res = asyncio.run(quest_mod.serve_chat_static("favicon.svg"))
+assert Path(prod_res.path) == dist.resolve() / "favicon.svg"
+assert prod_res.headers.get("cache-control") == "no-cache"
 
-    def test_rejects_path_traversal_and_escaping_symlinks(self, monkeypatch, tmp_path):
-        from fastapi import HTTPException
-        import quest as quest_mod
+# 2. Staging falls back to the default file when the staging variant is missing.
+dist_fallback = tmp / "dist_fallback"
+dist_fallback.mkdir()
+(dist_fallback / "favicon.svg").write_text("<svg>prod</svg>")
+quest_mod.FRONTEND_BUILD_DIR = dist_fallback
+os.environ["QUEST_ENV"] = "staging"
 
-        build_dir = tmp_path / "dist"
-        build_dir.mkdir()
-        outside = tmp_path / "secret.txt"
-        outside.write_text("top-secret")
-        (build_dir / "escape.txt").symlink_to(outside)
-        monkeypatch.setattr(quest_mod, "FRONTEND_BUILD_DIR", build_dir)
-        monkeypatch.setenv("QUEST_ENV", "prod")
+fallback_res = asyncio.run(quest_mod.serve_chat_static("favicon.svg"))
+assert Path(fallback_res.path) == dist_fallback.resolve() / "favicon.svg"
 
-        for bad_name in ("../secret.txt", "/etc/passwd", "a/b.txt", "escape.txt", ".."):
-            with pytest.raises(HTTPException) as exc:
-                _run(quest_mod.serve_chat_static(bad_name))
-            assert exc.value.status_code == 404
+# 3. Path traversal and symlinks escaping FRONTEND_BUILD_DIR return 404.
+outside = tmp / "secret.txt"
+outside.write_text("top-secret")
+(dist_fallback / "escape.txt").symlink_to(outside)
+os.environ["QUEST_ENV"] = "prod"
+
+for bad_name in ("../secret.txt", "/etc/passwd", "a/b.txt", "escape.txt", ".."):
+    try:
+        asyncio.run(quest_mod.serve_chat_static(bad_name))
+    except HTTPException as exc:
+        assert exc.status_code == 404, (bad_name, exc.status_code)
+    else:
+        raise AssertionError(f"Expected 404 for {bad_name!r}")
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", script, str(tmp_path)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
 
 
 # ---------------------------------------------------------------------------
