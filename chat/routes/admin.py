@@ -29,6 +29,7 @@ from db.llm_call_store import (
     get_usage_by_conversation_group,
     get_usage_by_model,
     get_usage_by_model_for_conversations,
+    get_usage_by_provider,
     get_usage_by_user,
 )
 from db.doc_memory_store import list_all_doc_memory_rows
@@ -834,6 +835,121 @@ async def admin_model_report(
         for entry in usage_by_model
     ]
     return {"models": rows}
+
+
+def _provider_report_view(
+    entry: dict,
+    instances_by_id: dict[str, dict],
+    configured_instance_ids: set[str],
+    vertex_configured: bool,
+) -> dict:
+    """Project one per-inference-provider entry for the Providers report.
+
+    Resolves display label, provider kind, and configuration status against
+    the current inference-provider configuration (Vertex AI environment plus
+    ``inference_providers.json`` instances), keeping historical ``genapi``
+    rows and deleted instances visible with explicit status labels.
+    """
+    from config.inference_providers import INSTANCE_KINDS
+
+    provider_type = entry["provider_type"]
+    raw_id = entry["provider_id"]
+    if provider_type == "vertex":
+        provider_id = "vertex"
+        label = "Vertex AI"
+        kind = "vertex"
+        kind_label = "Vertex AI"
+        status = "configured" if vertex_configured else "unconfigured"
+    elif provider_type == "genapi":
+        provider_id = "genapi"
+        label = "Google Gemini (legacy)"
+        kind = "genapi"
+        kind_label = "Legacy Gemini API"
+        status = "legacy"
+    else:
+        inst = instances_by_id.get(raw_id)
+        # Disambiguate an instance id that collides with the built-in keys.
+        provider_id = f"instance:{raw_id}" if raw_id in ("vertex", "genapi") else raw_id
+        if inst is not None:
+            kind = inst["kind"]
+            kind_label = INSTANCE_KINDS[kind]["label"]
+            label = inst["label"]
+            status = "configured" if raw_id in configured_instance_ids else "unconfigured"
+        else:
+            kind = entry["inferred_kind"]
+            kind_label = (
+                INSTANCE_KINDS[kind]["label"] if kind in INSTANCE_KINDS else kind
+            )
+            label = raw_id
+            status = "deleted"
+
+    return {
+        "provider_id": provider_id,
+        "label": label,
+        "kind": kind,
+        "kind_label": kind_label,
+        "status": status,
+        "model_count": entry["model_count"],
+        "user_count": entry["user_count"],
+        "conversation_count": entry["conversation_count"],
+        "routine_conversation_count": entry["routine_conversation_count"],
+        "known_cost_usd": entry["known_cost_usd"],
+        "known_cost_source": entry["known_cost_source"],
+        "cost_routines_usd": entry["cost_routines_usd"],
+        "cost_routines_source": entry["cost_routines_source"],
+        "cost_subagents_usd": entry["cost_subagents_usd"],
+        "cost_subagents_source": entry["cost_subagents_source"],
+        "avg_duration_ms": entry["avg_duration_ms"],
+        "timed_call_count": entry["timed_call_count"],
+        "usage_by_model": entry["models"],
+        "usage_total": entry["total"],
+    }
+
+
+@admin_router.get("/system-monitor/provider-report")
+async def admin_provider_report(
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+    user: dict = Depends(require_admin),
+):
+    """Return per-inference-provider usage, cost, audience and latency
+    aggregates for a date range.
+
+    One row per inference provider with at least one recorded call in the
+    range (Vertex AI combining Gemini + Claude on Vertex, each configured
+    or deleted provider instance, and legacy ``genapi`` rows when present),
+    sorted by known in-range cost.
+    """
+    from config.inference_providers import (
+        instance_configured,
+        list_instances,
+        vertex_environment_status,
+    )
+
+    _start_date, _end_date, start_dt, end_dt = _resolve_range_window(start, end)
+
+    conv_rows = await list_conversation_activity_rows()
+    routine_by_conv = {
+        row["id"]: row["routine_id"] for row in conv_rows if row["routine_id"]
+    }
+    usage_by_provider = await get_usage_by_provider(
+        start=start_dt, end=end_dt, routine_id_by_conversation=routine_by_conv
+    )
+
+    instances = list_instances()
+    instances_by_id = {inst["id"]: inst for inst in instances}
+    configured_instance_ids = {
+        inst["id"] for inst in instances if instance_configured(inst)
+    }
+    vertex_configured = bool(vertex_environment_status()["configured"])
+
+    rows = [
+        _provider_report_view(
+            entry, instances_by_id, configured_instance_ids, vertex_configured
+        )
+        for entry in usage_by_provider
+    ]
+    return {"providers": rows}
 
 
 @admin_router.get("/system-monitor/usage-report")

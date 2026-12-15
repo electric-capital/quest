@@ -79,6 +79,7 @@ import type {
   MostExpensiveConversationsResponse,
   AdminUserReportResponse,
   AdminModelReportResponse,
+  AdminProviderReportResponse,
   AdminDocsReportResponse,
   AdminTablesReportResponse,
   AdminMemoriesReportResponse,
@@ -1087,6 +1088,15 @@ export function fetchAdminModelReport(
   end?: string,
 ): Promise<AdminModelReportResponse> {
   return apiGet(endpoints.adminModelReport(), {
+    query: { start: start || undefined, end: end || undefined },
+  });
+}
+
+export function fetchAdminProviderReport(
+  start?: string,
+  end?: string,
+): Promise<AdminProviderReportResponse> {
+  return apiGet(endpoints.adminProviderReport(), {
     query: { start: start || undefined, end: end || undefined },
   });
 }

@@ -2621,6 +2621,53 @@ export interface AdminModelReportResponse {
   models: AdminModelReportRow[];
 }
 
+export type AdminProviderReportStatus =
+  | 'configured'
+  | 'unconfigured'
+  | 'deleted'
+  | 'legacy';
+
+// One row of the admin Inference Providers report (System Reports > Inference
+// Providers): an inference provider (Vertex AI, a configured or deleted
+// provider instance, or legacy genapi) with at least one recorded call in the
+// selected date range.
+export interface AdminProviderReportRow {
+  provider_id: string;
+  label: string;
+  kind: string;
+  kind_label: string;
+  status: AdminProviderReportStatus;
+  // Distinct models, users (call rows' user_id) and conversations with at
+  // least one call to this provider in the range.
+  model_count: number;
+  user_count: number;
+  conversation_count: number;
+  routine_conversation_count: number;
+  // Priceable portion of the provider's in-range spend (never null), paired
+  // with its provenance so a single unpriced model can render a ≥ lower bound.
+  known_cost_usd: number;
+  known_cost_source: AdminCostSource | null;
+  // Share of the provider's in-range spend accrued in routine-created
+  // conversations and by sub-agent calls.
+  cost_routines_usd: number | null;
+  cost_routines_source: AdminCostSource | null;
+  cost_subagents_usd: number | null;
+  cost_subagents_source: AdminCostSource | null;
+  // Average call duration in ms across timed calls (duration_ms > 0); null
+  // when no call in range had a positive recorded duration.
+  avg_duration_ms: number | null;
+  timed_call_count: number;
+  // Per-model breakdown across all models used on this provider (heaviest
+  // first) and the coarse aggregate total.
+  usage_by_model: AdminConversationModelUsage[];
+  usage_total: AdminConversationUsageTotal;
+}
+
+// Sorted by known in-range cost (descending; ties: total tokens, provider id).
+export interface AdminProviderReportResponse {
+  providers: AdminProviderReportRow[];
+}
+
 // --- Total Usage (GET /admin/system-monitor/usage-report) ---
 // Instance-wide aggregates for one period. Every figure keys on the UTC
 // calendar day of each recorded LLM call; see chat/usage_report.py for

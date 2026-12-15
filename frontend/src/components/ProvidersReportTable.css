@@ -1,0 +1,84 @@
+/* System Reports "Inference Providers" section: per-provider usage, cost,
+   audience and latency table on the shared FeatureUsageReportFrame. */
+
+.providers-report thead th,
+.providers-report tbody td {
+  padding-left: 0.5rem;
+  padding-right: 0.5rem;
+}
+
+.providers-report thead th:first-child,
+.providers-report tbody td:first-child {
+  padding-left: 0.75rem;
+}
+
+.providers-report thead th:last-child,
+.providers-report tbody td:last-child {
+  padding-right: 0.75rem;
+}
+
+.providers-report .col-provider {
+  width: 15%;
+}
+
+.providers-report .col-cost {
+  width: 9%;
+}
+
+.providers-report .col-users {
+  width: 6%;
+}
+
+.providers-report .col-conversations {
+  width: 7%;
+}
+
+.providers-report .col-latency {
+  width: 9%;
+}
+
+.providers-report .col-routine-cost {
+  width: 10%;
+}
+
+.providers-report .col-subagent-cost {
+  width: 11%;
+}
+
+.providers-report .col-tokens {
+  width: 33%;
+  /* ConversationUsageCell manages its own wrapping for native token counts. */
+  white-space: normal;
+}
+
+.providers-report .provider-cell-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+
+.providers-report .cost-value {
+  font-weight: 600;
+  color: rgba(134, 239, 172, 0.9);
+}
+
+.providers-report .cost-value-partial {
+  font-weight: 600;
+  color: rgba(134, 239, 172, 0.65);
+}
+
+.providers-report .provider-status-deleted {
+  color: rgba(252, 165, 165, 0.9);
+  background-color: rgba(239, 68, 68, 0.14);
+}
+
+.providers-report .provider-status-legacy {
+  color: rgba(253, 224, 71, 0.9);
+  background-color: rgba(234, 179, 8, 0.16);
+}
+
+.providers-report .provider-status-unconfigured {
+  color: rgba(255, 255, 255, 0.6);
+  background-color: rgba(255, 255, 255, 0.08);
+}

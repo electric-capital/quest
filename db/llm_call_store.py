@@ -21,6 +21,12 @@ from typing import Optional
 
 from sqlalchemy import Select, and_, case, func, literal, or_, select
 
+from config.inference_providers import (
+    INSTANCE_KINDS,
+    LEGACY_OPENROUTER_INSTANCE_ID,
+    is_bare_openrouter_id,
+    split_model_id,
+)
 from db.engine import AsyncSessionLocal
 from db.llm_pricing import (
     LONG_CONTEXT_THRESHOLD,
@@ -939,6 +945,218 @@ async def get_usage_by_model(
     return result
 
 
+def classify_call_provider(
+    provider: str,
+    model: str,
+    backend: Optional[str],
+) -> tuple[str, str, str]:
+    """Classify one call bucket into its inference provider identity.
+
+    Returns ``(provider_type, provider_id, inferred_kind)``:
+
+    - Vertex AI (bare Gemini / Anthropic model ids whose backend is
+      ``"vertex"`` or NULL): ``("vertex", "vertex", "vertex")``.
+    - Legacy Gemini Developer API (bare Gemini rows recorded under the
+      retired ``"genapi"`` transport): ``("genapi", "genapi", "genapi")``.
+    - Provider instances (``<instance_id>:<wire_id>`` qualified ids in any
+      table, plus bare legacy OpenRouter ids mapped to
+      :data:`LEGACY_OPENROUTER_INSTANCE_ID`):
+      ``("instance", instance_id, inferred_kind)`` where ``inferred_kind``
+      comes from the call row's ``backend`` when recognized in
+      :data:`INSTANCE_KINDS`, else inferred from the instance-id prefix and
+      provider table so deleted instances still resolve to a sensible kind.
+    """
+    instance_id, _wire_id = split_model_id(model)
+    if instance_id is not None:
+        if backend in INSTANCE_KINDS:
+            inferred_kind = backend
+        else:
+            head = instance_id.split("-", 1)[0]
+            head_spec = INSTANCE_KINDS.get(head)
+            if head_spec is not None and head_spec["provider"] == provider:
+                inferred_kind = head
+            elif provider in ("anthropic", "gemini"):
+                inferred_kind = provider
+            else:
+                inferred_kind = "openrouter"
+        return "instance", instance_id, inferred_kind
+
+    if provider == "openrouter":
+        if is_bare_openrouter_id(model):
+            inferred_kind = backend if backend in INSTANCE_KINDS else "openrouter"
+            return "instance", LEGACY_OPENROUTER_INSTANCE_ID, inferred_kind
+        fallback_id = backend if backend in INSTANCE_KINDS else LEGACY_OPENROUTER_INSTANCE_ID
+        return "instance", fallback_id, fallback_id
+
+    if backend == "genapi":
+        return "genapi", "genapi", "genapi"
+    return "vertex", "vertex", "vertex"
+
+
+async def get_usage_by_provider(
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+    routine_id_by_conversation: Optional[dict[str, str]] = None,
+) -> list[dict]:
+    """Return per-inference-provider usage, cost, audience and latency aggregates.
+
+    Aggregates the raw ``llm_calls_*`` tables across ALL conversations whose
+    calls fall inside ``[start, end)`` (either bound optional) and folds the
+    buckets by inference provider: Vertex AI (combining Gemini and Claude
+    calls on Vertex), each provider instance (including bare legacy
+    OpenRouter ids mapped onto the ``openrouter`` instance and historical
+    deleted instances kept under their id), and legacy ``genapi`` rows when
+    present.
+
+    Cost figures follow the usual null-on-unpriced convention on ``total``
+    and each split, while ``known_cost_usd`` / ``known_cost_source`` carry
+    the priceable portion so a single unpriced model on a provider never
+    hides the rest of that provider's spend. Latency (``avg_duration_ms``)
+    averages ``duration_ms`` across calls with a positive recorded duration
+    (excluding 0ms backfilled rows). Sorted by known cost descending (ties:
+    total tokens, then provider id).
+    """
+    routine_by_conv = routine_id_by_conversation or {}
+    by_key, user_ids = await _collect_usage_buckets(
+        start=start,
+        end=end,
+        by_call_type=True,
+        by_backend=True,
+        include_duration=True,
+    )
+
+    by_provider: dict[tuple[str, str], dict] = {}
+    for (conv_id, model, call_type, backend), bucket in by_key.items():
+        user_id = user_ids[conv_id]
+        provider_type, provider_id, inferred_kind = classify_call_provider(
+            bucket["provider"], model, backend
+        )
+        pkey = (provider_type, provider_id)
+        entry = by_provider.get(pkey)
+        if entry is None:
+            entry = by_provider[pkey] = {
+                "provider_type": provider_type,
+                "provider_id": provider_id,
+                "inferred_kind": inferred_kind,
+                "has_explicit_backend": backend in INSTANCE_KINDS,
+                "models_by_key": {},
+                "total": {
+                    "call_count": 0,
+                    "total_tokens": 0,
+                    "estimated_cost_usd": 0.0,
+                    "cost_source": None,
+                },
+                "known_cost_usd": 0.0,
+                "known_cost_source": None,
+                "users": set(),
+                "conversations": set(),
+                "routine_conversations": set(),
+                "cost_routines_usd": 0.0,
+                "cost_routines_source": None,
+                "cost_subagents_usd": 0.0,
+                "cost_subagents_source": None,
+                "total_duration_ms": 0,
+                "timed_call_count": 0,
+            }
+        elif not entry["has_explicit_backend"] and backend in INSTANCE_KINDS:
+            # Prefer a row with an explicit backend label over a NULL-backend guess.
+            entry["inferred_kind"] = backend
+            entry["has_explicit_backend"] = True
+
+        cost = bucket["estimated_cost_usd"]
+        source = bucket["cost_source"]
+        if cost is not None:
+            entry["known_cost_usd"] += cost
+            current_known_source = entry["known_cost_source"]
+            if current_known_source is None or current_known_source == source:
+                entry["known_cost_source"] = source
+            else:
+                entry["known_cost_source"] = COST_SOURCE_MIXED
+
+        entry["users"].add(user_id)
+        entry["conversations"].add(conv_id)
+        if conv_id in routine_by_conv:
+            entry["routine_conversations"].add(conv_id)
+            add_cost(entry, "cost_routines_usd", "cost_routines_source", cost, source)
+        if call_type == str(ApiCallType.SUB_AGENT):
+            add_cost(
+                entry, "cost_subagents_usd", "cost_subagents_source", cost, source
+            )
+
+        entry["total_duration_ms"] += bucket["total_duration_ms"]
+        entry["timed_call_count"] += bucket["timed_call_count"]
+
+        model_key = (bucket["provider"], model)
+        merged = entry["models_by_key"].get(model_key)
+        if merged is None:
+            entry["models_by_key"][model_key] = {
+                "model": model,
+                "provider": bucket["provider"],
+                "call_count": bucket["call_count"],
+                "total_tokens": bucket["total_tokens"],
+                "estimated_cost_usd": cost,
+                "cost_source": source,
+                "metrics": dict(bucket["metrics"]),
+            }
+        else:
+            merged["call_count"] += bucket["call_count"]
+            merged["total_tokens"] += bucket["total_tokens"]
+            for field, value in bucket["metrics"].items():
+                merged["metrics"][field] += value
+            add_cost(merged, "estimated_cost_usd", "cost_source", cost, source)
+
+        total = entry["total"]
+        total["call_count"] += bucket["call_count"]
+        total["total_tokens"] += bucket["total_tokens"]
+        add_cost(total, "estimated_cost_usd", "cost_source", cost, source)
+
+    def _rounded(value: Optional[float]) -> Optional[float]:
+        return None if value is None else round(value, 6)
+
+    result = []
+    for entry in by_provider.values():
+        models = sorted(
+            entry["models_by_key"].values(),
+            key=lambda m: (-m["total_tokens"], m["model"]),
+        )
+        for model_entry in models:
+            model_entry["estimated_cost_usd"] = _rounded(
+                model_entry["estimated_cost_usd"]
+            )
+        total = entry["total"]
+        total["estimated_cost_usd"] = _rounded(total["estimated_cost_usd"])
+        timed = entry["timed_call_count"]
+        avg_duration_ms = (
+            round(entry["total_duration_ms"] / timed) if timed > 0 else None
+        )
+        result.append({
+            "provider_type": entry["provider_type"],
+            "provider_id": entry["provider_id"],
+            "inferred_kind": entry["inferred_kind"],
+            "models": models,
+            "total": total,
+            "known_cost_usd": round(entry["known_cost_usd"], 6),
+            "known_cost_source": entry["known_cost_source"],
+            "model_count": len(models),
+            "user_count": len(entry["users"]),
+            "conversation_count": len(entry["conversations"]),
+            "routine_conversation_count": len(entry["routine_conversations"]),
+            "cost_routines_usd": _rounded(entry["cost_routines_usd"]),
+            "cost_routines_source": entry["cost_routines_source"],
+            "cost_subagents_usd": _rounded(entry["cost_subagents_usd"]),
+            "cost_subagents_source": entry["cost_subagents_source"],
+            "avg_duration_ms": avg_duration_ms,
+            "timed_call_count": timed,
+        })
+    result.sort(key=lambda p: (
+        -p["known_cost_usd"],
+        -p["total"]["total_tokens"],
+        p["provider_id"],
+        p["provider_type"],
+    ))
+    return result
+
+
 async def get_daily_usage_buckets(
     start: Optional[datetime] = None,
     end: Optional[datetime] = None,
@@ -1169,6 +1387,8 @@ async def _collect_usage_buckets(
     end: Optional[datetime] = None,
     by_call_type: bool = False,
     by_day: bool = False,
+    by_backend: bool = False,
+    include_duration: bool = False,
 ) -> tuple[dict[tuple, dict], dict[str, int]]:
     """Run the grouped per-provider queries and merge the tier buckets.
 
@@ -1187,19 +1407,25 @@ async def _collect_usage_buckets(
 
     ``by_call_type`` additionally splits the buckets on the rows'
     ``call_type`` (top-level vs sub-agent), for callers that need to tell
-    sub-agent spend apart (the models report); the key then gains the
-    call type as a third element and each entry carries a ``call_type``.
+    sub-agent spend apart (the models and providers reports); the key then
+    gains the call type and each entry carries a ``call_type``.
     ``by_day`` splits them on the UTC calendar day of ``created_at`` (the
     time-series feed of the Total Usage report); the key then gains the
-    ``YYYY-MM-DD`` day string as its last element and each entry carries a
-    ``day``. The two flags compose (call type before day in the key).
+    ``YYYY-MM-DD`` day string and each entry carries a ``day``.
+    ``by_backend`` splits them on the rows' ``backend`` column (so
+    historical ``genapi`` and ``vertex`` calls on the same model stay apart
+    and deleted instances keep their recorded kind); the key gains
+    ``backend`` and each entry carries ``backend``.
+    ``include_duration`` additionally sums positive ``duration_ms`` values
+    and counts timed calls into ``total_duration_ms`` / ``timed_call_count``.
+    The key flags compose in order: ``(conversation_id, model, [call_type],
+    [day], [backend])``.
 
     Returns:
-        ``(by_key, user_ids)``: ``by_key`` maps (conversation_id, model) --
-        plus call_type and/or day in that order -- to a merged model entry;
-        ``user_ids`` maps conversation_id -> owner user_id as recorded on
-        the call rows (available even when the conversation row itself has
-        been deleted).
+        ``(by_key, user_ids)``: ``by_key`` maps the composite key to a
+        merged model entry; ``user_ids`` maps conversation_id -> owner
+        user_id as recorded on the call rows (available even when the
+        conversation row itself has been deleted).
     """
     by_key: dict[tuple, dict] = {}
     user_ids: dict[str, int] = {}
@@ -1254,6 +1480,23 @@ async def _collect_usage_buckets(
                 group_cols.append(day_col)
             else:
                 day_col = literal(None)
+            if by_backend:
+                group_cols.append(row_cls.backend)
+                backend_col = row_cls.backend
+            else:
+                backend_col = literal(None)
+            if include_duration:
+                duration_sum_col = func.coalesce(
+                    func.sum(case((row_cls.duration_ms > 0, row_cls.duration_ms), else_=0)),
+                    0,
+                )
+                timed_calls_col = func.coalesce(
+                    func.sum(case((row_cls.duration_ms > 0, 1), else_=0)),
+                    0,
+                )
+            else:
+                duration_sum_col = literal(0)
+                timed_calls_col = literal(0)
             stmt = (
                 select(
                     row_cls.conversation_id,
@@ -1263,11 +1506,14 @@ async def _collect_usage_buckets(
                     pricing_period,
                     call_type_col,
                     day_col,
+                    backend_col,
                     func.count(row_cls.id),
                     # A conversation has exactly one owner; MAX picks it
                     # without widening the GROUP BY.
                     func.max(row_cls.user_id),
                     reported_cost,
+                    duration_sum_col,
+                    timed_calls_col,
                     *(
                         func.coalesce(func.sum(getattr(row_cls, field)), 0)
                         for field in metric_fields
@@ -1288,7 +1534,8 @@ async def _collect_usage_buckets(
             result = await db.execute(stmt)
             for (
                 conv_id, model, is_long, is_reported, period, call_type, day,
-                call_count, user_id, reported, *sums
+                backend, call_count, user_id, reported, duration_sum,
+                timed_calls, *sums
             ) in result.all():
                 metrics = {
                     field: int(value)
@@ -1310,6 +1557,8 @@ async def _collect_usage_buckets(
                     key += (call_type,)
                 if by_day:
                     key += (day,)
+                if by_backend:
+                    key += (backend,)
                 entry = by_key.get(key)
                 if entry is None:
                     entry = {
@@ -1325,6 +1574,11 @@ async def _collect_usage_buckets(
                         entry["call_type"] = call_type
                     if by_day:
                         entry["day"] = day
+                    if by_backend:
+                        entry["backend"] = backend
+                    if include_duration:
+                        entry["total_duration_ms"] = int(duration_sum)
+                        entry["timed_call_count"] = int(timed_calls)
                     by_key[key] = entry
                     continue
                 entry["call_count"] += int(call_count)
@@ -1332,6 +1586,9 @@ async def _collect_usage_buckets(
                 for field in metric_fields:
                     entry["metrics"][field] += metrics[field]
                 add_cost(entry, "estimated_cost_usd", "cost_source", cost, source)
+                if include_duration:
+                    entry["total_duration_ms"] += int(duration_sum)
+                    entry["timed_call_count"] += int(timed_calls)
     return by_key, user_ids
 
 
