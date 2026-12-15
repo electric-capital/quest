@@ -378,32 +378,44 @@ def test_twitter_plugin_oauth_row(twitter_plugin):
 def test_slack_plugin_row(slack_plugin):
     from config import plugins as plugins_mod
     from contextlib import ExitStack
+    from plugins.slack.upstream import SLACK_USER_SCOPES
+
+    def _rows(user):
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(plugins_mod, "_LOADED", [slack_plugin]))
+            stack.enter_context(
+                patch("config.service_credentials.read_service_credentials",
+                      return_value={"client_id": "x", "client_secret": "y"}))
+            for p in _patch_core_loaders(configured=False):
+                stack.enter_context(p)
+            return {
+                r["service"]: r
+                for r in _run(user_routes.get_connectors(user=user))["connectors"]
+            }
 
     user = {
         "email": "u@example.com",
         "service_credentials": {
-            "slack": {"service": "slack",
-                      "oauth_blob": {"access_token": "tok"}},
+            "slack": {
+                "service": "slack",
+                "oauth_blob": {
+                    "access_token": "tok",
+                    "scopes": list(SLACK_USER_SCOPES),
+                },
+            },
         },
     }
-    with ExitStack() as stack:
-        stack.enter_context(patch.object(plugins_mod, "_LOADED", [slack_plugin]))
-        stack.enter_context(
-            patch("config.service_credentials.read_service_credentials",
-                  return_value={"client_id": "x", "client_secret": "y"}))
-        for p in _patch_core_loaders(configured=False):
-            stack.enter_context(p)
-        rows = {
-            r["service"]: r
-            for r in _run(user_routes.get_connectors(user=user))["connectors"]
-        }
-
-    row = rows["slack"]
+    row = _rows(user)["slack"]
     assert row["kind"] == "oauth"
     assert row["label"] == "Slack"
     assert row["connect_url"] == "/auth/slack?popup=1"
     assert row["connected"] is True
     assert row["available"] is True
+    assert row["needs_reauth"] is False
+
+    # Legacy blob without scopes (or missing files:read) flags re-auth.
+    user["service_credentials"]["slack"]["oauth_blob"] = {"access_token": "tok"}
+    assert _rows(user)["slack"]["needs_reauth"] is True
 
 
 # ---------------------------------------------------------------------------

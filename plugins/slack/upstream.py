@@ -17,8 +17,12 @@ because the (core) Slack Socket Mode worker needs them too.
 
 import asyncio
 import logging
+import os
+import tempfile
+from pathlib import Path
 from typing import Optional
 
+import aiofiles
 import httpx
 from fastapi import HTTPException
 
@@ -29,9 +33,19 @@ logger = logging.getLogger(__name__)
 
 SLACK_API_BASE = "https://slack.com/api"
 MAX_LIMIT = 50
+MAX_FILE_DOWNLOAD_BYTES = 50 * 1024 * 1024
+_DOWNLOAD_CHUNK_BYTES = 64 * 1024
+_DOWNLOAD_TIMEOUT_SECONDS = 60.0
+_MAX_DOWNLOAD_REDIRECTS = 5
+_TRUSTED_SLACK_DOWNLOAD_DOMAINS = (
+    "slack.com",
+    "slack-edge.com",
+    "slack-files.com",
+)
+_HTML_CONTENT_TYPES = frozenset({"text/html", "application/xhtml+xml"})
 
 # User token scopes requested by the OAuth flow (reading messages,
-# searching, sending as the user).
+# searching, reading/downloading files, sending as the user).
 SLACK_USER_SCOPES = (
     "search:read",
     "channels:history",
@@ -43,6 +57,7 @@ SLACK_USER_SCOPES = (
     "mpim:history",
     "mpim:read",
     "users:read",
+    "files:read",
     "im:write",
     "chat:write",
 )
@@ -64,6 +79,24 @@ def get_user_slack_oauth(user: dict) -> dict:
 def slack_connected(row: dict) -> bool:
     """UserConnectionSpec.connected predicate over the stored row."""
     return bool((row.get("oauth_blob") or {}).get("access_token"))
+
+
+def slack_needs_reauth(row: dict) -> bool:
+    """UserConnectionSpec.needs_reauth hook: granted-scope check.
+
+    The callback records the user scopes Slack actually granted, so
+    widening ``SLACK_USER_SCOPES`` (for example adding ``files:read``)
+    flags existing connections with the "Update Available" re-authorize
+    badge instead of failing silently at download time. Connections
+    created before scope tracking have no ``scopes``/``scope`` field and
+    also return True.
+    """
+    blob = row.get("oauth_blob") or {}
+    granted = blob.get("scopes")
+    if granted is None:
+        granted = [s.strip() for s in (blob.get("scope") or "").split(",")]
+    granted_set = {s for s in granted if s}
+    return not set(SLACK_USER_SCOPES).issubset(granted_set)
 
 
 def slack_is_configured(config: dict) -> bool:
@@ -675,3 +708,340 @@ async def send_dm_to_self(
             "initial_comment": text,
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# File info + authenticated private file downloads
+# ---------------------------------------------------------------------------
+
+def _is_trusted_slack_host(host: str | None) -> bool:
+    """Return True iff *host* is Slack's own file/CDN infrastructure."""
+    if not host:
+        return False
+    normalized = host.lower().rstrip(".")
+    return any(
+        normalized == domain or normalized.endswith(f".{domain}")
+        for domain in _TRUSTED_SLACK_DOWNLOAD_DOMAINS
+    )
+
+
+def _validate_slack_download_url(raw_url: str) -> httpx.URL:
+    """Parse and verify a Slack private-file URL before sending a Bearer token.
+
+    Requires HTTPS, no embedded credentials, and a trusted Slack domain
+    (``*.slack.com``, ``*.slack-edge.com``, ``*.slack-files.com``). Raises
+    HTTPException on anything else so we never leak the user's Slack token
+    to a third-party host.
+    """
+    try:
+        parsed = httpx.URL(raw_url)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "invalid_download_url",
+                "message": f"Invalid Slack file download URL: {exc}",
+            },
+        ) from exc
+
+    if parsed.scheme != "https":
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "invalid_download_url",
+                "message": "Slack file download URL must use HTTPS.",
+            },
+        )
+    if parsed.username or parsed.password:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "invalid_download_url",
+                "message": "Slack file download URL must not contain credentials.",
+            },
+        )
+    if not _is_trusted_slack_host(parsed.host):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "untrusted_download_host",
+                "message": (
+                    f"Refusing to send Slack credentials to untrusted host "
+                    f"{parsed.host!r}."
+                ),
+            },
+        )
+    return parsed
+
+
+def _is_slack_signin_redirect(url: httpx.URL) -> bool:
+    """Detect Slack's sign-in / SSO redirect served when auth or scope fails."""
+    host = (url.host or "").lower().rstrip(".")
+    path = (url.path or "").lower()
+    if host == "slack.com" or host.endswith(".slack.com"):
+        if path.startswith(("/signin", "/ssb/", "/workspace-signin")):
+            return True
+        if "redir" in url.params:
+            return True
+    return False
+
+
+def _new_download_client() -> httpx.AsyncClient:
+    """Create an httpx client for bounded file streaming with manual redirects."""
+    return httpx.AsyncClient(
+        timeout=_DOWNLOAD_TIMEOUT_SECONDS,
+        follow_redirects=False,
+    )
+
+
+async def get_file_info(file_id: str, user: dict) -> dict:
+    """Fetch metadata for a Slack file via ``files.info``.
+
+    Translates a ``missing_scope`` error into an actionable message
+    directing the user to re-authorize Slack for ``files:read``.
+    """
+    try:
+        return await proxy_slack_request(user, "files.info", {"file": file_id})
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        if detail.get("message") == "missing_scope":
+            details = detail.get("details") if isinstance(detail.get("details"), dict) else {}
+            needed = details.get("needed") or "files:read"
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error": "missing_scope",
+                    "needed": needed,
+                    "message": (
+                        f"Your Slack connection is missing the '{needed}' scope "
+                        "required to read and download files. Please re-authorize "
+                        "Slack in Settings > Data Connections."
+                    ),
+                },
+            ) from exc
+        raise
+
+
+async def download_private_file(
+    url: str,
+    user: dict,
+    destination: Path,
+    *,
+    expected_mimetype: str | None = None,
+    max_bytes: int = MAX_FILE_DOWNLOAD_BYTES,
+) -> dict:
+    """Stream a Slack private file to *destination* with bounded size and safe redirects.
+
+    Slack's ``files.slack.com`` download endpoints typically return a 302
+    redirect to ``files-origin.slack.com`` / ``*.slack-edge.com``, and
+    ``httpx`` strips ``Authorization`` on cross-host redirects by default.
+    We disable automatic redirects, validate every hop against trusted
+    Slack domains (refusing external hosts so the user's Bearer token is
+    never leaked), re-attach the Bearer header on each trusted hop, reject
+    HTML sign-in pages, and stream into a temp file before atomically
+    replacing *destination*.
+    """
+    token = get_slack_token(user)
+    if not token:
+        raise HTTPException(
+            status_code=401,
+            detail={
+                "error": "authentication_required",
+                "message": "Slack authentication required. Please connect Slack in Settings > Data Connections.",
+            },
+        )
+
+    current_url = _validate_slack_download_url(url)
+    expected_media = (expected_mimetype or "").split(";", 1)[0].strip().lower()
+    auth_headers = {"Authorization": f"Bearer {token}"}
+
+    async with _new_download_client() as client:
+        for _hop in range(_MAX_DOWNLOAD_REDIRECTS + 1):
+            next_redirect: httpx.URL | None = None
+            max_attempts = 3
+
+            for attempt in range(max_attempts):
+                try:
+                    async with client.stream(
+                        "GET", current_url, headers=auth_headers,
+                    ) as response:
+                        if response.status_code == 429 and attempt < max_attempts - 1:
+                            try:
+                                retry_after = int(response.headers.get("Retry-After", "1"))
+                            except (ValueError, TypeError):
+                                retry_after = 1
+                            retry_after = min(max(retry_after, 1), 60)
+                            logger.warning(
+                                "Slack file download rate limited (429), retrying after %ds (attempt %d/%d)",
+                                retry_after, attempt + 1, max_attempts,
+                            )
+                            await asyncio.sleep(retry_after)
+                            continue
+
+                        if response.status_code in (301, 302, 303, 307, 308):
+                            location = response.headers.get("location")
+                            if not location:
+                                raise HTTPException(
+                                    status_code=502,
+                                    detail={
+                                        "error": "slack_download_failed",
+                                        "message": (
+                                            f"Slack returned HTTP {response.status_code} "
+                                            "without a Location header."
+                                        ),
+                                    },
+                                )
+                            resolved = current_url.join(location)
+                            validated = _validate_slack_download_url(str(resolved))
+                            if _is_slack_signin_redirect(validated):
+                                raise HTTPException(
+                                    status_code=403,
+                                    detail={
+                                        "error": "slack_download_auth_failed",
+                                        "message": (
+                                            "Slack redirected to a sign-in page instead of "
+                                            "serving the file. Ensure Slack is connected with "
+                                            "the 'files:read' scope (re-authorize Slack in "
+                                            "Settings > Data Connections)."
+                                        ),
+                                    },
+                                )
+                            next_redirect = validated
+                            break
+
+                        if response.status_code >= 400:
+                            body = bytearray()
+                            async for chunk in response.aiter_bytes(chunk_size=_DOWNLOAD_CHUNK_BYTES):
+                                body.extend(chunk[:4096 - len(body)])
+                                if len(body) >= 4096:
+                                    break
+                            raise HTTPException(
+                                status_code=response.status_code,
+                                detail={
+                                    "error": "slack_download_failed",
+                                    "message": (
+                                        f"Slack file download failed with HTTP "
+                                        f"{response.status_code}."
+                                    ),
+                                    "details": bytes(body).decode("utf-8", errors="replace")[:500],
+                                },
+                            )
+
+                        if not 200 <= response.status_code < 300:
+                            raise HTTPException(
+                                status_code=502,
+                                detail={
+                                    "error": "slack_download_failed",
+                                    "message": (
+                                        f"Unexpected Slack file download status: "
+                                        f"HTTP {response.status_code}."
+                                    ),
+                                },
+                            )
+
+                        response_ct = response.headers.get("content-type", "")
+                        response_media = response_ct.split(";", 1)[0].strip().lower()
+                        if (
+                            response_media in _HTML_CONTENT_TYPES
+                            and expected_media not in _HTML_CONTENT_TYPES
+                        ):
+                            raise HTTPException(
+                                status_code=403,
+                                detail={
+                                    "error": "slack_download_auth_failed",
+                                    "message": (
+                                        "Slack returned an HTML sign-in or error page instead "
+                                        "of the requested file. Ensure Slack is connected with "
+                                        "the 'files:read' scope (re-authorize Slack in "
+                                        "Settings > Data Connections)."
+                                    ),
+                                },
+                            )
+
+                        content_length = response.headers.get("content-length", "")
+                        if content_length.isascii() and content_length.isdigit():
+                            if int(content_length) > max_bytes:
+                                raise HTTPException(
+                                    status_code=413,
+                                    detail={
+                                        "error": "file_too_large",
+                                        "message": (
+                                            f"File is {int(content_length):,} bytes, above the "
+                                            f"{max_bytes // (1024 * 1024)} MB limit."
+                                        ),
+                                    },
+                                )
+
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        temporary_path: Path | None = None
+                        try:
+                            with tempfile.NamedTemporaryFile(
+                                dir=destination.parent,
+                                prefix=".slack-download-",
+                                delete=False,
+                            ) as temporary:
+                                temporary_path = Path(temporary.name)
+
+                            size = 0
+                            async with aiofiles.open(temporary_path, "wb") as output:
+                                async for chunk in response.aiter_bytes(
+                                    chunk_size=_DOWNLOAD_CHUNK_BYTES,
+                                ):
+                                    size += len(chunk)
+                                    if size > max_bytes:
+                                        raise HTTPException(
+                                            status_code=413,
+                                            detail={
+                                                "error": "file_too_large",
+                                                "message": (
+                                                    f"File exceeds the "
+                                                    f"{max_bytes // (1024 * 1024)} MB limit."
+                                                ),
+                                            },
+                                        )
+                                    await output.write(chunk)
+
+                            os.replace(temporary_path, destination)
+                            temporary_path = None
+                        finally:
+                            if temporary_path is not None:
+                                temporary_path.unlink(missing_ok=True)
+
+                        return {
+                            "size_bytes": size,
+                            "content_type": (
+                                response_media
+                                or expected_media
+                                or "application/octet-stream"
+                            ),
+                        }
+
+                except httpx.TimeoutException:
+                    if attempt < max_attempts - 1:
+                        logger.warning(
+                            "Slack file download timed out, retrying in 1s (attempt %d/%d)",
+                            attempt + 1, max_attempts,
+                        )
+                        await asyncio.sleep(1)
+                        continue
+                    raise HTTPException(
+                        status_code=504,
+                        detail={
+                            "error": "slack_download_timeout",
+                            "message": "Timed out downloading file from Slack.",
+                        },
+                    )
+
+            if next_redirect is not None:
+                current_url = next_redirect
+                continue
+
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "error": "too_many_redirects",
+                "message": (
+                    f"Slack file download exceeded {_MAX_DOWNLOAD_REDIRECTS} redirects."
+                ),
+            },
+        )

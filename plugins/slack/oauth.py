@@ -190,11 +190,19 @@ async def auth_slack_callback(request: Request, code: str = None, state: str = N
             default_team_id = auth_test_data.get("team_id")
 
         # Store per-user Slack OAuth data in the generic credential row.
+        # Record the scopes Slack actually granted so slack_needs_reauth()
+        # can prompt existing connections when SLACK_USER_SCOPES widens.
         # Note: the bot token is a shared admin credential, not per-user.
+        granted_scope_str = authed_user.get("scope") or ""
+        granted_scopes = [
+            s.strip() for s in granted_scope_str.split(",") if s.strip()
+        ]
         await upsert_credential(user["id"], "slack", oauth_blob={
             "access_token": user_access_token,
             "default_team_id": default_team_id,
             "user_id": slack_user_id,
+            "scope": granted_scope_str,
+            "scopes": granted_scopes,
             "authorized_at": datetime.utcnow().isoformat()
         })
 

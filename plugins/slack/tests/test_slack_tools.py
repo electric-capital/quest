@@ -486,7 +486,7 @@ class TestRegistryWiring:
         from chat.llm.tool_schemas import TOOL_CALL_REGISTRY
         from chat.gemini_api.tool_dispatch import TOOL_CALL_HANDLERS
 
-        for name in SLACK_TOOLS + ["find_slack_channel"]:
+        for name in SLACK_TOOLS + ["find_slack_channel", "slack_download_file"]:
             assert name in TOOL_CALL_REGISTRY, name
             assert name in TOOL_CALL_HANDLERS, name
             spec = TOOL_CALL_REGISTRY[name]
@@ -501,6 +501,7 @@ class TestRegistryWiring:
         assert TOOL_CALL_REGISTRY["get_slack_conversation_replies"]["parameters"]["required"] == ["channel", "ts"]
         assert TOOL_CALL_REGISTRY["search_slack_messages"]["parameters"]["required"] == ["query"]
         assert TOOL_CALL_REGISTRY["get_slack_user_info"]["parameters"]["required"] == ["user_id"]
+        assert TOOL_CALL_REGISTRY["slack_download_file"]["parameters"]["required"] == ["file_id"]
 
     def test_action_request_types_registered(self):
         from chat.llm.tool_schemas import ACTION_REQUEST_TYPE_ENUM
@@ -519,6 +520,7 @@ class TestRegistryWiring:
         content = skill.content_builder("http://localhost:9000", "key")
         assert "send_slack_dm_to_self" in content
         assert "send_slack_message" in content
+        assert "slack_download_file" in content
 
     def test_send_slack_dm_to_self_stays_public_allowlisted(self):
         # The one plugin tool in the core public-project allowlist, via the
@@ -587,7 +589,7 @@ class TestScriptToolCallBridge:
             "wait_for_handles", "set_conversation_name", "project_db_query",
             "get_response_content", "get_workspace_file", "write_workspace_file",
             "edit_workspace_file", "list_workspace_files", "download_drive_file",
-            "github_get_job_log", "authed_get", "authed_post",
+            "slack_download_file", "github_get_job_log", "authed_get", "authed_post",
             "list_files", "read_file", "write_file", "edit_file", "copy_file",
         ):
             assert name not in SCRIPT_TOOL_CALL_ALLOWLIST, name
