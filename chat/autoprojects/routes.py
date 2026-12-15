@@ -62,7 +62,11 @@ from pydantic import BaseModel, Field, StrictInt
 
 from chat.auth import get_current_user_cookie_or_apikey_checked
 from chat.autoprojects import service, views
-from chat.autoprojects.http import require_autoproject_for_route, autoproject_http_exception
+from chat.autoprojects.http import (
+    autoproject_http_exception,
+    require_autoproject_for_route,
+    require_folder_for_route,
+)
 from db import autoproject_store
 from db.autoproject_store import AutoProjectStoreError
 
@@ -84,6 +88,7 @@ class CreateAutoProjectRequest(BaseModel):
     prompt: Optional[str] = None
     model: Optional[str] = None
     thinking_effort: Optional[str] = None
+    folder_id: Optional[str] = None
 
 
 class UpdateAutoProjectRequest(BaseModel):
@@ -91,6 +96,20 @@ class UpdateAutoProjectRequest(BaseModel):
     title: Optional[str] = None
     model: Optional[str] = None
     thinking_effort: Optional[str] = None
+    folder_id: Optional[str] = None
+
+
+class CreateFolderRequest(BaseModel):
+    name: str
+    parent_id: Optional[str] = None
+    pinned: bool = False
+
+
+class UpdateFolderRequest(BaseModel):
+    # Only the fields present in the body are applied (model_fields_set).
+    name: Optional[str] = None
+    parent_id: Optional[str] = None
+    pinned: Optional[bool] = None
 
 
 class SetBriefRequest(BaseModel):
@@ -135,12 +154,21 @@ def _require_enabled(user: dict) -> None:
 @router.get("/autoprojects")
 async def list_autoprojects_endpoint(
     archived: bool = Query(False),
+    folder_id: Optional[str] = Query(None),
     user: dict = Depends(get_current_user_cookie_or_apikey_checked),
 ):
     """The caller's AutoProjects, newest activity first (archived ones with
-    ``?archived=true``)."""
+    ``?archived=true``; optional ``?folder_id=root|<id>`` filter)."""
     _require_enabled(user)
-    rows = await autoproject_store.list_autoprojects(user["id"], archived=archived)
+    if folder_id is None:
+        folder_filter = autoproject_store.UNSET
+    elif folder_id == "root":
+        folder_filter = None
+    else:
+        folder_filter = folder_id
+    rows = await autoproject_store.list_autoprojects(
+        user["id"], archived=archived, folder_id=folder_filter,
+    )
     return {"autoprojects": [views.autoproject_list_row(row) for row in rows]}
 
 
@@ -158,10 +186,90 @@ async def create_autoproject_endpoint(
             prompt=body.prompt,
             model=body.model,
             thinking_effort=body.thinking_effort,
+            folder_id=body.folder_id,
         )
     except AutoProjectStoreError as exc:
         raise autoproject_http_exception(exc) from exc
     return await views.build_autoproject_detail(autoproject)
+
+
+# ---------------------------------------------------------------------------
+# Folders (registered before /autoprojects/{autoproject_id})
+# ---------------------------------------------------------------------------
+
+
+@router.get("/autoprojects/folders")
+async def list_folders_endpoint(
+    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+):
+    """All AutoProject folders owned by the caller."""
+    _require_enabled(user)
+    folders = await autoproject_store.list_folders(user["id"])
+    return {"folders": [views.folder_view(f) for f in folders]}
+
+
+@router.post("/autoprojects/folders", status_code=201)
+async def create_folder_endpoint(
+    body: CreateFolderRequest,
+    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+):
+    """Create an AutoProject folder; returns its detail with ancestors."""
+    _require_enabled(user)
+    try:
+        folder = await service.create_folder(
+            user,
+            name=body.name,
+            parent_id=body.parent_id,
+            pinned=body.pinned,
+        )
+    except AutoProjectStoreError as exc:
+        raise autoproject_http_exception(exc) from exc
+    return await views.build_folder_detail(user["id"], folder)
+
+
+@router.get("/autoprojects/folders/{folder_id}")
+async def get_folder_endpoint(
+    folder_id: str,
+    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+):
+    """One AutoProject folder with its ancestor chain."""
+    folder = await require_folder_for_route(user, folder_id)
+    return await views.build_folder_detail(user["id"], folder)
+
+
+@router.patch("/autoprojects/folders/{folder_id}")
+async def update_folder_endpoint(
+    folder_id: str,
+    body: UpdateFolderRequest,
+    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+):
+    """Rename, move, or pin/unpin an AutoProject folder."""
+    await require_folder_for_route(user, folder_id)
+    fields = {
+        name: getattr(body, name)
+        for name in ("name", "parent_id", "pinned")
+        if name in body.model_fields_set
+    }
+    try:
+        folder = await service.update_folder(user, folder_id, **fields)
+    except AutoProjectStoreError as exc:
+        raise autoproject_http_exception(exc) from exc
+    return await views.build_folder_detail(user["id"], folder)
+
+
+@router.delete("/autoprojects/folders/{folder_id}")
+async def delete_folder_endpoint(
+    folder_id: str,
+    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+):
+    """Delete an AutoProject folder, moving its direct subfolders and
+    AutoProjects up to its parent folder (or root)."""
+    await require_folder_for_route(user, folder_id)
+    try:
+        result = await service.delete_folder(user, folder_id)
+    except AutoProjectStoreError as exc:
+        raise autoproject_http_exception(exc) from exc
+    return {"success": True, "parent_id": result["parent_id"]}
 
 
 @router.get("/autoprojects/{autoproject_id}")
@@ -180,11 +288,11 @@ async def update_autoproject_endpoint(
     body: UpdateAutoProjectRequest,
     user: dict = Depends(get_current_user_cookie_or_apikey_checked),
 ):
-    """Edit title, default model or thinking level."""
+    """Edit title, default model, thinking level, or folder."""
     await require_autoproject_for_route(user, autoproject_id)
     fields = {
         name: getattr(body, name)
-        for name in ("title", "model", "thinking_effort")
+        for name in ("title", "model", "thinking_effort", "folder_id")
         if name in body.model_fields_set
     }
     try:

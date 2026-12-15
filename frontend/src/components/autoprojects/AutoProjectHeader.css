@@ -36,6 +36,34 @@
   opacity: 0.8;
 }
 
+.autoproject-header-folder-chip {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: 14rem;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--surface-raised);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  text-decoration: none;
+  transition: background-color 0.12s, color 0.12s;
+}
+
+.autoproject-header-folder-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.autoproject-header-folder-chip:hover {
+  background-color: var(--hover);
+  color: var(--text);
+}
+
 .autoproject-header-bar {
   display: flex;
   align-items: center;

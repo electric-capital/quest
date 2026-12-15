@@ -29,8 +29,8 @@ This doc covers the invariants, data model, run lifecycle, starting context, the
 | `chat/autoprojects/events.py` / `chat/realtime/events.py` | The two realtime globals: audience and publishers (module docstring); the `make_autoproject_*` envelopes |
 | `chat/autoprojects/routes.py`, `chat/autoprojects/http.py`, `chat/autoprojects/views.py` | The HTTP routes; error-code-to-status mapping and the route guard; the response shapes ([AutoProjects API](../api/autoprojects-api.md)) |
 | `db/autoproject_store.py` | Every write to the three tables, the refusal classes and their codes; the module docstring holds the concurrency rule |
-| `db/models.py` | `AutoProject`, `AutoProjectRun`, `AutoProjectBriefVersion`, `AutoProjectAgentBriefVersion`, `Conversation.autoproject_id`, `ToolWaitHandleKind.AUTOPROJECT_QUESTION` |
-| `alembic/versions/4b57cca1158c_add_autoprojects_tables_and_conversations_autoproject_id.py`, `alembic/versions/d7a4c2e9f1b8_add_autoproject_agent_brief.py` | Creates the AutoProject tables, `conversations.autoproject_id`, and the agent brief columns and versions table |
+| `db/models.py` | `AutoProject`, `AutoProjectFolder`, `AutoProjectRun`, `AutoProjectBriefVersion`, `AutoProjectAgentBriefVersion`, `Conversation.autoproject_id`, `ToolWaitHandleKind.AUTOPROJECT_QUESTION` |
+| `alembic/versions/4b57cca1158c_add_autoprojects_tables_and_conversations_autoproject_id.py`, `alembic/versions/d7a4c2e9f1b8_add_autoproject_agent_brief.py`, `alembic/versions/e9b3f1a6c2d4_add_autoproject_folders.py` | Creates the AutoProject tables, `conversations.autoproject_id`, the agent brief columns and versions table, and `autoproject_folders` plus `autoprojects.folder_id` |
 | `chat/gemini_api/turn_tools.py` | The two run loop arms, `SuspendForAutoProjectQuestion`, `FinishAutoProjectRun`, and the sub-agent context load in the spawn arms |
 | `chat/gemini_api/tool_handlers/autoproject_runs.py` | The `list_autoproject_runs` / `read_autoproject_run` handlers |
 | `chat/llm/tool_schemas.py` | `AUTOPROJECT_RUN_TOOLS`, `AUTOPROJECT_ONLY_TOOL_CALL_TOOLS`, `AUTOPROJECT_RUN_EXCLUDED_TOOLS`, the tool specs and `AUTOPROJECT_RUN_FILE_TOOL_SPECS` |
@@ -68,6 +68,7 @@ The backend tests are the `test_autoproject_*` files in `tests/`; the frontend t
 - On a run, `context`, `context_brief_version` and `context_agent_brief_version` freeze its starting block on the first turn; `brief_conflict_version` and `agent_brief_conflict_version` record versions handed back on conflicts; `handoff_missing` marks a run that finished without `complete_autoproject_run`.
 - The run link sits on both sides: `autoproject_runs.conversation_id` (unique) is what the page reads, `conversations.autoproject_id` what the conversation side reads (list filters, the send path, `ToolContext`). Both cascade, so deleting a run's conversation deletes its log entry.
 - Questions have no table: a question is a `tool_wait_handles` row ([Questions](#questions)).
+- **Folders** (`autoproject_folders`, `AutoProjectFolder`): user-owned hierarchical folders keyed by UUID primary keys (so renaming or moving a folder never breaks its permalink), with arbitrary nesting depth via `parent_id` and sidebar pinning via `pinned` / `pinned_at`. `autoprojects.folder_id` links an AutoProject to its containing folder (`NULL` = root). Moving a folder into itself or a descendant is refused under SQLite's write lock (`folder_cycle`), and deleting a folder reparents its direct subfolders and AutoProjects to its parent without deleting any AutoProjects (`ON DELETE SET NULL` at the DB layer as a safety net). Missing and foreign folders both answer 404 `autoproject_folder_not_found`.
 
 ### Store
 

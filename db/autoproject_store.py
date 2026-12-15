@@ -47,10 +47,12 @@ from sqlalchemy.orm import defer
 
 from chat.autoprojects.constants import (
     MAX_ACTIVE_AUTOPROJECTS_PER_USER,
+    MAX_AUTOPROJECT_FOLDERS_PER_USER,
     AUTOPROJECT_AGENT_BRIEF_MAX_CHARS,
     AUTOPROJECT_BRIEF_MAX_CHARS,
     AUTOPROJECT_BRIEF_MAX_VERSIONS,
     AUTOPROJECT_CONTEXT_MAX_CHARS,
+    AUTOPROJECT_FOLDER_NAME_MAX_CHARS,
     AUTOPROJECT_PROMPT_MAX_CHARS,
     AUTOPROJECT_RUN_ACTIVE_STATUSES,
     AUTOPROJECT_RUN_FINISHED_STATUSES,
@@ -63,6 +65,7 @@ from chat.autoprojects.constants import (
     AUTOPROJECT_RUN_STATUS_WAITING,
     AUTOPROJECT_RUN_SUMMARY_MAX_CHARS,
     AUTOPROJECT_TITLE_MAX_CHARS,
+    autoproject_folder_not_found_message,
     autoproject_not_found_message,
 )
 from db.engine import AsyncSessionLocal
@@ -70,6 +73,7 @@ from db.models import (
     AutoProject,
     AutoProjectAgentBriefVersion,
     AutoProjectBriefVersion,
+    AutoProjectFolder,
     AutoProjectRun,
     Conversation,
     User,
@@ -153,6 +157,38 @@ class AutoProjectNotFoundError(AutoProjectStoreError):
     def __init__(self, autoproject_id: str):
         super().__init__(autoproject_not_found_message(autoproject_id))
         self.autoproject_id = autoproject_id
+
+
+class AutoProjectFolderNotFoundError(AutoProjectStoreError):
+    """The folder does not exist, or belongs to someone else (same text)."""
+
+    code = "autoproject_folder_not_found"
+
+    def __init__(self, folder_id: str):
+        super().__init__(autoproject_folder_not_found_message(folder_id))
+        self.folder_id = folder_id
+
+
+class AutoProjectFolderCapReachedError(AutoProjectStoreError):
+    """The user already has ``MAX_AUTOPROJECT_FOLDERS_PER_USER`` folders."""
+
+    code = "autoproject_folders_cap_reached"
+
+    def __init__(self, cap: int):
+        super().__init__(
+            f"Folder limit reached: you can have at most {cap} AutoProject folders. "
+            "Delete one first.",
+            details={"cap": cap},
+        )
+
+
+class AutoProjectFolderCycleError(AutoProjectStoreError):
+    """Moving a folder into itself or one of its own descendants."""
+
+    code = "folder_cycle"
+
+    def __init__(self):
+        super().__init__("A folder cannot be moved into itself or one of its subfolders.")
 
 
 class AutoProjectCapReachedError(AutoProjectStoreError):
@@ -347,6 +383,36 @@ def normalize_title(title) -> str:
     return _check_len(clean, AUTOPROJECT_TITLE_MAX_CHARS, "invalid_title", "The AutoProject title")
 
 
+def normalize_folder_name(name) -> str:
+    """Return the folder name stripped with whitespace collapsed to single spaces.
+
+    Raises:
+        AutoProjectValidationError ``invalid_folder_name``: not a string, empty,
+            or over ``AUTOPROJECT_FOLDER_NAME_MAX_CHARS`` after normalizing.
+    """
+    if not isinstance(name, str):
+        raise AutoProjectValidationError(
+            "invalid_folder_name", "The folder name must be a string.",
+        )
+    clean = _collapse(name)
+    if not clean:
+        raise AutoProjectValidationError("invalid_folder_name", "The folder name cannot be empty.")
+    return _check_len(
+        clean, AUTOPROJECT_FOLDER_NAME_MAX_CHARS, "invalid_folder_name", "The folder name",
+    )
+
+
+def _validate_folder_id(folder_id) -> Optional[str]:
+    """Validate an optional folder id (None clears; blank or non-string refused)."""
+    if folder_id is None:
+        return None
+    if not isinstance(folder_id, str) or not folder_id.strip():
+        raise AutoProjectValidationError(
+            "invalid_folder_id", "The folder id must be a non-empty string or null.",
+        )
+    return folder_id.strip()
+
+
 def title_from_prompt(prompt: str) -> str:
     """The default title cut from a first prompt.
 
@@ -505,7 +571,7 @@ def _autoproject_to_dict(autoproject: AutoProject) -> dict:
 
     Shape::
 
-        {"id", "user_id", "title", "title_is_default",
+        {"id", "user_id", "folder_id", "title", "title_is_default",
          "brief", "brief_version", "brief_updated_at", "model",
          "thinking_effort", "archived", "next_run_seq", "event_seq",
          "unread_seq", "read_seq", "created_at", "updated_at",
@@ -515,6 +581,7 @@ def _autoproject_to_dict(autoproject: AutoProject) -> dict:
     return {
         "id": autoproject.id,
         "user_id": autoproject.user_id,
+        "folder_id": autoproject.folder_id,
         "title": autoproject.title,
         "title_is_default": bool(autoproject.title_is_default),
         "brief": autoproject.brief,
@@ -634,6 +701,24 @@ async def _owned_autoproject(db, user_id: int, autoproject_id: str) -> Optional[
     return autoproject
 
 
+async def _reload_folder(db, folder_id: str) -> Optional[AutoProjectFolder]:
+    return await db.get(AutoProjectFolder, folder_id, populate_existing=True)
+
+
+async def _owned_folder(db, user_id: int, folder_id: str) -> Optional[AutoProjectFolder]:
+    folder = await db.get(AutoProjectFolder, folder_id, populate_existing=True)
+    if folder is None or folder.user_id != user_id:
+        return None
+    return folder
+
+
+async def _count_folders(db, user_id: int) -> int:
+    return (await db.execute(
+        select(func.count()).select_from(AutoProjectFolder)
+        .where(AutoProjectFolder.user_id == user_id)
+    )).scalar_one()
+
+
 async def _first_active_run(db, autoproject_id: str) -> Optional[AutoProjectRun]:
     return (await db.execute(
         select(AutoProjectRun)
@@ -678,6 +763,7 @@ async def create_autoproject(
     title_is_default: bool = False,
     model: Optional[str] = None,
     thinking_effort: Optional[str] = None,
+    folder_id: Optional[str] = None,
     autoproject_id: Optional[str] = None,
 ) -> dict:
     """Create an AutoProject.
@@ -690,6 +776,8 @@ async def create_autoproject(
             AutoProject.
         model, thinking_effort: Defaults for new runs (None = the user's
             default); shape-checked only.
+        folder_id: Optional containing folder id (must exist and belong to
+            ``user_id``; None = root).
         autoproject_id: Optional pre-generated id (lets a service lay out the AutoProject
             directory first); a uuid4 when omitted.
 
@@ -697,7 +785,8 @@ async def create_autoproject(
         The AutoProject dict.
 
     Raises:
-        AutoProjectValidationError, AutoProjectCapReachedError (the user has
+        AutoProjectValidationError, AutoProjectFolderNotFoundError,
+        AutoProjectCapReachedError (the user has
         ``MAX_ACTIVE_AUTOPROJECTS_PER_USER`` unarchived AutoProjects; counted after the
         insert in the same transaction, so concurrent creates cannot both
         slip under the cap).
@@ -705,13 +794,18 @@ async def create_autoproject(
     clean_title = normalize_title(title)
     clean_model = _validate_model(model)
     clean_effort = _validate_thinking_effort(thinking_effort)
+    clean_folder_id = _validate_folder_id(folder_id)
     now = _now()
     new_id = autoproject_id or str(uuid.uuid4())
 
     async with AsyncSessionLocal() as db:
+        if clean_folder_id is not None:
+            if await _owned_folder(db, user_id, clean_folder_id) is None:
+                raise AutoProjectFolderNotFoundError(clean_folder_id)
         db.add(AutoProject(
             id=new_id,
             user_id=user_id,
+            folder_id=clean_folder_id,
             title=clean_title,
             title_is_default=bool(title_is_default),
             model=clean_model,
@@ -721,6 +815,12 @@ async def create_autoproject(
             last_activity_at=now,
         ))
         await db.flush()
+        # Re-check folder ownership under the write lock (in case the folder
+        # was deleted concurrently before our INSERT acquired the lock).
+        if clean_folder_id is not None:
+            if await _owned_folder(db, user_id, clean_folder_id) is None:
+                await db.rollback()
+                raise AutoProjectFolderNotFoundError(clean_folder_id)
         # The insert holds the write lock, so this count includes every
         # committed create and ours, and no other create can commit before
         # we do.
@@ -746,21 +846,32 @@ async def get_autoproject_by_id(autoproject_id: str) -> Optional[dict]:
         return _autoproject_to_dict(autoproject) if autoproject is not None else None
 
 
-async def list_autoprojects(user_id: int, *, archived: bool = False) -> list[dict]:
+async def list_autoprojects(
+    user_id: int, *, archived: bool = False, folder_id: Any = UNSET,
+) -> list[dict]:
     """The user's unarchived (or, with ``archived=True``, archived) AutoProjects,
     newest ``last_activity_at`` first.
+
+    With ``folder_id=UNSET`` (default), returns AutoProjects across all folders.
+    With ``folder_id=None``, returns only root AutoProjects; with a folder id
+    string, returns only AutoProjects directly in that folder.
 
     Each row is the AutoProject dict plus ``active_run``: ``{id, seq, status}`` or
     None. The active runs come from one query over the listed AutoProjects.
     """
     async with AsyncSessionLocal() as db:
-        listed = (
-            select(AutoProject.id)
-            .where(AutoProject.user_id == user_id, AutoProject.archived == bool(archived))
-        )
+        conditions = [
+            AutoProject.user_id == user_id,
+            AutoProject.archived == bool(archived),
+        ]
+        if folder_id is None:
+            conditions.append(AutoProject.folder_id.is_(None))
+        elif folder_id is not UNSET:
+            conditions.append(AutoProject.folder_id == folder_id)
+        listed = select(AutoProject.id).where(*conditions)
         autoprojects = (await db.execute(
             select(AutoProject)
-            .where(AutoProject.user_id == user_id, AutoProject.archived == bool(archived))
+            .where(*conditions)
             .order_by(
                 AutoProject.last_activity_at.desc(), AutoProject.created_at.desc(),
                 AutoProject.id,
@@ -793,9 +904,10 @@ async def update_autoproject(
     title: Any = UNSET,
     model: Any = UNSET,
     thinking_effort: Any = UNSET,
+    folder_id: Any = UNSET,
 ) -> dict:
     """Edit the user-owned fields of an AutoProject. Fields left at :data:`UNSET`
-    stay; ``model`` and ``thinking_effort`` accept None to clear.
+    stay; ``model``, ``thinking_effort`` and ``folder_id`` accept None to clear.
 
     Setting ``title`` (even to the same text) clears ``title_is_default``:
     the user has named the AutoProject, so no run may rename it. ``event_seq`` and
@@ -805,7 +917,8 @@ async def update_autoproject(
         The AutoProject dict.
 
     Raises:
-        AutoProjectValidationError, AutoProjectNotFoundError.
+        AutoProjectValidationError, AutoProjectNotFoundError,
+        AutoProjectFolderNotFoundError.
     """
     values: dict = {}
     if title is not UNSET:
@@ -814,11 +927,17 @@ async def update_autoproject(
         values["model"] = _validate_model(model)
     if thinking_effort is not UNSET:
         values["thinking_effort"] = _validate_thinking_effort(thinking_effort)
+    if folder_id is not UNSET:
+        values["folder_id"] = _validate_folder_id(folder_id)
 
     async with AsyncSessionLocal() as db:
         autoproject = await _owned_autoproject(db, user_id, autoproject_id)
         if autoproject is None:
             raise AutoProjectNotFoundError(autoproject_id)
+        target_folder_id = values.get("folder_id")
+        if "folder_id" in values and target_folder_id is not None:
+            if await _owned_folder(db, user_id, target_folder_id) is None:
+                raise AutoProjectFolderNotFoundError(target_folder_id)
         changed = False
         for field, value in values.items():
             if getattr(autoproject, field) != value:
@@ -831,6 +950,11 @@ async def update_autoproject(
             return _autoproject_to_dict(autoproject)
         autoproject.event_seq = AutoProject.event_seq + 1
         autoproject.updated_at = _now()
+        await db.flush()
+        if "folder_id" in values and target_folder_id is not None:
+            if await _owned_folder(db, user_id, target_folder_id) is None:
+                await db.rollback()
+                raise AutoProjectFolderNotFoundError(target_folder_id)
         await db.commit()
         return _autoproject_to_dict(await _reload_autoproject(db, autoproject_id))
 
@@ -2123,3 +2247,316 @@ async def mark_autoproject_read(user_id: int, autoproject_id: str, *, up_to_seq:
         if await _owned_autoproject(db, user_id, autoproject_id) is None:
             raise AutoProjectNotFoundError(autoproject_id)
         return False
+
+
+# ---------------------------------------------------------------------------
+# AutoProject Folders
+# ---------------------------------------------------------------------------
+
+
+def _folder_to_dict(
+    folder: AutoProjectFolder,
+    *,
+    subfolder_count: int = 0,
+    autoproject_count: int = 0,
+) -> dict:
+    """Convert an AutoProjectFolder ORM instance to a plain dict."""
+    return {
+        "id": folder.id,
+        "user_id": folder.user_id,
+        "name": folder.name,
+        "parent_id": folder.parent_id,
+        "pinned": bool(folder.pinned),
+        "pinned_at": _iso(folder.pinned_at),
+        "subfolder_count": int(subfolder_count),
+        "autoproject_count": int(autoproject_count),
+        "created_at": _iso(folder.created_at),
+        "updated_at": _iso(folder.updated_at),
+    }
+
+
+async def _folder_counts(db, user_id: int, folder_id: str) -> tuple[int, int]:
+    """Return ``(subfolder_count, active_autoproject_count)`` directly inside ``folder_id``."""
+    sub_count = (await db.execute(
+        select(func.count()).select_from(AutoProjectFolder)
+        .where(
+            AutoProjectFolder.user_id == user_id,
+            AutoProjectFolder.parent_id == folder_id,
+        )
+    )).scalar_one()
+    ap_count = (await db.execute(
+        select(func.count()).select_from(AutoProject)
+        .where(
+            AutoProject.user_id == user_id,
+            AutoProject.archived == False,  # noqa: E712
+            AutoProject.folder_id == folder_id,
+        )
+    )).scalar_one()
+    return int(sub_count), int(ap_count)
+
+
+async def create_folder(
+    user_id: int,
+    *,
+    name: str,
+    parent_id: Optional[str] = None,
+    pinned: bool = False,
+    folder_id: Optional[str] = None,
+) -> dict:
+    """Create an AutoProject folder for ``user_id``.
+
+    Raises:
+        AutoProjectValidationError, AutoProjectFolderNotFoundError (missing or
+        foreign ``parent_id``), AutoProjectFolderCapReachedError.
+    """
+    clean_name = normalize_folder_name(name)
+    clean_parent_id = _validate_folder_id(parent_id)
+    if not isinstance(pinned, bool):
+        raise AutoProjectValidationError("invalid_pinned", "pinned must be a boolean.")
+    now = _now()
+    new_id = folder_id or str(uuid.uuid4())
+
+    async with AsyncSessionLocal() as db:
+        if clean_parent_id is not None:
+            if await _owned_folder(db, user_id, clean_parent_id) is None:
+                raise AutoProjectFolderNotFoundError(clean_parent_id)
+        db.add(AutoProjectFolder(
+            id=new_id,
+            user_id=user_id,
+            name=clean_name,
+            parent_id=clean_parent_id,
+            pinned=pinned,
+            pinned_at=now if pinned else None,
+            created_at=now,
+            updated_at=now,
+        ))
+        await db.flush()
+        if clean_parent_id is not None:
+            if await _owned_folder(db, user_id, clean_parent_id) is None:
+                await db.rollback()
+                raise AutoProjectFolderNotFoundError(clean_parent_id)
+        if await _count_folders(db, user_id) > MAX_AUTOPROJECT_FOLDERS_PER_USER:
+            await db.rollback()
+            raise AutoProjectFolderCapReachedError(MAX_AUTOPROJECT_FOLDERS_PER_USER)
+        await db.commit()
+        return _folder_to_dict(await _reload_folder(db, new_id))
+
+
+async def get_folder(user_id: int, folder_id: str) -> Optional[dict]:
+    """Return the folder dict (with counts), or None when missing or foreign."""
+    async with AsyncSessionLocal() as db:
+        folder = await _owned_folder(db, user_id, folder_id)
+        if folder is None:
+            return None
+        sub_count, ap_count = await _folder_counts(db, user_id, folder_id)
+        return _folder_to_dict(
+            folder, subfolder_count=sub_count, autoproject_count=ap_count,
+        )
+
+
+async def list_folders(user_id: int) -> list[dict]:
+    """All folders owned by ``user_id``, ordered by name (case-insensitive),
+    each enriched with ``subfolder_count`` and active ``autoproject_count``."""
+    async with AsyncSessionLocal() as db:
+        folders = (await db.execute(
+            select(AutoProjectFolder)
+            .where(AutoProjectFolder.user_id == user_id)
+            .order_by(
+                func.lower(AutoProjectFolder.name).asc(),
+                AutoProjectFolder.created_at.asc(),
+                AutoProjectFolder.id.asc(),
+            )
+        )).scalars().all()
+        if not folders:
+            return []
+        sub_rows = (await db.execute(
+            select(AutoProjectFolder.parent_id, func.count())
+            .where(
+                AutoProjectFolder.user_id == user_id,
+                AutoProjectFolder.parent_id.is_not(None),
+            )
+            .group_by(AutoProjectFolder.parent_id)
+        )).all()
+        sub_counts = {parent_id: int(count) for parent_id, count in sub_rows}
+
+        ap_rows = (await db.execute(
+            select(AutoProject.folder_id, func.count())
+            .where(
+                AutoProject.user_id == user_id,
+                AutoProject.archived == False,  # noqa: E712
+                AutoProject.folder_id.is_not(None),
+            )
+            .group_by(AutoProject.folder_id)
+        )).all()
+        ap_counts = {folder_id: int(count) for folder_id, count in ap_rows}
+
+        return [
+            _folder_to_dict(
+                folder,
+                subfolder_count=sub_counts.get(folder.id, 0),
+                autoproject_count=ap_counts.get(folder.id, 0),
+            )
+            for folder in folders
+        ]
+
+
+async def get_folder_ancestors(user_id: int, folder_id: Optional[str]) -> list[dict]:
+    """Return ``[{"id", "name"}, ...]`` from root down to ``folder_id`` inclusive
+    (empty list when ``folder_id`` is None or not owned by ``user_id``)."""
+    if not folder_id:
+        return []
+    async with AsyncSessionLocal() as db:
+        rows = (await db.execute(
+            select(AutoProjectFolder.id, AutoProjectFolder.name, AutoProjectFolder.parent_id)
+            .where(AutoProjectFolder.user_id == user_id)
+        )).all()
+    by_id = {fid: (name, parent_id) for fid, name, parent_id in rows}
+    chain: list[dict] = []
+    visited: set[str] = set()
+    curr: Optional[str] = folder_id
+    while curr is not None and curr in by_id and curr not in visited:
+        visited.add(curr)
+        name, parent_id = by_id[curr]
+        chain.append({"id": curr, "name": name})
+        curr = parent_id
+    chain.reverse()
+    return chain
+
+
+async def update_folder(
+    user_id: int,
+    folder_id: str,
+    *,
+    name: Any = UNSET,
+    parent_id: Any = UNSET,
+    pinned: Any = UNSET,
+) -> dict:
+    """Edit a folder's ``name``, ``parent_id`` (None = root) or ``pinned`` flag.
+
+    Cycle check runs under SQLite's write lock so concurrent moves cannot form
+    a cycle.
+
+    Raises:
+        AutoProjectValidationError, AutoProjectFolderNotFoundError,
+        AutoProjectFolderCycleError.
+    """
+    clean_name = normalize_folder_name(name) if name is not UNSET else UNSET
+    clean_parent_id = _validate_folder_id(parent_id) if parent_id is not UNSET else UNSET
+    if pinned is not UNSET and not isinstance(pinned, bool):
+        raise AutoProjectValidationError("invalid_pinned", "pinned must be a boolean.")
+    if clean_parent_id is not UNSET and clean_parent_id == folder_id:
+        raise AutoProjectFolderCycleError()
+
+    now = _now()
+    async with AsyncSessionLocal() as db:
+        folder = await _owned_folder(db, user_id, folder_id)
+        if folder is None:
+            raise AutoProjectFolderNotFoundError(folder_id)
+
+        moving = clean_parent_id is not UNSET and clean_parent_id != folder.parent_id
+        changed = False
+
+        if moving:
+            # Acquire SQLite's write lock before reading the parent graph so
+            # two concurrent moves cannot race into a cycle.
+            folder.updated_at = now
+            await db.flush()
+            if clean_parent_id is not None:
+                all_parents = dict((await db.execute(
+                    select(AutoProjectFolder.id, AutoProjectFolder.parent_id)
+                    .where(AutoProjectFolder.user_id == user_id)
+                )).all())
+                if clean_parent_id not in all_parents:
+                    await db.rollback()
+                    raise AutoProjectFolderNotFoundError(clean_parent_id)
+                curr: Optional[str] = clean_parent_id
+                visited: set[str] = set()
+                while curr is not None and curr not in visited:
+                    if curr == folder_id:
+                        await db.rollback()
+                        raise AutoProjectFolderCycleError()
+                    visited.add(curr)
+                    curr = all_parents.get(curr)
+            folder.parent_id = clean_parent_id
+            changed = True
+
+        if clean_name is not UNSET and folder.name != clean_name:
+            folder.name = clean_name
+            changed = True
+
+        if pinned is not UNSET and bool(folder.pinned) != pinned:
+            folder.pinned = pinned
+            folder.pinned_at = now if pinned else None
+            changed = True
+
+        if not changed:
+            sub_count, ap_count = await _folder_counts(db, user_id, folder_id)
+            return _folder_to_dict(
+                folder, subfolder_count=sub_count, autoproject_count=ap_count,
+            )
+
+        folder.updated_at = now
+        await db.commit()
+        reloaded = await _reload_folder(db, folder_id)
+        sub_count, ap_count = await _folder_counts(db, user_id, folder_id)
+        return _folder_to_dict(
+            reloaded, subfolder_count=sub_count, autoproject_count=ap_count,
+        )
+
+
+async def delete_folder(user_id: int, folder_id: str) -> dict:
+    """Delete a folder, reparenting its direct subfolders and AutoProjects to
+    its parent folder (or root when top-level). Never deletes AutoProjects.
+
+    Returns:
+        ``{"id": folder_id, "parent_id": parent_id, "reparented_autoproject_ids": [...]}``.
+
+    Raises:
+        AutoProjectFolderNotFoundError: missing or foreign.
+    """
+    now = _now()
+    async with AsyncSessionLocal() as db:
+        folder = await _owned_folder(db, user_id, folder_id)
+        if folder is None:
+            raise AutoProjectFolderNotFoundError(folder_id)
+        parent_id = folder.parent_id
+
+        reparented_ap_ids = list((await db.execute(
+            select(AutoProject.id).where(
+                AutoProject.user_id == user_id,
+                AutoProject.folder_id == folder_id,
+            )
+        )).scalars().all())
+
+        await db.execute(
+            update(AutoProjectFolder)
+            .where(
+                AutoProjectFolder.user_id == user_id,
+                AutoProjectFolder.parent_id == folder_id,
+            )
+            .values({
+                AutoProjectFolder.parent_id: parent_id,
+                AutoProjectFolder.updated_at: now,
+            })
+            .execution_options(synchronize_session=False)
+        )
+        await db.execute(
+            update(AutoProject)
+            .where(
+                AutoProject.user_id == user_id,
+                AutoProject.folder_id == folder_id,
+            )
+            .values({
+                AutoProject.folder_id: parent_id,
+                AutoProject.event_seq: AutoProject.event_seq + 1,
+                AutoProject.updated_at: now,
+            })
+            .execution_options(synchronize_session=False)
+        )
+        await db.delete(folder)
+        await db.commit()
+        return {
+            "id": folder_id,
+            "parent_id": parent_id,
+            "reparented_autoproject_ids": reparented_ap_ids,
+        }

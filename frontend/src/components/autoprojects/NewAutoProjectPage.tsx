@@ -1,17 +1,21 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { Folder } from 'lucide-react'
 import './NewAutoProjectPage.css'
 import { apiErrorCode } from '../../api/request'
 import { createAutoProject } from '../../api/autoprojectsApi'
-import type { AutoProject } from '../../api/types'
+import type { AutoProject, CreateAutoProjectRequest } from '../../api/types'
 import { AUTOPROJECT_DRAFT_KEY } from '../../constants/drafts'
 import { useAppConfig } from '../../contexts/AppConfigContext'
 import { useConversationSkills } from '../../contexts/ConversationSkillsContext'
+import { useAutoProjectFolders } from '../../hooks/useAutoProjectFolders'
 import { autoprojectRunStartErrorMessage } from '../../services/autoprojectRuns'
+import { formatFolderPathLabel } from '../../utils/autoprojectFolders'
 import { autoprojectPath } from '../../utils/autoprojectsRoute'
 import { errorMessage } from '../../utils/errorMessage'
 import { UploadProgress, type UploadStatus } from '../UploadProgress'
 import { AutoProjectComposer } from './AutoProjectComposer'
+import { FolderPickerDialog } from './AutoProjectFolderDialogs'
 import { AutoProjectNotice, autoprojectNoticeState } from './AutoProjectNotice'
 import {
   initialUploadStatus,
@@ -34,18 +38,22 @@ const MODEL_REFUSALS = new Set(['model_not_allowed', 'invalid_model', 'invalid_t
 async function createAutoProjectForSubmission(
   submission: AutoProjectComposerSubmission,
   modelPicked: boolean,
+  folderId: string | null,
 ): Promise<AutoProject> {
-  if (!modelPicked || !submission.model) return createAutoProject({ prompt: submission.text })
+  const baseBody: CreateAutoProjectRequest = folderId
+    ? { prompt: submission.text, folder_id: folderId }
+    : { prompt: submission.text }
+  if (!modelPicked || !submission.model) return createAutoProject(baseBody)
   try {
     return await createAutoProject({
-      prompt: submission.text,
+      ...baseBody,
       model: submission.model,
       thinking_effort: submission.thinkingEffort,
     })
   } catch (err) {
     if (!MODEL_REFUSALS.has(apiErrorCode(err) ?? '')) throw err
     console.warn('The AutoProject was created without its default model', err)
-    return createAutoProject({ prompt: submission.text })
+    return createAutoProject(baseBody)
   }
 }
 
@@ -73,10 +81,17 @@ async function createAutoProjectForSubmission(
  * The composer is bound to AUTOPROJECT_DRAFT_KEY (AutoProjectComposer's header covers the
  * draft-key rules). Send is guarded against a double submit.
  */
-export function NewAutoProjectPage() {
+export function NewAutoProjectPage({
+  initialFolderId = null,
+}: {
+  initialFolderId?: string | null
+} = {}) {
   const { appName } = useAppConfig()
   const navigate = useNavigate()
   const { setQueuedSkillsForConversation } = useConversationSkills()
+  const { folders } = useAutoProjectFolders()
+  const [selectedFolderId, setSelectedFolderId] = useState<string | null>(initialFolderId)
+  const [pickerOpen, setPickerOpen] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const submittingRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
@@ -86,6 +101,14 @@ export function NewAutoProjectPage() {
   const onModelChange = useCallback(() => {
     modelPickedRef.current = true
   }, [])
+
+  useEffect(() => {
+    setSelectedFolderId(initialFolderId)
+  }, [initialFolderId])
+
+  const selectedFolderLabel = selectedFolderId
+    ? formatFolderPathLabel(folders, selectedFolderId)
+    : ''
 
   const handleSubmit = useCallback(
     async (submission: AutoProjectComposerSubmission) => {
@@ -102,7 +125,11 @@ export function NewAutoProjectPage() {
 
       let autoproject: AutoProject
       try {
-        autoproject = await createAutoProjectForSubmission(submission, modelPickedRef.current)
+        autoproject = await createAutoProjectForSubmission(
+          submission,
+          modelPickedRef.current,
+          selectedFolderId,
+        )
       } catch (err) {
         setError(errorMessage(err, 'The AutoProject could not be created.'))
         // The composer cleared its queued skills on Send (after this call
@@ -133,7 +160,7 @@ export function NewAutoProjectPage() {
       setUploadStatus(null)
       navigate(autoprojectPath(autoproject.id), notice ? { state: autoprojectNoticeState(notice) } : undefined)
     },
-    [navigate, setQueuedSkillsForConversation],
+    [navigate, selectedFolderId, setQueuedSkillsForConversation],
   )
 
   const onSubmit = useCallback(
@@ -151,6 +178,22 @@ export function NewAutoProjectPage() {
           AutoProjects are a new way to work with an agent across many iterations on very large pieces
           of work. Notes and files about the AutoProject are accumulated automatically.
         </p>
+        {folders.length > 0 && (
+          <div className="autoproject-new-page-folder-row">
+            <button
+              type="button"
+              className="autoproject-new-page-folder-btn"
+              onClick={() => setPickerOpen(true)}
+              disabled={submitting}
+              title="Choose destination folder"
+            >
+              <Folder size={14} aria-hidden="true" />
+              <span>
+                {selectedFolderLabel ? selectedFolderLabel : 'AutoProjects (Root)'}
+              </span>
+            </button>
+          </div>
+        )}
         {error && (
           <div className="autoproject-new-page-error">
             <AutoProjectNotice message={error} onDismiss={() => setError(null)} />
@@ -167,6 +210,22 @@ export function NewAutoProjectPage() {
           />
         </div>
       </div>
+      <FolderPickerDialog
+        isOpen={pickerOpen}
+        title="Choose folder"
+        confirmLabel="Select"
+        busyLabel="Selecting..."
+        folders={folders}
+        currentFolderId={selectedFolderId}
+        requireChange={false}
+        busy={false}
+        error={null}
+        onSelect={(folderId) => {
+          setSelectedFolderId(folderId)
+          setPickerOpen(false)
+        }}
+        onClose={() => setPickerOpen(false)}
+      />
     </div>
   )
 }

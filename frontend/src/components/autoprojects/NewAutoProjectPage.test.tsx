@@ -22,6 +22,10 @@ const mocks = vi.hoisted(() => ({
   setQueuedSkills: vi.fn(),
 }));
 
+vi.mock('../../hooks/useAutoProjectFolders', () => ({
+  useAutoProjectFolders: () => ({ folders: [], loading: false, error: null, refresh: vi.fn() }),
+}));
+
 vi.mock('../../api/autoprojectsApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/autoprojectsApi')>()),
   createAutoProject: mocks.createAutoProject,

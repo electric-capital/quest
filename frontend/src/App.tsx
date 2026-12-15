@@ -324,6 +324,7 @@ function App() {
             conversation never becomes the active sidebar conversation. */}
         <Route path="/autoprojects" element={<AppContent />} />
         <Route path="/autoprojects/new" element={<AppContent />} />
+        <Route path="/autoprojects/folders/:folderId" element={<AppContent />} />
         <Route path="/autoprojects/:autoprojectId" element={<AppContent />} />
         <Route path="/autoprojects/:autoprojectId/runs/:runConversationId" element={<AppContent />} />
         {/* Set-password links (invites, sign-up, resets); works signed out. */}

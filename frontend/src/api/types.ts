@@ -2019,10 +2019,51 @@ export interface AutoProjectActiveRun {
   status: 'running' | 'waiting';
 }
 
+/** One folder breadcrumb segment (root down to the folder). */
+export interface AutoProjectFolderCrumb {
+  id: string;
+  name: string;
+}
+
+/** One row of GET /autoprojects/folders. */
+export interface AutoProjectFolder {
+  id: string;
+  name: string;
+  parent_id: string | null;
+  pinned: boolean;
+  pinned_at: string | null;
+  subfolder_count: number;
+  autoproject_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** GET /autoprojects/folders/{id} (also returned by create and PATCH). */
+export interface AutoProjectFolderDetail extends AutoProjectFolder {
+  ancestors: AutoProjectFolderCrumb[];
+}
+
+export interface ListAutoProjectFoldersResponse {
+  folders: AutoProjectFolder[];
+}
+
+export interface CreateAutoProjectFolderRequest {
+  name: string;
+  parent_id?: string | null;
+  pinned?: boolean;
+}
+
+export interface UpdateAutoProjectFolderRequest {
+  name?: string;
+  parent_id?: string | null;
+  pinned?: boolean;
+}
+
 /** One row of GET /autoprojects (newest activity first). */
 export interface AutoProjectListRow {
   id: string;
   title: string;
+  folder_id: string | null;
   archived: boolean;
   last_activity_at: string | null;
   active_run: AutoProjectActiveRun | null;
@@ -2046,6 +2087,8 @@ export interface AutoProject {
   // True while the title is still the one cut from the first prompt (the
   // first run may rename the AutoProject).
   title_is_default: boolean;
+  folder_id: string | null;
+  folder_path: AutoProjectFolderCrumb[];
   archived: boolean;
   brief: string;
   brief_version: number;
@@ -2164,13 +2207,15 @@ export interface CreateAutoProjectRequest {
   prompt?: string;
   model?: string | null;
   thinking_effort?: string | null;
+  folder_id?: string | null;
 }
 
-/** PATCH /autoprojects/{id}: absent keeps a field, null clears model / thinking_effort. */
+/** PATCH /autoprojects/{id}: absent keeps a field, null clears model / thinking_effort / folder_id. */
 export interface UpdateAutoProjectRequest {
   title?: string;
   model?: string | null;
   thinking_effort?: string | null;
+  folder_id?: string | null;
 }
 
 /** POST /autoprojects/{id}/read. */

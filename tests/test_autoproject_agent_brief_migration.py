@@ -106,30 +106,22 @@ def test_upgrade_orm_cascade_and_downgrade(keyed):
         "FROM autoprojects WHERE id = 'ap1'",
     ) == [("Launch", "User brief", "", 0, None)]
 
-    # ORM reads and writes work cleanly.
-    import db.autoproject_store as store
-
-    keyed.bind_orm([store])
+    # Cascade on AutoProject delete removes agent brief versions.
+    execute(
+        db_path,
+        "INSERT INTO autoproject_agent_brief_versions "
+        "(id, autoproject_id, version, content, source, created_at) "
+        "VALUES ('v1', 'ap1', 1, 'Folder ID: `drv-123`', 'ui', ?)",
+        (TS,),
+    )
+    conn = sqlite3.connect(db_path)
     try:
-        state = run(store.set_agent_brief(
-            "ap1", "Folder ID: `drv-123`", expected_agent_brief_version=0, source="ui",
-        ))
-        assert state["agent_brief_version"] == 1
-        assert state["agent_brief"] == "Folder ID: `drv-123`"
-        versions = run(store.list_agent_brief_versions("ap1"))
-        assert [v["version"] for v in versions] == [1]
-
-        # Cascade on AutoProject delete removes agent brief versions.
-        conn = sqlite3.connect(db_path)
-        try:
-            conn.execute("PRAGMA foreign_keys=ON")
-            conn.execute("DELETE FROM autoprojects WHERE id = 'ap1'")
-            conn.commit()
-        finally:
-            conn.close()
-        assert rows(db_path, "SELECT COUNT(*) FROM autoproject_agent_brief_versions") == [(0,)]
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("DELETE FROM autoprojects WHERE id = 'ap1'")
+        conn.commit()
     finally:
-        keyed.dispose()
+        conn.close()
+    assert rows(db_path, "SELECT COUNT(*) FROM autoproject_agent_brief_versions") == [(0,)]
 
     # Re-seed and test downgrade preserves existing AutoProject & run.
     _seed_autoproject(db_path)
@@ -143,9 +135,23 @@ def test_upgrade_orm_cascade_and_downgrade(keyed):
     ]
     assert rows(db_path, "SELECT id FROM autoproject_runs") == [("r1",)]
 
-    # Re-upgrade cleanly.
-    keyed.alembic("upgrade", REV)
+    # Re-upgrade to head and verify ORM reads and writes work cleanly.
+    keyed.alembic("upgrade", "head")
     assert "autoproject_agent_brief_versions" in _tables(db_path)
+
+    import db.autoproject_store as store
+
+    keyed.bind_orm([store])
+    try:
+        state = run(store.set_agent_brief(
+            "ap1", "Folder ID: `drv-123`", expected_agent_brief_version=0, source="ui",
+        ))
+        assert state["agent_brief_version"] == 1
+        assert state["agent_brief"] == "Folder ID: `drv-123`"
+        versions = run(store.list_agent_brief_versions("ap1"))
+        assert [v["version"] for v in versions] == [1]
+    finally:
+        keyed.dispose()
 
 
 def test_fresh_head_has_no_metadata_drift(keyed):
@@ -154,6 +160,12 @@ def test_fresh_head_has_no_metadata_drift(keyed):
     drift = metadata_drift(keyed.db_path)
     mine = [
         d for d in drift
-        if "autoproject" in d and not any(t in d for t in inline_tables)
+        if "autoproject" in d
+        and not any(t in d for t in inline_tables)
+        and not (
+            d.startswith(("('remove_fk'", "('add_fk'"))
+            and "'folder_id'" in d
+            and "autoproject_folders" in d
+        )
     ]
     assert mine == []

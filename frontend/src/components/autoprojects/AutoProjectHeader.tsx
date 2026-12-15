@@ -42,8 +42,18 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { Archive, ArchiveRestore, ArrowDown, ArrowUp, ChevronDown, Pencil, Trash2 } from 'lucide-react'
+import { Link, useNavigate } from 'react-router-dom'
+import {
+  Archive,
+  ArchiveRestore,
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  Folder,
+  FolderInput,
+  Pencil,
+  Trash2,
+} from 'lucide-react'
 import {
   archiveAutoProject,
   deleteAutoProject,
@@ -53,9 +63,11 @@ import {
 } from '../../api/autoprojectsApi'
 import { apiErrorCode } from '../../api/request'
 import type { AutoProject } from '../../api/types'
-import { autoprojectsListPath } from '../../utils/autoprojectsRoute'
+import { useAutoProjectFolders } from '../../hooks/useAutoProjectFolders'
+import { autoprojectFolderPath, autoprojectsListPath } from '../../utils/autoprojectsRoute'
 import { errorMessage } from '../../utils/errorMessage'
 import { DocConfirmDialog } from '../docs/DocConfirmDialog'
+import { FolderPickerDialog } from './AutoProjectFolderDialogs'
 import { AutoProjectNotice } from './AutoProjectNotice'
 import './AutoProjectHeader.css'
 
@@ -144,6 +156,11 @@ export function AutoProjectHeader({ autoproject, onAutoProjectDetail, jump }: Au
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+
+  const [moveOpen, setMoveOpen] = useState(false)
+  const [moving, setMoving] = useState(false)
+  const [moveError, setMoveError] = useState<string | null>(null)
+  const { folders } = useAutoProjectFolders({ enabled: moveOpen })
 
   useEffect(() => {
     if (!notice || notice.tone !== 'status') return
@@ -333,6 +350,29 @@ export function AutoProjectHeader({ autoproject, onAutoProjectDetail, jump }: Au
     }
   }, [leaveDeleted, autoproject.id])
 
+  const openMove = useCallback(() => {
+    setMenuOpen(false)
+    setMoveError(null)
+    setMoveOpen(true)
+  }, [])
+
+  const confirmMove = useCallback(
+    async (folderId: string | null) => {
+      setMoving(true)
+      setMoveError(null)
+      try {
+        const updated = await updateAutoProject(autoproject.id, { folder_id: folderId })
+        onAutoProjectDetail(updated)
+        setMoveOpen(false)
+      } catch (err) {
+        setMoveError(errorMessage(err, 'The AutoProject could not be moved.'))
+      } finally {
+        setMoving(false)
+      }
+    },
+    [autoproject.id, onAutoProjectDetail],
+  )
+
   // --- Keys -------------------------------------------------------------------
 
   // While the menu is open: single-key shortcuts (mirror the hint letters)
@@ -354,6 +394,7 @@ export function AutoProjectHeader({ autoproject, onAutoProjectDetail, jump }: Au
       if (e.metaKey || e.ctrlKey || e.altKey) return
       const key = e.key.toLowerCase()
       if (key === 'r') { e.preventDefault(); startRename() }
+      else if (key === 'm') { e.preventDefault(); openMove() }
       else if (key === 'a' && canArchive && !archiving) { e.preventDefault(); void runArchive('archive') }
       else if (key === 'u' && autoproject.archived && !archiving) { e.preventDefault(); void runArchive('unarchive') }
       else if (key === 'd') { e.preventDefault(); openDelete() }
@@ -374,9 +415,12 @@ export function AutoProjectHeader({ autoproject, onAutoProjectDetail, jump }: Au
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [menuOpen, canArchive, archiving, autoproject.archived, startRename, runArchive, openDelete, menuItems])
+  }, [menuOpen, canArchive, archiving, autoproject.archived, startRename, openMove, runArchive, openDelete, menuItems])
 
   const titleLength = renameValue.length
+  const folderPath = autoproject.folder_path ?? []
+  const containingFolder = folderPath.length > 0 ? folderPath[folderPath.length - 1] : null
+  const folderTooltip = folderPath.map((c) => c.name).join(' / ')
 
   return (
     <header className="autoproject-header">
@@ -453,6 +497,11 @@ export function AutoProjectHeader({ autoproject, onAutoProjectDetail, jump }: Au
                 <span>Rename</span>
                 <span className="autoproject-header-menu-key">R</span>
               </button>
+              <button type="button" className="autoproject-header-menu-item" role="menuitem" tabIndex={-1} onClick={openMove}>
+                <FolderInput size={16} className="autoproject-header-menu-icon" aria-hidden="true" />
+                <span>Move to folder</span>
+                <span className="autoproject-header-menu-key">M</span>
+              </button>
               {autoproject.archived ? (
                 <button
                   type="button"
@@ -502,6 +551,17 @@ export function AutoProjectHeader({ autoproject, onAutoProjectDetail, jump }: Au
           )}
         </div>
 
+        {containingFolder && (
+          <Link
+            to={autoprojectFolderPath(containingFolder.id)}
+            className="autoproject-header-folder-chip"
+            title={folderTooltip}
+          >
+            <Folder size={12} strokeWidth={2.25} aria-hidden="true" />
+            <span>{containingFolder.name}</span>
+          </Link>
+        )}
+
         {autoproject.archived && <span className="autoproject-header-chip">Archived</span>}
 
         {jump && !renaming && (
@@ -539,6 +599,17 @@ export function AutoProjectHeader({ autoproject, onAutoProjectDetail, jump }: Au
           <AutoProjectNotice message={notice.text} onDismiss={() => setNotice(null)} />
         </div>
       )}
+
+      <FolderPickerDialog
+        isOpen={moveOpen}
+        title={`Move "${autoproject.title}"`}
+        folders={folders}
+        currentFolderId={autoproject.folder_id ?? null}
+        busy={moving}
+        error={moveError}
+        onSelect={(destId) => void confirmMove(destId)}
+        onClose={() => setMoveOpen(false)}
+      />
 
       <DocConfirmDialog
         isOpen={deleteOpen}

@@ -65,6 +65,9 @@ vi.mock('../hooks/useDocs', () => ({
 }));
 vi.mock('../hooks/useTables', () => ({ useTables: mocks.useTables }));
 vi.mock('../hooks/useAutoProjects', () => ({ useAutoProjects: mocks.useAutoProjects }));
+vi.mock('../hooks/useAutoProjectFolders', () => ({
+  useAutoProjectFolders: () => ({ folders: [], loading: false, error: null, refresh: vi.fn() }),
+}));
 vi.mock('../hooks/useFlipListAnimation', () => ({
   useFlipListAnimation: () => ({ current: null }),
 }));
@@ -134,7 +137,7 @@ function serveTables() {
 }
 
 const AP_ROW: AutoProjectListRow = {
-  id: 'ap1', title: 'Market study', archived: false, last_activity_at: '2026-11-10T10:00:00',
+  id: 'ap1', title: 'Market study', folder_id: null, archived: false, last_activity_at: '2026-11-10T10:00:00',
   active_run: null, unread: false, event_seq: 1, unread_seq: 0, read_seq: 0,
 };
 

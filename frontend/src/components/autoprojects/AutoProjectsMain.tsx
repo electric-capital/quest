@@ -18,9 +18,11 @@ export function AutoProjectsMain({ route, enabled }: { route: AutoProjectsRoute;
   if (!enabled) return <AutoProjectsGateClosed />
   switch (route.kind) {
     case 'list':
-      return <AutoProjectsListView archived={route.archived} />
+      return <AutoProjectsListView archived={route.archived} folderId={null} />
+    case 'folder':
+      return <AutoProjectsListView archived={false} folderId={route.folderId} />
     case 'new':
-      return <NewAutoProjectPage />
+      return <NewAutoProjectPage initialFolderId={route.folderId} />
     case 'page':
     case 'run':
       return (

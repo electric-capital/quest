@@ -16,9 +16,10 @@
  */
 
 import { useMemo } from 'react';
-import { ListChecks, LoaderCircle } from 'lucide-react';
-import type { AutoProjectListRow } from '../../api/types';
+import { Folder, ListChecks, LoaderCircle, Pin } from 'lucide-react';
+import type { AutoProjectFolder, AutoProjectListRow } from '../../api/types';
 import { useAutoProjectUnread } from '../../hooks/useAutoProjectUnread';
+import { derivePinnedFolders, formatFolderPathLabel } from '../../utils/autoprojectFolders';
 import { deriveSidebarAutoProjectItems, SIDEBAR_AUTOPROJECT_LIMIT } from '../../utils/sidebarAutoProjects';
 import { formatSidebarDocTime, formatSidebarDocTimeTitle } from '../../utils/sidebarDocs';
 import { ChevronRightIcon, PlusIcon } from './icons';
@@ -28,13 +29,18 @@ export const EMPTY_HINT = 'No AutoProjects yet';
 export interface AutoProjectsSectionProps {
   // The unarchived AutoProjects (useAutoProjects().autoprojects), in any order.
   autoprojects: AutoProjectListRow[];
+  // All user folders (useAutoProjectFolders().folders); pinned ones render as shortcuts.
+  folders?: AutoProjectFolder[];
   // The first load has not landed yet.
   loading: boolean;
   // useAutoProjects().error: the first load failed (no AutoProjects to show).
   error?: string | null;
   // The AutoProject whose page is showing (with or without a run open), so its row is highlighted.
   activeAutoProjectId: string | null;
+  // The folder whose listing is showing (/autoprojects/folders/<id>), if any.
+  activeFolderId?: string | null;
   onOpenAutoProject: (id: string) => void;
+  onOpenFolder?: (id: string) => void;
   // The unarchived AutoProjects list (the header and "Show all").
   onOpenAll: () => void;
   onOpenArchived: () => void;
@@ -101,10 +107,13 @@ function AutoProjectRow({
 
 export function AutoProjectsSection({
   autoprojects,
+  folders = [],
   loading,
   error = null,
   activeAutoProjectId,
+  activeFolderId = null,
   onOpenAutoProject,
+  onOpenFolder,
   onOpenAll,
   onOpenArchived,
   onNewAutoProject,
@@ -112,6 +121,7 @@ export function AutoProjectsSection({
   archivedActive = false,
 }: AutoProjectsSectionProps) {
   const items = useMemo(() => deriveSidebarAutoProjectItems(autoprojects), [autoprojects]);
+  const pinnedFolders = useMemo(() => derivePinnedFolders(folders), [folders]);
   // A failed load is not "no AutoProjects": no empty hint.
   const failed = !loading && Boolean(error) && autoprojects.length === 0;
 
@@ -141,6 +151,29 @@ export function AutoProjectsSection({
         </div>
       </div>
 
+      {pinnedFolders.map((folder) => {
+        const active = activeFolderId === folder.id;
+        const fullPath = formatFolderPathLabel(folders, folder.id) || folder.name;
+        return (
+          <button
+            key={folder.id}
+            type="button"
+            className={`conversation-item doc-row autoproject-folder-row${active ? ' active' : ''}`}
+            onClick={() => onOpenFolder?.(folder.id)}
+            title={fullPath}
+            aria-current={active ? 'page' : undefined}
+          >
+            <Folder size={14} className="doc-row-icon autoproject-folder-row-icon" aria-hidden="true" />
+            <span className="doc-row-title">{folder.name}</span>
+            <Pin size={11} className="autoproject-folder-pin-icon" aria-hidden="true" />
+          </button>
+        );
+      })}
+
+      {pinnedFolders.length > 0 && items.length > 0 && (
+        <div className="autoprojects-pinned-divider" role="separator" />
+      )}
+
       {items.map((autoproject) => (
         <AutoProjectRow
           key={autoproject.id}
@@ -155,7 +188,7 @@ export function AutoProjectsSection({
       {failed ? (
         <div className="sidebar-empty">Couldn't load AutoProjects</div>
       ) : (
-        !loading && autoprojects.length === 0 && (
+        !loading && autoprojects.length === 0 && pinnedFolders.length === 0 && (
           <div className="sidebar-empty">{EMPTY_HINT}</div>
         )
       )}

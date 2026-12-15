@@ -19,7 +19,7 @@ The caller contract of [AutoProjects](../architecture/autoprojects.md): the HTTP
 ## Conventions
 
 - **Auth and gate.** Every route authenticates with `get_current_user_cookie_or_apikey_checked` and checks the gate first: 403 `autoprojects_disabled` while the `autoprojects` gate is closed for the user, before any DB work. FastAPI's 422 for an ill-typed body or query parameter comes before it; every integer a route takes (a seq, a version, a limit) has an upper bound, so an oversized value is a 422 as well.
-- **Ownership.** Every `/autoprojects/{id}...` route resolves the AutoProject with `require_autoproject_for_route()`: 404 `autoproject_not_found` with the same body for a missing AutoProject and for one owned by someone else. A run of another AutoProject is 404 `autoproject_run_not_found`; a question that is missing, of another kind, another user's or another AutoProject's is 404 `question_not_found`, all with one body.
+- **Ownership.** Every `/autoprojects/{id}...` route resolves the AutoProject with `require_autoproject_for_route()`: 404 `autoproject_not_found` with the same body for a missing AutoProject and for one owned by someone else. Folder routes use `require_folder_for_route()` with 404 `autoproject_folder_not_found` the same way. A run of another AutoProject is 404 `autoproject_run_not_found`; a question that is missing, of another kind, another user's or another AutoProject's is 404 `question_not_found`, all with one body.
 - **Errors.** Every refusal is an `AutoProjectStoreError` with a stable `code`, sent as `{"detail": {"error": code, "message", ...details}}`. `_STATUS_BY_CODE` in `chat/autoprojects/http.py` maps the non-400 codes; every validation code is a 400. The details are what a client needs to recover without another call: `current` (the brief state) on 409 `stale_brief`, `active_run` (`{id, seq, status}`) on 409 `autoproject_run_active`, `cap` and `actual` on the size refusals.
 - **Archived AutoProjects** stay readable: every read route and the file routes accept them; only a new run is refused (409 `autoproject_archived`).
 
@@ -27,8 +27,9 @@ The caller contract of [AutoProjects](../architecture/autoprojects.md): the HTTP
 
 The builders in `chat/autoprojects/views.py` define every shape (their docstrings list the fields); the frontend types are `AutoProject`, `AutoProjectRun` and their neighbours in `frontend/src/api/types.ts`. What the field lists do not say:
 
-- **List row** (`autoproject_list_row()`): `active_run` and the unread seqs, so the sidebar shows the working, "Needs you" and unread marks without a detail fetch.
-- **Detail** (`build_autoproject_detail()`): carries the whole brief, so a brief edit needs no second read. `brief_source` / `brief_run_seq` name the current version's writer (`run_seq` is null once that run was deleted), so the UI can say "Updated by run N" or "Edited by you".
+- **List row** (`autoproject_list_row()`): `folder_id`, `active_run` and the unread seqs, so the sidebar and folder views filter and show status marks without a detail fetch.
+- **Detail** (`build_autoproject_detail()`): carries `folder_id`, `folder_path` (ancestor chain from root down to the containing folder) and the whole brief, so a brief edit needs no second read. `brief_source` / `brief_run_seq` name the current version's writer (`run_seq` is null once that run was deleted), so the UI can say "Updated by run N" or "Edited by you".
+- **Folder view** (`folder_view()` / `build_folder_detail()`): metadata, `pinned` / `pinned_at`, direct `subfolder_count` and active `autoproject_count` (plus `ancestors` on create, read and PATCH).
 - **Runs page** (`build_runs_page()`): newest first, keyset-paged by `before_seq`, with `next_before_seq` null on the last page. A run view carries its questions (oldest first) and, for an active run, its open approval and connect cards as the transcript rows the conversation detail holds, so the page renders them with the chat's card components. An active run's `summary`, `result` and `notes` are null even when a `brief_conflict` saved a pending entry.
 - **Question view** (`question_view()` in `chat/autoprojects/questions.py`): `status` is `pending`, `answered` or `cancelled`.
 
@@ -36,8 +37,9 @@ The builders in `chat/autoprojects/views.py` define every shape (their docstring
 
 The full list with bodies and refusals is the `chat/autoprojects/routes.py` module docstring. Rules a caller cannot read off the signatures:
 
-- **POST `/autoprojects`** (201, detail). The title is the body's `title`, else cut from `prompt` (the New AutoProject composer's first message, used only to name the AutoProject and not stored), else a default; only an explicit title clears `title_is_default`. A default model unticked for private conversations is 400 `model_not_allowed`. 409 `autoprojects_cap_reached` past `MAX_ACTIVE_AUTOPROJECTS_PER_USER` unarchived AutoProjects.
-- **PATCH `/autoprojects/{id}`**. Only the fields present are applied; null clears `model` / `thinking_effort`, a null `title` is 400 `invalid_title`. Any title set here clears `title_is_default`, so a run can change the title afterwards only through a `rename_autoproject` card ([AutoProjects -- Title](../architecture/autoprojects.md#title)).
+- **POST `/autoprojects`** (201, detail). The title is the body's `title`, else cut from `prompt` (the New AutoProject composer's first message, used only to name the AutoProject and not stored), else a default; only an explicit title clears `title_is_default`. Optional `folder_id` places the AutoProject in an owned folder (404 `autoproject_folder_not_found`). A default model unticked for private conversations is 400 `model_not_allowed`. 409 `autoprojects_cap_reached` past `MAX_ACTIVE_AUTOPROJECTS_PER_USER` unarchived AutoProjects.
+- **PATCH `/autoprojects/{id}`**. Only the fields present are applied; null clears `model` / `thinking_effort` / `folder_id`, a null `title` is 400 `invalid_title`. Any title set here clears `title_is_default`, so a run can change the title afterwards only through a `rename_autoproject` card ([AutoProjects -- Title](../architecture/autoprojects.md#title)).
+- **GET `/autoprojects/folders`**, **POST `/autoprojects/folders`** (201), **GET `/autoprojects/folders/{folder_id}`**, **PATCH `/autoprojects/folders/{folder_id}`**, **DELETE `/autoprojects/folders/{folder_id}`**. Folder CRUD registered ahead of `/autoprojects/{id}`: arbitrary nesting via `parent_id`, pin toggling via `pinned`, 400 `invalid_folder_name` / `folder_cycle`, 404 `autoproject_folder_not_found`, 409 `autoproject_folders_cap_reached`. Delete reparents direct subfolders and AutoProjects to `parent_id` and returns `{success, parent_id}`. All folder mutations publish `autoproject_list_changed` (and `autoproject_changed` for AutoProjects reparented by a delete).
 - **PUT `/autoprojects/{id}/brief`** `{brief, expected_brief_version}`. Allowed while a run is active (the run's own write then gets `brief_conflict`). 409 `stale_brief` with `current` when the version moved.
 - **POST `/autoprojects/{id}/brief/versions/{version}/restore`** `{expected_brief_version}`. Writes the stored text as a new version with source `restore:<version>`, through the same token as an edit; 404 `brief_version_not_found` for a pruned or never-written version.
 - **PUT `/autoprojects/{id}/agent-brief`** / **`/agent-brief/versions`** / **`/agent-brief/versions/{version}/restore`**. Mirror the brief routes for the agent-facing brief (`agent_brief`, `expected_agent_brief_version`, 409 `stale_agent_brief`, 404 `agent_brief_version_not_found`).
@@ -76,7 +78,7 @@ A conversation whose send failed or went unconfirmed is spent, since the server 
 
 ## SPA Routes
 
-`serve_spa_autoprojects` in `quest.py` serves the SPA for `/autoprojects`, `/autoprojects/new`, `/autoprojects/<id>` and `/autoprojects/<id>/runs/<conversation id>` ([AutoProjects Frontend -- Routes](../architecture/autoprojects-frontend.md#routes)).
+`serve_spa_autoprojects` in `quest.py` serves the SPA for `/autoprojects`, `/autoprojects/folders/<folder id>`, `/autoprojects/new`, `/autoprojects/<id>` and `/autoprojects/<id>/runs/<conversation id>` ([AutoProjects Frontend -- Routes](../architecture/autoprojects-frontend.md#routes)).
 
 ## Design Decisions
 

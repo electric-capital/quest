@@ -21,7 +21,9 @@
 import { API_BASE_URL } from './config';
 import { ApiClientError, apiDelete, apiErrorDetail, apiGet, apiPatch, apiPost, apiPut } from './request';
 import type {
+  CreateAutoProjectFolderRequest,
   CreateAutoProjectRequest,
+  ListAutoProjectFoldersResponse,
   ListAutoProjectsResponse,
   AutoProject,
   AutoProjectActiveRun,
@@ -29,9 +31,11 @@ import type {
   AutoProjectBriefState,
   AutoProjectBriefVersion,
   AutoProjectBriefVersionDetail,
+  AutoProjectFolderDetail,
   AutoProjectQuestion,
   AutoProjectReadState,
   AutoProjectRunsPage,
+  UpdateAutoProjectFolderRequest,
   UpdateAutoProjectRequest,
 } from './types';
 
@@ -47,6 +51,7 @@ export const AUTOPROJECT_RUNS_MAX_PAGE_SIZE = 100;
 // Hand-mirrored caps of chat/autoprojects/constants.py, for the editors' counters.
 // The server enforces them; keep these in step when one changes there.
 export const AUTOPROJECT_TITLE_MAX_CHARS = 120;
+export const AUTOPROJECT_FOLDER_NAME_MAX_CHARS = 120;
 export const AUTOPROJECT_BRIEF_MAX_CHARS = 12000;
 export const AUTOPROJECT_AGENT_BRIEF_MAX_CHARS = 12000;
 
@@ -58,6 +63,50 @@ export function autoprojectsEndpoint(): string {
 /** `/app/api/autoprojects/{id}` (read, PATCH, delete; the base of every AutoProject route). */
 export function autoprojectEndpoint(id: string): string {
   return `${autoprojectsEndpoint()}/${encodeURIComponent(id)}`;
+}
+
+/** `/app/api/autoprojects/folders` (list + create). */
+export function autoprojectFoldersEndpoint(): string {
+  return `${autoprojectsEndpoint()}/folders`;
+}
+
+/** `/app/api/autoprojects/folders/{id}` (read, PATCH, delete). */
+export function autoprojectFolderEndpoint(id: string): string {
+  return `${autoprojectFoldersEndpoint()}/${encodeURIComponent(id)}`;
+}
+
+// --- Folders ---------------------------------------------------------------
+
+/** All AutoProject folders owned by the user (flat list; build tree client-side). */
+export function listAutoProjectFolders(): Promise<ListAutoProjectFoldersResponse> {
+  return apiGet(autoprojectFoldersEndpoint());
+}
+
+/** One folder with its ancestor breadcrumbs. 404 `autoproject_folder_not_found`. */
+export function getAutoProjectFolder(id: string): Promise<AutoProjectFolderDetail> {
+  return apiGet(autoprojectFolderEndpoint(id));
+}
+
+/** Create a folder (201). Rejects 400 `invalid_folder_name`, 404 parent, 409 cap. */
+export function createAutoProjectFolder(
+  body: CreateAutoProjectFolderRequest,
+): Promise<AutoProjectFolderDetail> {
+  return apiPost(autoprojectFoldersEndpoint(), { body });
+}
+
+/** Rename, move, or pin/unpin a folder. Rejects 400 `invalid_folder_name` / `folder_cycle`. */
+export function updateAutoProjectFolder(
+  id: string,
+  body: UpdateAutoProjectFolderRequest,
+): Promise<AutoProjectFolderDetail> {
+  return apiPatch(autoprojectFolderEndpoint(id), { body });
+}
+
+/** Delete a folder (moves direct subfolders and AutoProjects up to its parent). */
+export function deleteAutoProjectFolder(
+  id: string,
+): Promise<{ success: boolean; parent_id: string | null }> {
+  return apiDelete(autoprojectFolderEndpoint(id));
 }
 
 // --- AutoProjects -----------------------------------------------------------------

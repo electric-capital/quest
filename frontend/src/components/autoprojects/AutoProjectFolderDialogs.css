@@ -1,0 +1,130 @@
+/* Shared dialogs for AutoProject folders: create/rename name prompt and
+ * hierarchical folder picker (used by AutoProjectsListView, AutoProjectHeader
+ * and NewAutoProjectPage). Built on top of DocConfirmDialog. */
+
+.ap-folder-name-context {
+  margin: 0 0 0.65rem;
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+}
+
+.ap-folder-name-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.ap-folder-name-label {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.ap-folder-name-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 2.375rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background-color: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.9375rem;
+}
+
+.ap-folder-name-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  border-color: transparent;
+}
+
+.ap-folder-name-count {
+  align-self: flex-end;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.ap-folder-name-count.at-cap {
+  color: var(--accent-text);
+}
+
+.ap-folder-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  max-height: 18rem;
+  overflow-y: auto;
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background-color: var(--surface);
+}
+
+.ap-folder-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-width: 0;
+  padding: 0.5rem 0.65rem;
+  border: none;
+  border-radius: 7px;
+  background: none;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.875rem;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s, color 0.12s;
+}
+
+.ap-folder-picker-row:hover:not(:disabled) {
+  background-color: var(--hover);
+}
+
+.ap-folder-picker-row.selected {
+  background-color: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 500;
+}
+
+.ap-folder-picker-row:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ap-folder-picker-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.ap-folder-picker-icon {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.ap-folder-picker-row.selected .ap-folder-picker-icon {
+  color: var(--accent-text);
+}
+
+.ap-folder-picker-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ap-folder-picker-tag {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.ap-folder-picker-empty {
+  margin: 0.5rem 0 0;
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+}

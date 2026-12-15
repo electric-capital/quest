@@ -9,10 +9,14 @@ import type { AutoProjectsRoute } from '../../utils/autoprojectsRoute';
 import { AutoProjectsMain } from './AutoProjectsMain';
 
 vi.mock('./AutoProjectsListView', () => ({
-  AutoProjectsListView: ({ archived }: { archived: boolean }) => <div data-testid="view">list:{String(archived)}</div>,
+  AutoProjectsListView: ({ archived, folderId }: { archived: boolean; folderId?: string | null }) => (
+    <div data-testid="view">list:{String(archived)}:{folderId ?? '-'}</div>
+  ),
 }));
 vi.mock('./NewAutoProjectPage', () => ({
-  NewAutoProjectPage: () => <div data-testid="view">new</div>,
+  NewAutoProjectPage: ({ initialFolderId }: { initialFolderId?: string | null }) => (
+    <div data-testid="view">new:{initialFolderId ?? '-'}</div>
+  ),
 }));
 vi.mock('./AutoProjectPage', () => ({
   AutoProjectPage: ({ autoprojectId, runConversationId }: { autoprojectId: string; runConversationId: string | null }) => (
@@ -21,9 +25,11 @@ vi.mock('./AutoProjectPage', () => ({
 }));
 
 const ROUTES: [string, AutoProjectsRoute, string][] = [
-  ['the list', { kind: 'list', archived: false }, 'list:false'],
-  ['the archive', { kind: 'list', archived: true }, 'list:true'],
-  ['New AutoProject', { kind: 'new' }, 'new'],
+  ['the list', { kind: 'list', archived: false }, 'list:false:-'],
+  ['the archive', { kind: 'list', archived: true }, 'list:true:-'],
+  ['a folder', { kind: 'folder', folderId: 'f1' }, 'list:false:f1'],
+  ['New AutoProject', { kind: 'new', folderId: null }, 'new:-'],
+  ['New AutoProject in folder', { kind: 'new', folderId: 'f1' }, 'new:f1'],
   ['an AutoProject page', { kind: 'page', autoprojectId: 'ap1' }, 'page:ap1:-'],
   ['a run view', { kind: 'run', autoprojectId: 'ap1', conversationId: 'c9' }, 'page:ap1:c9'],
 ];

@@ -30,6 +30,10 @@ vi.mock('../../hooks/useAutoProjects', () => ({
   },
 }));
 
+vi.mock('../../hooks/useAutoProjectFolders', () => ({
+  useAutoProjectFolders: () => ({ folders: [], loading: false, error: null, refresh: vi.fn() }),
+}));
+
 vi.mock('../../api/autoprojectsApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/autoprojectsApi')>()),
   archiveAutoProject: mocks.archiveAutoProject,
@@ -43,6 +47,7 @@ function row(title: string, overrides: Partial<AutoProjectListRow> = {}): AutoPr
   return {
     id: `list-ap-${nextId}`,
     title,
+    folder_id: null,
     archived: false,
     last_activity_at: '2026-11-10T10:00:00',
     active_run: null,
