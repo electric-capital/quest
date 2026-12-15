@@ -1,0 +1,28 @@
+{
+  "name": "StagingQuest",
+  "short_name": "StagingQuest",
+  "description": "AI-powered assistant (staging)",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f5f5f7",
+  "theme_color": "#eab308",
+  "icons": [
+    {
+      "src": "/icon-192-staging.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-512-staging.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-512-staging.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

@@ -116,6 +116,66 @@ class TestCapabilityFlags:
         monkeypatch.setenv("QUEST_ENV", "dev")  # legacy alias canonicalizes
         assert environment.image_suffix() == "local"
 
+    def test_static_brand_asset_maps_staging_variants(self, monkeypatch):
+        assets = {
+            "favicon.svg": "favicon-staging.svg",
+            "apple-touch-icon.png": "apple-touch-icon-staging.png",
+            "icon-192.png": "icon-192-staging.png",
+            "icon-512.png": "icon-512-staging.png",
+            "manifest.webmanifest": "manifest-staging.webmanifest",
+        }
+        for filename, staging_name in assets.items():
+            assert environment.is_mode_brand_asset(filename) is True
+            monkeypatch.setenv("QUEST_ENV", "staging")
+            assert environment.static_brand_asset(filename) == staging_name
+            for env in ("local", "prod"):
+                monkeypatch.setenv("QUEST_ENV", env)
+                assert environment.static_brand_asset(filename) == filename
+
+        assert environment.is_mode_brand_asset("other.txt") is False
+        monkeypatch.setenv("QUEST_ENV", "staging")
+        assert environment.static_brand_asset("other.txt") == "other.txt"
+
+
+class TestServeChatStaticBrandAssets:
+    def test_staging_serves_staging_brand_assets(self, monkeypatch, tmp_path):
+        import quest as quest_mod
+
+        (tmp_path / "favicon.svg").write_text("<svg>prod</svg>")
+        (tmp_path / "favicon-staging.svg").write_text("<svg>staging</svg>")
+        (tmp_path / "manifest.webmanifest").write_text('{"name":"Quest"}')
+        (tmp_path / "manifest-staging.webmanifest").write_text('{"name":"StagingQuest"}')
+        (tmp_path / "robots.txt").write_text("User-agent: *")
+        monkeypatch.setattr(quest_mod, "FRONTEND_BUILD_DIR", tmp_path)
+
+        monkeypatch.setenv("QUEST_ENV", "staging")
+        res = _run(quest_mod.serve_chat_static("favicon.svg"))
+        assert Path(res.path) == tmp_path / "favicon-staging.svg"
+        assert res.headers.get("cache-control") == "no-cache"
+
+        manifest_res = _run(quest_mod.serve_chat_static("manifest.webmanifest"))
+        assert Path(manifest_res.path) == tmp_path / "manifest-staging.webmanifest"
+        assert manifest_res.headers.get("cache-control") == "no-cache"
+
+        other_res = _run(quest_mod.serve_chat_static("robots.txt"))
+        assert Path(other_res.path) == tmp_path / "robots.txt"
+        assert "cache-control" not in other_res.headers
+
+        monkeypatch.setenv("QUEST_ENV", "prod")
+        prod_res = _run(quest_mod.serve_chat_static("favicon.svg"))
+        assert Path(prod_res.path) == tmp_path / "favicon.svg"
+        assert prod_res.headers.get("cache-control") == "no-cache"
+
+    def test_staging_falls_back_when_variant_missing(self, monkeypatch, tmp_path):
+        import quest as quest_mod
+
+        (tmp_path / "favicon.svg").write_text("<svg>prod</svg>")
+        monkeypatch.setattr(quest_mod, "FRONTEND_BUILD_DIR", tmp_path)
+        monkeypatch.setenv("QUEST_ENV", "staging")
+
+        res = _run(quest_mod.serve_chat_static("favicon.svg"))
+        assert Path(res.path) == tmp_path / "favicon.svg"
+
 
 # ---------------------------------------------------------------------------
 # check_user_allowed integration (domain bypass keyed off the environment)

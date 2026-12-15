@@ -79,7 +79,7 @@ The `auth` logger namespace is configured at INFO level by the unified logging c
 
 ## Session Cookies
 
-`COOKIE_NAME` in `auth/config.py` comes from `environment.cookie_name()` in `config/environment.py`, so local, staging and prod sessions never collide in one browser (for example the same hostname on different ports); the per-mode names and the rule for the `Secure` attribute (`cookie_secure()`: staging, or an `https://` `app_base_url`) are in [Run Modes](run-modes.md). The unauthenticated `GET /app/api/config` reports the run mode as `quest_env`, which the frontend uses for its local-mode app name.
+`COOKIE_NAME` in `auth/config.py` comes from `environment.cookie_name()` in `config/environment.py`, so local, staging and prod sessions never collide in one browser (for example the same hostname on different ports); the per-mode names and the rule for the `Secure` attribute (`cookie_secure()`: staging, or an `https://` `app_base_url`) are in [Run Modes](run-modes.md). The unauthenticated `GET /app/api/config` reports the run mode as `quest_env`, which the frontend uses for its per-mode app name.
 
 Every session cookie is issued by `set_session_cookie()` or `set_impersonation_cookie()` in `auth/session.py` and verified by `get_user_from_cookie()` there (its docstring lists the strict type checks). The payload carries `COOKIE_VERSION` (bumping it signs everyone out), the user id, the account's session epoch (`e`), and optionally the password fingerprint (`pw`, see Session binding above) and the impersonation fields (`imp`, `ie`, see below).
 

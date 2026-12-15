@@ -97,11 +97,6 @@ function AppContent() {
     setActiveProjectId(urlProjectId)
   }, [params.conversationId, params.projectId, setActiveConversationId, setActiveProjectId])
 
-  // Set the browser tab title (overrides the static <title> from index.html)
-  useEffect(() => {
-    document.title = appName;
-  }, [appName]);
-
   // Auto-open settings for new users who haven't connected any services.
   // Desktop only: on mobile the full-screen settings takeover would hijack
   // the first view, so new users find Data Connections on their own.

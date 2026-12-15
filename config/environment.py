@@ -113,3 +113,30 @@ def cookie_secure() -> bool:
 def image_suffix() -> str:
     """Suffix for per-mode container image tags (quest-script-runner-*)."""
     return get_quest_env()
+
+
+# Root static brand/PWA filenames that staging overrides with yellow-and-gray
+# variants so staging tabs and installed PWAs stay visually distinct from prod.
+_STAGING_BRAND_ASSETS = {
+    "favicon.svg": "favicon-staging.svg",
+    "apple-touch-icon.png": "apple-touch-icon-staging.png",
+    "icon-192.png": "icon-192-staging.png",
+    "icon-512.png": "icon-512-staging.png",
+    "manifest.webmanifest": "manifest-staging.webmanifest",
+}
+
+
+def is_mode_brand_asset(filename: str) -> bool:
+    """True when ``filename`` has a mode-specific variant served at root."""
+    return filename in _STAGING_BRAND_ASSETS
+
+
+def static_brand_asset(filename: str) -> str:
+    """Resolve a root brand/PWA filename to its active run-mode variant.
+
+    Staging serves yellow-and-gray icons and a staging web manifest; local
+    and prod serve the default files unchanged.
+    """
+    if is_staging():
+        return _STAGING_BRAND_ASSETS.get(filename, filename)
+    return filename

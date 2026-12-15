@@ -38,6 +38,7 @@ logger = logging.getLogger("quest")
 
 # Configuration
 PROJECT_ROOT = Path(__file__).parent
+from config import environment
 from config.paths import DATA_DIR, migrate_legacy_database_file
 # Instruction text aggregation (moved to api/instructions.py)
 from api.instructions import get_instructions_content
@@ -770,13 +771,27 @@ async def serve_spa_set_password():
     resets; the one-time token rides in the URL fragment)."""
     return FileResponse(FRONTEND_BUILD_DIR / "index.html")
 
-# Serve other static files (vite.svg, etc.)
+# Serve other static files (favicon.svg, PWA icons, manifest.webmanifest, etc.)
 @app.get("/{filename}")
 async def serve_chat_static(filename: str):
-    """Serve static files from chat app root."""
-    file_path = FRONTEND_BUILD_DIR / filename
+    """Serve static files from chat app root.
+
+    Mode-specific brand/PWA files resolve via ``environment.static_brand_asset``
+    (e.g. staging serves the yellow-and-gray icon variants and staging web
+    manifest) with ``Cache-Control: no-cache`` so browsers revalidate if a
+    host switches modes or updates its icon.
+    """
+    resolved = environment.static_brand_asset(filename)
+    file_path = FRONTEND_BUILD_DIR / resolved
+    if not (file_path.exists() and file_path.is_file()) and resolved != filename:
+        file_path = FRONTEND_BUILD_DIR / filename
     if file_path.exists() and file_path.is_file():
-        return FileResponse(file_path)
+        headers = (
+            {"Cache-Control": "no-cache"}
+            if environment.is_mode_brand_asset(filename)
+            else None
+        )
+        return FileResponse(file_path, headers=headers)
     raise HTTPException(status_code=404)
 
 

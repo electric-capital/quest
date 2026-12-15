@@ -2,7 +2,7 @@
 
 ## Overview
 
-Quest runs in one of three modes, selected by the `QUEST_ENV` environment variable (set by `run.py`): `local`, `staging`, and `prod`. The legacy value `dev` is accepted as an alias for `local`. All mode resolution and mode-dependent behavior flags live in `config/environment.py`; feature code calls its semantic helpers (`allow_dev_login()`, `enforce_domain()`, `cookie_name()`, `cookie_secure()`, `image_suffix()`) instead of comparing mode strings, so every behavioral difference between modes is auditable in one file.
+Quest runs in one of three modes, selected by the `QUEST_ENV` environment variable (set by `run.py`): `local`, `staging`, and `prod`. The legacy value `dev` is accepted as an alias for `local`. All mode resolution and mode-dependent behavior flags live in `config/environment.py`; feature code calls its semantic helpers (`allow_dev_login()`, `enforce_domain()`, `cookie_name()`, `cookie_secure()`, `image_suffix()`, `static_brand_asset()`) instead of comparing mode strings, so every behavioral difference between modes is auditable in one file.
 
 ## Mode Matrix
 
@@ -18,6 +18,7 @@ Quest runs in one of three modes, selected by the `QUEST_ENV` environment variab
 | Container images | `quest-script-runner-local`; build failures non-fatal | `-staging` suffix, required | `-prod` suffix, required |
 | Missing credentials | degrade gracefully (see below) | fail like prod | HTTP 500s on affected features |
 | Log level | DEBUG for `chat`/`auth`/`quest` | from `logging_config.json` | from `logging_config.json` |
+| Branding / icons | `DevQuest` app name; default icons | `StagingQuest` app name; staging icons & manifest (`static_brand_asset()`) | `Quest` app name; default icons |
 
 Unknown or unset `QUEST_ENV` values resolve to `prod` (the most restrictive mode).
 
@@ -66,6 +67,8 @@ Local mode must start and stay usable with no credentials:
 ## Staging Mode
 
 Staging behaves like prod -- domain restriction on, real credentials, persistent data dir -- with a distinct cookie name (`quest_session_staging`), so staging and prod sessions never collide in a shared browser, and an always-`Secure` session cookie. It is intended to be launched by deploy automation (`run.py --staging`). In prod and local mode the cookie is `Secure` exactly when the configured public URL (`app_base_url`, see [Production](../setup/production.md#serving-over-https)) is `https://`, so a plain-HTTP install still signs in (`cookie_secure()` in `config/environment.py`, read once at startup).
+
+To keep staging tabs and installed PWAs visually distinct from prod without a separate frontend build, `serve_chat_static()` in `quest.py` resolves root brand files through `static_brand_asset()` in `config/environment.py` (mapping the favicon, touch/PWA PNGs, and `manifest.webmanifest` to their `-staging` variants in `frontend/public/` with `Cache-Control: no-cache`), and `frontend/src/contexts/AppConfigContext.tsx` derives the `StagingQuest` app name, tab title, and Apple web-app title from `GET /app/api/config`.
 
 ## Prod Mode
 

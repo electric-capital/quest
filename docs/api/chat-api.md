@@ -450,7 +450,7 @@ System notifications (the inbox's Other tab) are served by `chat/notification_ro
 
 ### Unauthenticated Endpoints
 
-- **GET `/app/api/config`** -- Get environment config (`get_app_config()` in `chat/routes/user.py`). Returns `quest_env` (`get_quest_env()` in `config/environment.py`) among other fields. Frontend derives app name ("DevQuest" vs "Quest") from this.
+- **GET `/app/api/config`** -- Get environment config (`get_app_config()` in `chat/routes/user.py`). Returns `quest_env` (`get_quest_env()` in `config/environment.py`) among other fields. Frontend derives the per-mode app name (`AppConfigContext.tsx`) from this.
 - **GET `/app/api/version`** -- Release info of the running instance (`get_app_version()` in `chat/routes/user.py`): `git_hash` (HEAD commit, polled by the frontend to detect redeploys) plus `version`, `tag`, `released` (ISO date-time) and `commits_since_tag` from the nearest `v<semver>` release tag (`config/version.py`, all null/0 on an untagged checkout; see [Development Workflows -- Releases](../setup/development-workflows.md#releases)). Captured once at process startup; shown in Settings > About.
 - **GET `/auth/login-url`** -- Get Google OAuth login URL (`get_login_url()` in `auth/google_login.py`). Used by `SignInScreen.tsx`.
 
