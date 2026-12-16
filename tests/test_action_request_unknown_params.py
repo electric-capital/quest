@@ -88,6 +88,30 @@ def test_create_calendar_invite_rejects_unknown_field():
         })
 
 
+def test_respond_to_calendar_event_rejects_unknown_field():
+    from chat.action_request_types.respond_to_calendar_event import RespondToCalendarEventHandler
+
+    handler = RespondToCalendarEventHandler()
+    with pytest.raises(ValueError, match="Unknown parameter for respond_to_calendar_event"):
+        handler.validate_params({
+            "event_id": "evt1",
+            "expected_updated": "2026-01-01T10:00:00Z",
+            "response_status": "accepted",
+            "current_event": {"summary": "Team"},  # server-injected
+        })
+
+
+def test_delete_calendar_event_rejects_unknown_field():
+    from chat.action_request_types.delete_calendar_event import DeleteCalendarEventHandler
+
+    handler = DeleteCalendarEventHandler()
+    with pytest.raises(ValueError, match="Unknown parameter for delete_calendar_event"):
+        handler.validate_params({
+            "event_id": "evt1",
+            "current_event": {"summary": "Team"},  # server-injected
+        })
+
+
 def test_create_memory_rejects_unknown_field():
     from chat.action_request_types.create_memory import CreateMemoryHandler
 

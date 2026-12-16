@@ -790,7 +790,8 @@ per-run profile.
   automatically. Example:
   `requests.post(f"{{base_url}}/api/authed-get", headers=auth_headers, json={{"url": "https://pro-api.coingecko.com/api/v3/..."}})`
 - For the narrow set of read-shaped POST endpoints available via `authed_post`
-  (today only GCP `organizations:search` and Cloud Logging `entries:list`), POST
+  (Google Calendar `freeBusy`, GCP `organizations:search`, Cloud Logging
+  `entries:list`, and `:getIamPolicy`), POST
   to `{{base_url}}/api/authed-post` with a JSON body of `{{"url": "https://...", "body": {{...}}}}`
   (and optional `"headers": {{...}}`). Credentials are injected automatically.
   Example:
@@ -2097,8 +2098,8 @@ _register(SystemSkill(
 _register(SystemSkill(
     id="system:calendar",
     name="Google Calendar",
-    description="List calendars, events, free/busy via authed_get; writes via create_calendar_invite.",
-    when_to_load="Load when the user asks about their schedule, meetings, or calendar events.",
+    description="Calendars/events via authed_get; free/busy via authed_post; create, edit, RSVP, delete events via action requests.",
+    when_to_load="Load when the user asks about their schedule, meetings, availability/free-busy, or creating, editing, responding to (RSVP), or cancelling/deleting calendar events.",
     requires="google_services",
     content_builder=lambda base_url, _api_key: calendar_api.get_instructions(base_url),
 ))

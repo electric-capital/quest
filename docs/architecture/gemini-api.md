@@ -139,7 +139,7 @@ The core `_SERVICE_REGISTRY` entries are the roster. They come in four credentia
 
 An entry's `allowed_endpoints` regexes (compiled at registration) gate the request path; a miss is rejected with the allowed patterns. Every entry with per-user credentials declares one, as do no-auth hosts path-scoped to an API under a human-facing site: an allow-list pins the entry to read-only paths so a user credential can never reach a write verb. Service notes: [Airtable](../api/airtable-api.md), [GitHub](../../plugins/github/docs/github-api.md), [GCP](../api/gcp-api.md).
 
-Allow-listing is verb-scoped: GETs are checked against `allowed_endpoints`, POSTs against the independent `allowed_post_endpoints`, and a host without a POST list rejects every POST. Only GCP entries whose reads Google exposes as POST verbs declare one ([authed_post](#post-capable-sibling-authed_post)).
+Allow-listing is verb-scoped: GETs are checked against `allowed_endpoints`, POSTs against the independent `allowed_post_endpoints`, and a host without a POST list rejects every POST. Only entries whose reads an upstream exposes as POST verbs (Calendar `freeBusy` and three GCP hosts) declare one ([authed_post](#post-capable-sibling-authed_post)).
 
 ### Service Default Headers
 
@@ -161,7 +161,7 @@ Sandbox scripts reach the same handler through `POST /api/authed-get` (`authed_g
 
 ### POST-capable Sibling (`authed_post`)
 
-`authed_post` (`handle_authed_post()`; sandbox route `POST /api/authed-post`, `authed_post_endpoint()`, body `AuthedPostRequest`) serves the reads Google exposes only as POST verbs ([GCP API](../api/gcp-api.md)). It is not a general POST proxy: the path must match the host's `allowed_post_endpoints`, and write verbs appear on no POST list. It shares registry lookup, credential loading, 401 retry, header precedence, the size gate and `output_file` with `authed_get` through `_make_authed_request()`'s `method` / `json_body` parameters. The route is in `_BLOCKED_PROXY_PATHS` too.
+`authed_post` (`handle_authed_post()`; sandbox route `POST /api/authed-post`, `authed_post_endpoint()`, body `AuthedPostRequest`) serves the reads Google exposes only as POST verbs ([Calendar API](../api/calendar-api.md) `freeBusy` and [GCP API](../api/gcp-api.md)). It is not a general POST proxy: the path must match the host's `allowed_post_endpoints`, and write verbs appear on no POST list. It shares registry lookup, credential loading, 401 retry, header precedence, the size gate and `output_file` with `authed_get` through `_make_authed_request()`'s `method` / `json_body` parameters. The route is in `_BLOCKED_PROXY_PATHS` too.
 
 ### Script Tool-Call Bridge (`POST /api/tool-call`)
 

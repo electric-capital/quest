@@ -33,6 +33,8 @@ def _snippet(type_name: str, params: dict) -> str:
     ("create_memory", "Sent"),
     ("create_calendar_invite", "Created"),
     ("edit_calendar_event", "Updated"),
+    ("respond_to_calendar_event", "Responded"),
+    ("delete_calendar_event", "Deleted"),
     ("create_drive_folder", "Created"),
     ("update_drive_sharing", "Updated"),
     ("create_skill", "Created"),
@@ -65,6 +67,13 @@ def test_message_snippets(slack_plugin, twitter_plugin):
     assert _snippet("edit_calendar_event", {
         "event_id": "abc", "summary": "New", "current_event": {"summary": "Old"},
     }) == "Old"
+    assert _snippet("respond_to_calendar_event", {
+        "event_id": "abc", "response_status": "declined",
+        "current_event": {"summary": "Standup"},
+    }) == "Declined: Standup"
+    assert _snippet("delete_calendar_event", {
+        "event_id": "abc", "current_event": {"summary": "Standup"},
+    }) == "Standup"
 
 
 def test_drive_snippets_cover_multi_and_legacy_shapes():

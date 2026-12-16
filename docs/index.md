@@ -67,7 +67,7 @@
 | [api-client-usage.md](api/api-client-usage.md) | Frontend TypeScript API client: request helpers, types, error handling |
 | [admin-system-monitor-api.md](api/admin-system-monitor-api.md) | Admin System Reports endpoints: conversation, user, model, docs, tables, memories, skills, tool-call and usage reports, cost conventions |
 | [airtable-api.md](api/airtable-api.md) | Airtable read access via authed_get with a personal access token |
-| [calendar-api.md](api/calendar-api.md) | Google Calendar reads via authed_get and the create and edit event action requests |
+| [calendar-api.md](api/calendar-api.md) | Google Calendar reads (authed_get, authed_post freeBusy) and calendar write action requests |
 | [docs-api.md](api/docs-api.md) | Google Docs reads via authed_get and Drive, plus exporting a Doc into the workspace |
 | [drive-api.md](api/drive-api.md) | Google Drive reads, download and export tools, Save to Drive, upload and folder action requests |
 | [federal-register-api.md](api/federal-register-api.md) | Federal Register read access via authed_get, no credentials |

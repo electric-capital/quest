@@ -21,6 +21,8 @@ PER_SERVICE_TYPE_NAMES = [
     "github_set_issue_state",
     "create_calendar_invite",
     "edit_calendar_event",
+    "respond_to_calendar_event",
+    "delete_calendar_event",
     "upload_to_drive",
     "create_drive_folder",
     "update_drive_sharing",
@@ -132,7 +134,13 @@ def test_system_calendar_documents_invite():
     content = _skill_content("system:calendar")
     assert "create_calendar_invite" in content
     assert "edit_calendar_event" in content
+    assert "respond_to_calendar_event" in content
+    assert "delete_calendar_event" in content
     assert "expected_updated" in content
+    assert "freeBusy" in content
+    assert "add_google_meet" in content
+    assert "recurrence" in content
+    assert "send_updates" in content
 
 
 def test_system_gmail_documents_forward():
