@@ -174,11 +174,13 @@ _RAMP_READ_RESOURCES = (
 _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
     "pro-api.coingecko.com": {
         "name": "CoinGecko Pro",
+        "owner": "coingecko",
         "load_credentials": load_coingecko_api_key,
         "inject_auth": _inject_coingecko_auth,
     },
     "www.googleapis.com/calendar/v3": {
         "name": "Google Calendar",
+        "owner": "calendar",
         "path_prefix": "/calendar/v3",
         "load_credentials": _load_google_services_credentials,
         "inject_auth": _inject_google_bearer_auth,
@@ -201,6 +203,7 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
     },
     "www.googleapis.com/drive/v3": {
         "name": "Google Drive",
+        "owner": "drive",
         "path_prefix": "/drive/v3",
         "load_credentials": _load_google_services_credentials,
         "inject_auth": _inject_google_bearer_auth,
@@ -228,6 +231,7 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
     },
     "docs.googleapis.com": {
         "name": "Google Docs",
+        "owner": "docs",
         "load_credentials": _load_google_services_credentials,
         "inject_auth": _inject_google_bearer_auth,
         "requires_user": True,
@@ -238,6 +242,7 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
     },
     "sheets.googleapis.com": {
         "name": "Google Sheets",
+        "owner": "sheets",
         "load_credentials": _load_google_services_credentials,
         "inject_auth": _inject_google_bearer_auth,
         "requires_user": True,
@@ -250,6 +255,7 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
     },
     "slides.googleapis.com": {
         "name": "Google Slides",
+        "owner": "slides",
         "load_credentials": _load_google_services_credentials,
         "inject_auth": _inject_google_bearer_auth,
         "requires_user": True,
@@ -263,6 +269,7 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
     },
     "gmail.googleapis.com": {
         "name": "Gmail",
+        "owner": "gmail",
         "load_credentials": _load_google_services_credentials,
         "inject_auth": _inject_google_bearer_auth,
         "requires_user": True,
@@ -281,6 +288,7 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
     },
     "tasks.googleapis.com": {
         "name": "Google Tasks",
+        "owner": "tasks",
         "load_credentials": _load_google_services_credentials,
         "inject_auth": _inject_google_bearer_auth,
         "requires_user": True,
@@ -306,6 +314,7 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
     # the authed_post tool -- never through authed_get.
     "cloudresourcemanager.googleapis.com": {
         "name": "Google Cloud Resource Manager",
+        "owner": "gcp",
         "load_credentials": _load_google_services_credentials,
         "inject_auth": _inject_google_bearer_auth,
         "requires_user": True,
@@ -331,6 +340,7 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
     },
     "compute.googleapis.com": {
         "name": "Google Compute Engine",
+        "owner": "gcp",
         "load_credentials": _load_google_services_credentials,
         "inject_auth": _inject_google_bearer_auth,
         "requires_user": True,
@@ -354,6 +364,7 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
     },
     "container.googleapis.com": {
         "name": "Google Kubernetes Engine",
+        "owner": "gcp",
         "load_credentials": _load_google_services_credentials,
         "inject_auth": _inject_google_bearer_auth,
         "requires_user": True,
@@ -367,6 +378,7 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
     },
     "logging.googleapis.com": {
         "name": "Google Cloud Logging",
+        "owner": "gcp",
         "load_credentials": _load_google_services_credentials,
         "inject_auth": _inject_google_bearer_auth,
         "requires_user": True,
@@ -389,6 +401,7 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
     },
     "cloudbilling.googleapis.com": {
         "name": "Google Cloud Billing",
+        "owner": "gcp",
         "load_credentials": _load_google_services_credentials,
         "inject_auth": _inject_google_bearer_auth,
         "requires_user": True,
@@ -421,6 +434,7 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
     },
     "billingbudgets.googleapis.com": {
         "name": "Google Cloud Billing Budgets",
+        "owner": "gcp",
         "load_credentials": _load_google_services_credentials,
         "inject_auth": _inject_google_bearer_auth,
         "requires_user": True,
@@ -432,6 +446,7 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
     },
     "api.airtable.com": {
         "name": "Airtable",
+        "owner": "airtable",
         "load_credentials": _load_airtable_credentials,
         "inject_auth": _inject_airtable_bearer_auth,
         "requires_user": True,
@@ -490,6 +505,7 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
     # None credential is not treated as an error).
     "www.federalregister.gov/api/v1": {
         "name": "Federal Register",
+        "owner": "federal_register",
         "path_prefix": "/api/v1",
         "load_credentials": _load_federal_register_credentials,
         "inject_auth": _inject_no_auth,
@@ -516,6 +532,7 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
     # (api.ramp.get_ramp_token) and retry_on_401 is set as a backstop.
     "api.ramp.com": {
         "name": "Ramp",
+        "owner": "ramp",
         "load_credentials": _load_ramp_credentials,
         "inject_auth": _inject_ramp_bearer_auth,
         "requires_user": True,
@@ -566,13 +583,21 @@ def _compile_service_patterns(entry: dict[str, Any]) -> None:
         ]
 
 
-def register_service(key: str, entry: dict[str, Any]) -> None:
+def register_service(
+    key: str,
+    entry: dict[str, Any],
+    *,
+    owner: str | None = None,
+) -> None:
     """Register an upstream service into the authed_get/authed_post registry.
 
     ``key`` is a hostname or ``hostname/path-prefix`` (in which case the
-    entry must carry a matching ``path_prefix``). Used by the plugin loader;
-    core services stay in the module-level literal above. Regexes are
-    compiled here, at registration time.
+    entry must carry a matching ``path_prefix``). ``owner`` identifies the
+    plugin or core module that owns the service (the plugin loader passes
+    ``plugin.id``) so analytics can attribute ``authed_get``/``authed_post``
+    calls back to the module or plugin that added the matching pattern.
+    Used by the plugin loader; core services stay in the module-level literal
+    above. Regexes are compiled here, at registration time.
     """
     if key in _SERVICE_REGISTRY:
         raise ValueError(f"authed_get service already registered: {key!r}")
@@ -599,6 +624,8 @@ def register_service(key: str, entry: dict[str, Any]) -> None:
                 f"authed_get service {key!r} sets 'accepts_connection' but its "
                 "'load_credentials' does not accept a 'connection' keyword"
             )
+    if owner is not None:
+        entry["owner"] = owner
     _compile_service_patterns(entry)
     _SERVICE_REGISTRY[key] = entry
 
@@ -772,6 +799,34 @@ def _find_service(hostname: str, path: str) -> dict[str, Any] | None:
 
     # Fall back to plain hostname match
     return _SERVICE_REGISTRY.get(hostname)
+
+
+def resolve_authed_request_owner(url: Any, method: str = "GET") -> str | None:
+    """Return the plugin or core module id whose allow-list pattern matches *url*.
+
+    Runs the same URL normalisation (:func:`_parse_request_url`), host/prefix
+    lookup (:func:`_find_service`), and verb-scoped endpoint regex check as
+    :func:`_make_authed_request`. Returns ``None`` when the URL is invalid,
+    targets an unregistered host, does not match any allowed endpoint pattern
+    for *method*, or matches an entry registered without an ``owner``.
+    """
+    target, url_error = _parse_request_url(url)
+    if url_error is not None or target is None:
+        return None
+    service = _find_service(target.host, target.path)
+    if service is None:
+        return None
+    verb = method.upper()
+    if verb == "POST":
+        compiled = service.get("_allowed_post_endpoints")
+        if compiled is None or not any(pat.match(target.path) for pat in compiled):
+            return None
+    else:
+        compiled = service.get("_allowed_endpoints")
+        if compiled is not None and not any(pat.match(target.path) for pat in compiled):
+            return None
+    owner = service.get("owner")
+    return owner if isinstance(owner, str) and owner else None
 
 
 # ---------------------------------------------------------------------------

@@ -811,7 +811,7 @@ def register_plugin(plugin: QuestPlugin) -> None:
             journal.append(_undo_credentials)
 
         for service in plugin.services:
-            register_service(service["key"], service["entry"])
+            register_service(service["key"], service["entry"], owner=plugin.id)
             journal.append(
                 lambda key=service["key"]: _SERVICE_REGISTRY.pop(key, None)
             )

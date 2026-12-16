@@ -2877,9 +2877,15 @@ export interface AdminSkillsReportResponse {
 
 // System Reports "Tool Calls" section: one row per effective tool called in
 // the selected range (tool_calls ledger; a call through the tool_call
-// meta-tool counts under the tool it routed to).
+// meta-tool counts under the tool it routed to, and authed_get / authed_post
+// calls are broken out by the plugin or module that registered the matching
+// endpoint pattern).
 export interface AdminToolCallsReportRow {
   tool: string;
+  // Owning plugin or core module id for authed_get / authed_post calls (e.g.
+  // "gmail", "github", "gcp", "sec_edgar"); null for other tools or unmatched
+  // / unattributed authed_get calls.
+  service: string | null;
   // Calls in range, and the splits in the sub-line.
   call_count: number;
   // Issued through the tool_call meta-tool rather than by the tool's own name.

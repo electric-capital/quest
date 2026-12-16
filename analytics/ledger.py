@@ -63,7 +63,7 @@ TOOL_CALL_SOURCES = (
 TOOL_CALLS_COLUMNS = (
     "created_at", "conversation_id", "user_id", "tool_name", "dynamic",
     "call_type", "source", "tool_id", "agent_name", "sub_agent_level",
-    "parent_tool_id", "project_id", "routine_id",
+    "parent_tool_id", "project_id", "routine_id", "service",
 )
 
 # Where a person sent the message (the ``channel`` column of ``user_messages``).
@@ -99,6 +99,32 @@ def effective_tool_name(tool_name: str, args: Optional[dict]) -> tuple[str, bool
         if isinstance(inner, str) and inner:
             return inner, True
     return tool_name, False
+
+
+def effective_tool_service(tool_name: str, args: Optional[dict]) -> Optional[str]:
+    """Return the plugin or core module owner for an ``authed_get`` or
+    ``authed_post`` call, else ``None``.
+
+    Unwraps ``tool_call`` arguments the same way dispatch does, then asks
+    :func:`chat.gemini_api.authed_get.resolve_authed_request_owner` which
+    registered service's endpoint regex matches the target URL.
+    """
+    name, dynamic = effective_tool_name(tool_name, args)
+    if name not in ("authed_get", "authed_post"):
+        return None
+    if not isinstance(args, dict):
+        return None
+    inner_args = args.get("arguments") if dynamic else args
+    if not isinstance(inner_args, dict):
+        return None
+    url = inner_args.get("url")
+    if not isinstance(url, str) or not url:
+        return None
+    from chat.gemini_api.authed_get import resolve_authed_request_owner
+
+    return resolve_authed_request_owner(
+        url, method="POST" if name == "authed_post" else "GET",
+    )
 
 
 class Ledger:
@@ -167,6 +193,7 @@ class Ledger:
         parent_tool_id: Optional[str] = None,
         project_id: Optional[str] = None,
         routine_id: Optional[str] = None,
+        service: Optional[str] = None,
         created_at: Optional[datetime] = None,
     ) -> None:
         """Queue one ``tool_calls`` row (``tool_name`` is the effective
@@ -181,7 +208,7 @@ class Ledger:
             created_at or utcnow(), conversation_id, int(user_id), tool_name,
             bool(dynamic), call_type, source, tool_id, agent_name,
             int(sub_agent_level) if sub_agent_level is not None else None,
-            parent_tool_id, project_id, routine_id,
+            parent_tool_id, project_id, routine_id, service,
         )
         self._enqueue("tool_calls", TOOL_CALLS_COLUMNS, [row])
 
@@ -384,12 +411,13 @@ def record_tool_call(
             logger.debug("analytics ledger not installed; tool call not recorded")
         return
     name, dynamic = effective_tool_name(tool_name, args)
+    service = effective_tool_service(tool_name, args)
     try:
         ledger.record_tool_call(
             user_id=user_id, tool_name=name, dynamic=dynamic, call_type=call_type,
             conversation_id=conversation_id, tool_id=tool_id, agent_name=agent_name,
             sub_agent_level=sub_agent_level, parent_tool_id=parent_tool_id,
-            project_id=project_id, routine_id=routine_id,
+            project_id=project_id, routine_id=routine_id, service=service,
         )
     except Exception:
         logger.warning(

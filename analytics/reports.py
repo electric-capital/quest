@@ -72,15 +72,17 @@ def query_skill_usage(
 def query_tool_calls(
     cur, start_dt: Optional[datetime] = None, end_dt: Optional[datetime] = None,
 ) -> list[dict]:
-    """One row per (tool, conversation, user) with calls in the half-open
-    ``[start_dt, end_dt)`` window: the call count and its splits by caller
-    (``sub_agent`` / ``script``), by routing (``dynamic``) and by provenance
-    (``backfill``), the routine id any row carried, and the newest call.
+    """One row per (tool, service, conversation, user) with calls in the
+    half-open ``[start_dt, end_dt)`` window: the call count and its splits
+    by caller (``sub_agent`` / ``script``), by routing (``dynamic``) and by
+    provenance (``backfill``), the routine id any row carried, and the newest
+    call. ``service`` is the owning plugin or module id for ``authed_get`` /
+    ``authed_post`` calls (None otherwise or when unmatched).
     ``conversation_id`` is None for script calls whose lease had none."""
     where, params = _window_clause(start_dt, end_dt)
     rows = cur.execute(
         f"""
-        SELECT tool_name, conversation_id, user_id,
+        SELECT tool_name, service, conversation_id, user_id,
                COUNT(*) AS call_count,
                COUNT(*) FILTER (WHERE call_type = 'sub_agent') AS sub_agent_count,
                COUNT(*) FILTER (WHERE call_type = 'script') AS script_count,
@@ -89,14 +91,14 @@ def query_tool_calls(
                MAX(routine_id) AS routine_id,
                MAX(created_at) AS last_called_at
         FROM tool_calls{where}
-        GROUP BY tool_name, conversation_id, user_id
+        GROUP BY tool_name, service, conversation_id, user_id
         """,
         params,
     ).fetchall()
     keys = (
-        "tool_name", "conversation_id", "user_id", "call_count", "sub_agent_count",
-        "script_count", "dynamic_count", "backfill_count", "routine_id",
-        "last_called_at",
+        "tool_name", "service", "conversation_id", "user_id", "call_count",
+        "sub_agent_count", "script_count", "dynamic_count", "backfill_count",
+        "routine_id", "last_called_at",
     )
     return [dict(zip(keys, row)) for row in rows]
 
@@ -289,23 +291,28 @@ def build_tool_calls_report(
     routine_conversations: set[str],
     backfill: Optional[dict] = None,
 ) -> dict:
-    """Fold the per-(tool, conversation, user) rows into one row per tool.
+    """Fold the per-(tool, service, conversation, user) rows into one row per
+    (tool, service) bucket.
 
     ``routine_conversations`` is the set of conversation ids a routine
     created (from ``quest.db``; a row's own ``routine_id`` also counts, so a
     deleted routine conversation keeps its attribution).
 
-    Row: ``tool``, ``call_count`` with its ``dynamic_count`` (issued through
-    the ``tool_call`` meta-tool), ``routine_call_count`` (calls in
-    routine-created conversations), ``sub_agent_call_count``,
-    ``script_call_count`` and ``backfill_count`` splits,
-    ``conversation_count`` and ``user_count`` (distinct), ``last_called_at``
-    (naive-UTC ISO). Sorted by calls, then conversations, then name.
+    Row: ``tool``, ``service`` (plugin/module id for ``authed_get`` /
+    ``authed_post`` calls, else None), ``call_count`` with its
+    ``dynamic_count`` (issued through the ``tool_call`` meta-tool),
+    ``routine_call_count`` (calls in routine-created conversations),
+    ``sub_agent_call_count``, ``script_call_count`` and ``backfill_count``
+    splits, ``conversation_count`` and ``user_count`` (distinct),
+    ``last_called_at`` (naive-UTC ISO). Sorted by calls, then conversations,
+    then tool and service name.
     """
-    per_tool: dict[str, dict] = {}
+    per_bucket: dict[tuple[str, Optional[str]], dict] = {}
     all_conversations: set[str] = set()
     for row in usage_rows:
-        entry = per_tool.setdefault(row["tool_name"], {
+        service = row.get("service") or None
+        key = (row["tool_name"], service)
+        entry = per_bucket.setdefault(key, {
             "conversations": set(), "users": set(), "call_count": 0,
             "dynamic_count": 0, "routine_call_count": 0, "sub_agent_call_count": 0,
             "script_call_count": 0, "backfill_count": 0, "last_called_at": None,
@@ -330,6 +337,7 @@ def build_tool_calls_report(
     tools = [
         {
             "tool": name,
+            "service": service,
             "call_count": entry["call_count"],
             "dynamic_count": entry["dynamic_count"],
             "routine_call_count": entry["routine_call_count"],
@@ -342,9 +350,14 @@ def build_tool_calls_report(
                 entry["last_called_at"].isoformat() if entry["last_called_at"] else None
             ),
         }
-        for name, entry in per_tool.items()
+        for (name, service), entry in per_bucket.items()
     ]
-    tools.sort(key=lambda r: (-r["call_count"], -r["conversation_count"], r["tool"].lower()))
+    tools.sort(key=lambda r: (
+        -r["call_count"],
+        -r["conversation_count"],
+        r["tool"].lower(),
+        (r["service"] or "").lower(),
+    ))
     return {
         "tools": tools,
         "call_count": sum(r["call_count"] for r in tools),
