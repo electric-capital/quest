@@ -130,4 +130,30 @@ describe('SpreadsheetDiffPreview', () => {
     expect(container.querySelector('.sheet-diff-legend')).toBeNull();
     expect(container.querySelector('tbody th')?.textContent).toBe('1');
   });
+
+  it('includes context in the rows variant legend when context rows surround target rows', () => {
+    const grid: SpreadsheetDiffGrid = {
+      start_row: 1, start_col: 1,
+      target_start_row: 2, target_start_col: 1, target_end_row: 2, target_end_col: 2,
+      current: [['2026-07-01', '50'], ['2026-07-15', '412.50']],
+      new: [['2026-07-15', '412.50']],
+      changed: [[false, false]],
+    };
+    const { container } = render(
+      <SpreadsheetDiffPreview
+        grid={grid}
+        colLabels={['A · Date', 'B · Amount']}
+        rowLabels={['4', '5']}
+        rowStatus={[null, 'added']}
+        variant="rows"
+      />,
+    );
+    const legend = Array.from(container.querySelectorAll('.sheet-diff-legend-item'))
+      .map((i) => i.textContent?.trim());
+    expect(legend).toEqual(['added', 'context']);
+    expect(container.querySelectorAll('tbody tr')[0].querySelectorAll('td')[0].className)
+      .toContain('context');
+    expect(container.querySelectorAll('tbody tr')[1].className)
+      .toBe('sheet-diff-row-added');
+  });
 });

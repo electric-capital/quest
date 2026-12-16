@@ -654,3 +654,233 @@ def test_execute_rejects_when_sheet_changed(monkeypatch):
         _run(handler.execute(params, _user()))
     # No write happened.
     assert not [c for c in captured if c["method"] == "PUT"]
+
+
+# ---------------------------------------------------------------------------
+# Multi-range batching (edits)
+# ---------------------------------------------------------------------------
+
+
+def _batch_params(**overrides):
+    p = {
+        "spreadsheet_id": SHEET_ID,
+        "edits": [
+            {
+                "tab": "Sheet1",
+                "range": "B2:C2",
+                "values": [["Q3", 125000]],
+                "current_values": [["Q3", "100,000"]],
+            },
+            {
+                "tab": "Summary",
+                "range": "A1:B1",
+                "values": [["Status", "Updated"]],
+                "current_values": [["Status", "Draft"]],
+            },
+        ],
+    }
+    p.update(overrides)
+    return p
+
+
+def _fake_batch_sheets_api(
+    monkeypatch,
+    *,
+    meta=None,
+    batch_values_by_option=None,
+    captured=None,
+):
+    meta = meta or {
+        "properties": {"title": "Budget 2026"},
+        "sheets": [
+            {
+                "properties": {
+                    "title": "Sheet1",
+                    "sheetId": 42,
+                    "gridProperties": {"rowCount": 100, "columnCount": 26},
+                }
+            },
+            {
+                "properties": {
+                    "title": "Summary",
+                    "sheetId": 99,
+                    "gridProperties": {"rowCount": 50, "columnCount": 10},
+                }
+            },
+        ],
+    }
+    batch_values_by_option = dict(batch_values_by_option or {})
+    if "FORMULA" not in batch_values_by_option and "UNFORMATTED_VALUE" in batch_values_by_option:
+        batch_values_by_option["FORMULA"] = batch_values_by_option["UNFORMATTED_VALUE"]
+
+    async def _fake_request(client, user, method, url, **kwargs):
+        if captured is not None:
+            captured.append({"method": method, "url": url, "kwargs": kwargs})
+        if "?fields=" in url:
+            return _FakeResponse(meta)
+        if method == "POST" and "values:batchUpdate" in url:
+            return _FakeResponse({
+                "totalUpdatedCells": 4,
+                "totalUpdatedRows": 2,
+                "totalUpdatedSheets": 2,
+                "responses": [
+                    {"updatedRange": "'Sheet1'!B2:C2", "updatedCells": 2},
+                    {"updatedRange": "'Summary'!A1:B1", "updatedCells": 2},
+                ],
+            })
+        if "values:batchGet" in url:
+            for option, value_ranges in batch_values_by_option.items():
+                if f"valueRenderOption={option}" in url:
+                    return _FakeResponse({
+                        "valueRanges": [{"values": vr} for vr in value_ranges]
+                    })
+        return _FakeResponse({}, status_code=500)
+
+    monkeypatch.setattr(
+        "chat.action_request_types.edit_google_spreadsheet.make_authenticated_request",
+        _fake_request,
+    )
+
+
+def test_batch_validate_params_and_rejections():
+    handler = _handler()
+    out = handler.validate_params(_batch_params())
+    assert len(out["edits"]) == 2
+    assert out["edits"][0]["range"] == "B2:C2"
+
+    # Mutual exclusion with top-level single-range keys
+    with pytest.raises(ValueError, match="Cannot combine 'edits'"):
+        handler.validate_params(_batch_params(tab="Sheet1"))
+
+    # Empty edits rejected
+    with pytest.raises(ValueError, match="non-empty list"):
+        handler.validate_params(_batch_params(edits=[]))
+
+    # Unknown key inside edits[0] rejected
+    with pytest.raises(ValueError, match=r"edits\[0\]\.extra"):
+        handler.validate_params(_batch_params(edits=[{
+            "tab": "Sheet1",
+            "range": "A1",
+            "values": [[1]],
+            "current_values": [[0]],
+            "extra": True,
+        }]))
+
+    # Overlapping ranges on the same tab rejected
+    with pytest.raises(ValueError, match="overlaps an earlier edit"):
+        handler.validate_params(_batch_params(edits=[
+            {
+                "tab": "Sheet1",
+                "range": "B2:C3",
+                "values": [[1, 2], [3, 4]],
+                "current_values": [[0, 0], [0, 0]],
+            },
+            {
+                "tab": "Sheet1",
+                "range": "C3:D4",
+                "values": [[5, 6], [7, 8]],
+                "current_values": [[0, 0], [0, 0]],
+            },
+        ]))
+
+    # Same A1 range on DIFFERENT tabs is allowed
+    out_diff_tabs = handler.validate_params(_batch_params(edits=[
+        {"tab": "Sheet1", "range": "A1", "values": [[1]], "current_values": [[0]]},
+        {"tab": "Summary", "range": "A1", "values": [[2]], "current_values": [[0]]},
+    ]))
+    assert len(out_diff_tabs["edits"]) == 2
+
+    # Combined cell cap enforced across edits (600 + 500 > 1000)
+    big_row = ["x"] * 20
+    with pytest.raises(ValueError, match="1000 combined cells"):
+        handler.validate_params(_batch_params(edits=[
+            {
+                "tab": "Sheet1",
+                "range": "A1:T30",
+                "values": [big_row] * 30,
+                "current_values": [big_row] * 30,
+            },
+            {
+                "tab": "Summary",
+                "range": "A1:T25",
+                "values": [big_row] * 25,
+                "current_values": [big_row] * 25,
+            },
+        ]))
+
+
+def test_batch_upstream_preview_and_execute(monkeypatch):
+    handler = _handler()
+    captured = []
+    # Window 0: Sheet1!A1:E4 (around B2:C2); Window 1: Summary!A1:D3 (around A1:B1)
+    _fake_batch_sheets_api(
+        monkeypatch,
+        batch_values_by_option={
+            "FORMATTED_VALUE": [
+                [["h1", "h2", "h3"], ["r2", "Q3", "100,000"]],
+                [["Status", "Draft", "Note"]],
+            ],
+            "FORMULA": [
+                [["h1", "h2", "h3"], ["r2", "Q3", 100000]],
+                [["Status", "Draft", "Note"]],
+            ],
+            "UNFORMATTED_VALUE": [
+                [["Q3", 100000]],
+                [["Status", "Draft"]],
+            ],
+        },
+        captured=captured,
+    )
+
+    params = handler.validate_params(_batch_params())
+    enriched = _run(handler.validate_against_upstream(params, _user()))
+    assert enriched["spreadsheet_title"] == "Budget 2026"
+    assert enriched["sheet_gid"] == 42
+    assert len(enriched["edit_contexts"]) == 2
+
+    fields = _run(handler.render_preview(enriched))
+    assert fields[0] == {"key": "Spreadsheet", "value": "Budget 2026"}
+    assert "2 range(s)" in fields[1]["value"]
+    diff_fields = [f for f in fields if f.get("type") == "spreadsheet_diff"]
+    assert len(diff_fields) == 2
+    assert diff_fields[0]["key"] == "Sheet1!B2:C2"
+    assert diff_fields[1]["key"] == "Summary!A1:B1"
+
+    # Execute uses values:batchUpdate after approve-time batchGet re-verification
+    captured.clear()
+    _fake_batch_sheets_api(
+        monkeypatch,
+        batch_values_by_option={
+            "FORMATTED_VALUE": [[["Q3", "100,000"]], [["Status", "Draft"]]],
+            "UNFORMATTED_VALUE": [[["Q3", 100000]], [["Status", "Draft"]]],
+            "FORMULA": [[["Q3", 100000]], [["Status", "Draft"]]],
+        },
+        captured=captured,
+    )
+    result = _run(handler.execute(enriched, _user()))
+    assert result["success"] is True
+    assert result["updated_cells"] == 4
+    assert result["ranges"] == ["'Sheet1'!B2:C2", "'Summary'!A1:B1"]
+    posts = [c for c in captured if c["method"] == "POST"]
+    assert len(posts) == 1
+    assert "values:batchUpdate" in posts[0]["url"]
+    assert posts[0]["kwargs"]["json"]["valueInputOption"] == "USER_ENTERED"
+    assert len(posts[0]["kwargs"]["json"]["data"]) == 2
+
+
+def test_batch_execute_rejects_stale_cell(monkeypatch):
+    handler = _handler()
+    captured = []
+    _fake_batch_sheets_api(
+        monkeypatch,
+        batch_values_by_option={
+            "FORMATTED_VALUE": [[["Q3", "100,000"]], [["Status", "CHANGED"]]],
+            "UNFORMATTED_VALUE": [[["Q3", 100000]], [["Status", "CHANGED"]]],
+            "FORMULA": [[["Q3", 100000]], [["Status", "CHANGED"]]],
+        },
+        captured=captured,
+    )
+    params = handler.validate_params(_batch_params())
+    with pytest.raises(RuntimeError, match="Summary!B1"):
+        _run(handler.execute(params, _user()))
+    assert not [c for c in captured if c["method"] == "POST"]

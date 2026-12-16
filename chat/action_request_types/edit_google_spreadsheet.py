@@ -1,342 +1,116 @@
 """EditGoogleSpreadsheetHandler -- approve-to-write action request for Google Sheets.
 
-The model issues a
-``create_action_request(request_type="edit_google_spreadsheet",
-params={"spreadsheet_id": "...", "tab": "...", "range": "B2:D5",
-"values": [[...]], "current_values": [[...]]}, reasoning="...")`` call
-which appends an inline approval card to the chat. On Approve, the
-handler overwrites the target range via the Sheets v4
-``values.update`` endpoint with ``valueInputOption=USER_ENTERED``.
+Supports two mutually exclusive shapes on the same spreadsheet:
 
-Read-before-write enforcement: ``current_values`` must carry the cell
-values the model just read for the target range. The handler compares
-them against the live sheet twice -- at proposal time in
-``validate_against_upstream()`` (same-turn rejection, no card) and again
-at Approve time in ``execute()`` (TOCTOU close: the sheet may have
-changed while the card sat open). A mismatch means the model is about to
-overwrite data it never read, so the write is refused with a per-cell
-diff telling it to re-read the range.
+1. **Single-range mode** (backward-compatible top-level shape):
+   ``params={"spreadsheet_id": "...", "tab": "...", "range": "B2:D5",
+   "values": [[...]], "current_values": [[...]]}`` -> executes via
+   ``PUT /v4/spreadsheets/{id}/values/{range}?valueInputOption=USER_ENTERED``.
+2. **Multi-range batch mode**:
+   ``params={"spreadsheet_id": "...", "edits": [{"tab": "...", "range": "...",
+   "values": [[...]], "current_values": [[...]]}, ...]}`` -> executes via
+   ``POST /v4/spreadsheets/{id}/values:batchUpdate`` with
+   ``valueInputOption=USER_ENTERED``, keeping the combined cell cap so the
+   approval card remains human-reviewable.
 
-Proposal-time validation also captures a small context window (the
-target range expanded by up to ``CONTEXT_CELLS`` rows/cols on every
-side, clamped to the sheet bounds) that the preview card renders as a
-spreadsheet table with row numbers and column letters, highlighting the
-cells that actually change.
+Read-before-write enforcement: every edit's ``current_values`` must carry the
+cell values the model just read for the target range. The handler compares them
+against the live sheet twice -- at proposal time in
+``validate_against_upstream()`` (same-turn rejection, no card) and again at
+Approve time in ``execute()`` (TOCTOU close: the sheet may have changed while
+the card sat open). A mismatch means the model is about to overwrite data it
+never read, so the write is refused with a per-cell diff telling it to re-read.
+
+Proposal-time validation also captures a small context window (each target
+range expanded by up to ``CONTEXT_CELLS`` rows/cols on every side, clamped to
+the sheet bounds) that the preview card renders as spreadsheet diff table(s)
+with row numbers and column letters, highlighting the cells that actually
+change.
 """
 
 from __future__ import annotations
 
 import logging
-import re
 from urllib.parse import quote
 
 import httpx
 
 from auth.google_credentials import make_authenticated_request
-from chat.action_request_types.base import ActionRequestHandler
-from chat.action_request_types._google import (
-    _extract_google_api_error,
-    require_google_scope,
-)
+from chat.action_request_types._google import require_google_scope
 from chat.action_request_types._param_validation import reject_unknown_params
+from chat.action_request_types._sheets import (
+    CONTEXT_CELLS,
+    MAX_BATCH_EDITS,
+    MAX_CELL_CHARS,
+    MAX_RANGE_CELLS,
+    MAX_RANGE_COLS,
+    MAX_RANGE_ROWS,
+    SHEETS_API_BASE,
+    SPREADSHEETS_WRITE_SCOPE,
+    _batch_fetch_values,
+    _build_diff_grid,
+    _cell_matches_live,
+    _cells_equal,
+    _check_sheets_response,
+    _col_to_index,
+    _collect_mismatches,
+    _fetch_spreadsheet_metadata,
+    _fetch_values as _shared_fetch_values,
+    _find_sheet_by_title,
+    _format_range,
+    _index_to_col,
+    _is_formula,
+    _normalize_cell,
+    _pad_grid,
+    _parse_range,
+    _quote_sheet_title,
+    _sheets_reauth_message,
+    _spreadsheet_url,
+    _trim_blank_context,
+    _validate_grid,
+    validate_spreadsheet_id,
+    validate_tab_title,
+)
+from chat.action_request_types.base import ActionRequestHandler
 from db.models import ActionRequestType
 
 logger = logging.getLogger(__name__)
 
-SHEETS_API_BASE = "https://sheets.googleapis.com/v4"
-
-SPREADSHEETS_WRITE_SCOPE = "https://www.googleapis.com/auth/spreadsheets"
-
-# Context rows/cols captured around the target range for the preview card.
-CONTEXT_CELLS = 2
-
-# Bounds on the replaced rectangle. The card renders every cell, so keep
-# a single request at a size a human can actually review.
-MAX_RANGE_ROWS = 200
-MAX_RANGE_COLS = 52
-MAX_RANGE_CELLS = 1000
-# Google Sheets' own per-cell ceiling; the card clips long cells with an
-# ellipsis, so there is no reason to be stricter than the API.
-MAX_CELL_CHARS = 50_000
-
-# `spreadsheet_title`, `sheet_gid`, and `context_grid` are injected by
-# validate_against_upstream() after the model-supplied params validate;
-# they are not model-suppliable and therefore not in the allow-list
+# `spreadsheet_title`, `sheet_gid`, `context_grid`, and `edit_contexts` are
+# injected by validate_against_upstream() after the model-supplied params
+# validate; they are not model-suppliable and therefore not in the allow-list
 # (parallels `calendar_name` / `folder_name`).
 _ALLOWED_PARAMS = frozenset(
-    {"spreadsheet_id", "tab", "range", "values", "current_values"}
+    {"spreadsheet_id", "tab", "range", "values", "current_values", "edits"}
 )
+_SINGLE_RANGE_KEYS = frozenset({"tab", "range", "values", "current_values"})
+_EDIT_ITEM_ALLOWED = frozenset({"tab", "range", "values", "current_values"})
 
-_SPREADSHEET_ID_RE = re.compile(r"^[A-Za-z0-9_-]{10,}$")
-_RANGE_RE = re.compile(
-    r"^([A-Za-z]{1,3})([1-9][0-9]{0,6})(?::([A-Za-z]{1,3})([1-9][0-9]{0,6}))?$"
-)
-
-
-def _sheets_reauth_message() -> str:
-    return (
-        "Google Sheets write access requires reconnecting Google Services "
-        "via Settings > Data Connections."
-    )
-
-
-def _col_to_index(letters: str) -> int:
-    """Convert a column letter run ("A", "AZ") to a 1-based column index."""
-    index = 0
-    for ch in letters.upper():
-        index = index * 26 + (ord(ch) - ord("A") + 1)
-    return index
-
-
-def _index_to_col(index: int) -> str:
-    """Convert a 1-based column index to its letter run (1 -> "A")."""
-    letters = ""
-    while index > 0:
-        index, rem = divmod(index - 1, 26)
-        letters = chr(ord("A") + rem) + letters
-    return letters
-
-
-def _parse_range(range_str: str) -> tuple[int, int, int, int]:
-    """Parse a bounded A1 rectangle into (row1, col1, row2, col2), 1-based.
-
-    Normalized so row1 <= row2 and col1 <= col2. Raises ValueError on
-    anything that is not a bounded rectangle (full-column ``A:A`` /
-    full-row ``1:3`` ranges have no fixed dimensions to match ``values``
-    against, and sheet-qualified ranges must use the ``tab`` param).
-    """
-    cleaned = range_str.replace("$", "").strip()
-    if "!" in cleaned:
-        raise ValueError(
-            "range must not include a sheet name (got "
-            f"'{range_str}'); pass the sheet name in the separate 'tab' "
-            "parameter and the bare cell range (e.g. 'B2:D5') in 'range'."
-        )
-    match = _RANGE_RE.match(cleaned)
-    if not match:
-        raise ValueError(
-            f"range must be a bounded A1 rectangle like 'B2' or 'B2:D5' "
-            f"(got '{range_str}'). Unbounded column/row ranges are not "
-            "supported because the values grid must match the range "
-            "dimensions exactly."
-        )
-    col1 = _col_to_index(match.group(1))
-    row1 = int(match.group(2))
-    if match.group(3):
-        col2 = _col_to_index(match.group(3))
-        row2 = int(match.group(4))
-    else:
-        col2, row2 = col1, row1
-    return (
-        min(row1, row2),
-        min(col1, col2),
-        max(row1, row2),
-        max(col1, col2),
-    )
-
-
-def _format_range(row1: int, col1: int, row2: int, col2: int) -> str:
-    start = f"{_index_to_col(col1)}{row1}"
-    end = f"{_index_to_col(col2)}{row2}"
-    return start if start == end else f"{start}:{end}"
-
-
-def _quote_sheet_title(tab: str) -> str:
-    """Quote a sheet title for use in an A1 range string."""
-    return "'" + tab.replace("'", "''") + "'"
-
-
-def _normalize_cell(value) -> str:
-    """Canonical string form of a cell for equality comparison."""
-    if value is None:
-        return ""
-    if isinstance(value, bool):
-        return "TRUE" if value else "FALSE"
-    if isinstance(value, float) and value.is_integer():
-        return str(int(value))
-    return str(value).strip()
-
-
-def _cells_equal(claimed, live) -> bool:
-    c = _normalize_cell(claimed)
-    l = _normalize_cell(live)
-    if c == l:
-        return True
-    # Numeric fallback: "1234.50" (claimed from a formatted read) vs
-    # 1234.5 (unformatted) should not count as a mismatch.
-    if c and l:
-        try:
-            return float(c) == float(l)
-        except ValueError:
-            return False
-    return False
-
-
-def _is_formula(value) -> bool:
-    return isinstance(value, str) and value.strip().startswith("=")
-
-
-def _cell_matches_live(claimed, live_formatted, live_unformatted, live_formula) -> bool:
-    """Whether a claimed current_values cell matches the live cell.
-
-    Formula cells are strict: the claim must be the formula text itself
-    (the FORMULA rendering), not the computed value -- otherwise a model
-    that only read computed values could silently destroy formulas.
-    Plain cells are lenient: the model may have read the range with the
-    default FORMATTED_VALUE render option ("1,234.50"), with
-    UNFORMATTED_VALUE (1234.5), or with FORMULA (same as unformatted for
-    non-formula cells); any of those counts as having read the cell.
-    """
-    if _is_formula(live_formula):
-        return _cells_equal(claimed, live_formula)
-    return (
-        _cells_equal(claimed, live_formatted)
-        or _cells_equal(claimed, live_unformatted)
-        or _cells_equal(claimed, live_formula)
-    )
-
-
-def _pad_grid(values: list, n_rows: int, n_cols: int) -> list[list]:
-    """Pad a Sheets values payload to a full n_rows x n_cols rectangle.
-
-    The API omits trailing empty cells and trailing empty rows; the
-    comparison and preview logic want a dense rectangle.
-    """
-    padded = []
-    for r in range(n_rows):
-        row = list(values[r]) if r < len(values) else []
-        row = row[:n_cols] + [""] * max(0, n_cols - len(row))
-        padded.append(row)
-    return padded
-
-
-def _validate_grid(
-    grid, name: str, n_rows: int, n_cols: int, *, allow_none: bool
-) -> list[list]:
-    """Validate a 2d cell array against the target range dimensions."""
-    if not isinstance(grid, list) or not grid:
-        raise ValueError(f"{name} must be a non-empty 2d array of cell values")
-    if len(grid) != n_rows:
-        raise ValueError(
-            f"{name} has {len(grid)} row(s) but the range spans {n_rows} "
-            "row(s); the dimensions must match exactly."
-        )
-    validated = []
-    for r, row in enumerate(grid):
-        if not isinstance(row, list):
-            raise ValueError(f"{name}[{r}] must be a list of cell values")
-        if len(row) != n_cols:
-            raise ValueError(
-                f"{name}[{r}] has {len(row)} cell(s) but the range spans "
-                f"{n_cols} column(s); the dimensions must match exactly."
-            )
-        cells = []
-        for c, cell in enumerate(row):
-            if cell is None:
-                if not allow_none:
-                    raise ValueError(
-                        f"{name}[{r}][{c}] is null. Use an empty string "
-                        '"" to clear a cell; null is not allowed in '
-                        "values because the Sheets API treats it as "
-                        "'leave the cell untouched'."
-                    )
-            elif not isinstance(cell, (str, int, float, bool)):
-                raise ValueError(
-                    f"{name}[{r}][{c}] must be a string, number, or "
-                    "boolean."
-                )
-            elif isinstance(cell, str) and len(cell) > MAX_CELL_CHARS:
-                raise ValueError(
-                    f"{name}[{r}][{c}] exceeds the {MAX_CELL_CHARS:,}-"
-                    "character cell limit (the Google Sheets maximum)."
-                )
-            cells.append(cell)
-        validated.append(cells)
-    return validated
-
-
-def _collect_mismatches(
-    claimed: list[list],
-    live_formatted: list[list],
-    live_unformatted: list[list],
-    live_formula: list[list],
-    row1: int,
-    col1: int,
-    limit: int = 5,
-) -> list[str]:
-    """Compare the claimed grid against the live renderings.
-
-    Returns human-readable per-cell mismatch lines (A1 addresses), at
-    most ``limit`` plus a trailing "... and N more" marker.
-    """
-    mismatches = []
-    total = 0
-    for r, row in enumerate(claimed):
-        for c, cell in enumerate(row):
-            formula_cell = live_formula[r][c]
-            if _cell_matches_live(
-                cell, live_formatted[r][c], live_unformatted[r][c], formula_cell
-            ):
-                continue
-            total += 1
-            if len(mismatches) < limit:
-                addr = f"{_index_to_col(col1 + c)}{row1 + r}"
-                if _is_formula(formula_cell):
-                    mismatches.append(
-                        f"{addr}: the cell contains the formula "
-                        f"{_normalize_cell(formula_cell)!r} but "
-                        f"current_values says {_normalize_cell(cell)!r} "
-                        "(formula cells must be claimed by their formula "
-                        "text, not their computed value)"
-                    )
-                else:
-                    mismatches.append(
-                        f"{addr}: current_values says "
-                        f"{_normalize_cell(cell)!r} but the sheet contains "
-                        f"{_normalize_cell(live_formatted[r][c])!r}"
-                    )
-    if total > len(mismatches):
-        mismatches.append(f"... and {total - len(mismatches)} more cell(s)")
-    return mismatches
-
-
-def _trim_blank_context(
-    window: list[list],
-    win_r1: int,
-    win_c1: int,
-    row1: int,
-    col1: int,
-    row2: int,
-    col2: int,
-) -> tuple[list[list], int, int]:
-    """Drop all-blank context rows/cols from the window edges.
-
-    Trims outermost-inward and never past the target rectangle, so a
-    target that sits next to empty sheet area isn't padded with useless
-    blank context rows/columns. Returns (window, win_r1, win_c1).
-    """
-    def _row_blank(r: int) -> bool:
-        return all(_normalize_cell(cell) == "" for cell in window[r])
-
-    def _col_blank(c: int) -> bool:
-        return all(_normalize_cell(row[c]) == "" for row in window)
-
-    top, bottom = 0, len(window)
-    while top < bottom and win_r1 + top < row1 and _row_blank(top):
-        top += 1
-    while bottom > top and win_r1 + bottom - 1 > row2 and _row_blank(bottom - 1):
-        bottom -= 1
-    window = window[top:bottom]
-
-    n_cols = max((len(row) for row in window), default=0)
-    left, right = 0, n_cols
-    while left < right and win_c1 + left < col1 and _col_blank(left):
-        left += 1
-    while right > left and win_c1 + right - 1 > col2 and _col_blank(right - 1):
-        right -= 1
-    window = [row[left:right] for row in window]
-
-    return window, win_r1 + top, win_c1 + left
+__all__ = [
+    "CONTEXT_CELLS",
+    "EditGoogleSpreadsheetHandler",
+    "MAX_BATCH_EDITS",
+    "MAX_CELL_CHARS",
+    "MAX_RANGE_CELLS",
+    "MAX_RANGE_COLS",
+    "MAX_RANGE_ROWS",
+    "SHEETS_API_BASE",
+    "SPREADSHEETS_WRITE_SCOPE",
+    "_cell_matches_live",
+    "_cells_equal",
+    "_col_to_index",
+    "_collect_mismatches",
+    "_format_range",
+    "_index_to_col",
+    "_is_formula",
+    "_normalize_cell",
+    "_pad_grid",
+    "_parse_range",
+    "_quote_sheet_title",
+    "_sheets_reauth_message",
+    "_trim_blank_context",
+    "_validate_grid",
+]
 
 
 async def _fetch_values(
@@ -345,19 +119,91 @@ async def _fetch_values(
     range_a1: str,
     value_render_option: str,
 ) -> httpx.Response:
-    url = (
-        f"{SHEETS_API_BASE}/spreadsheets/"
-        f"{quote(spreadsheet_id, safe='')}/values/{quote(range_a1, safe='')}"
-        f"?valueRenderOption={value_render_option}"
+    return await _shared_fetch_values(
+        user,
+        spreadsheet_id,
+        range_a1,
+        value_render_option,
+        request_fn=make_authenticated_request,
     )
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        return await make_authenticated_request(client, user, "GET", url)
+
+
+def _validate_single_edit(
+    raw: dict,
+    *,
+    prefix: str = "",
+) -> tuple[dict, tuple[int, int, int, int]]:
+    """Validate one {tab, range, values, current_values} edit dict."""
+    tab_label = f"{prefix}tab"
+    range_label = f"{prefix}range"
+    values_label = f"{prefix}values"
+    current_label = f"{prefix}current_values"
+
+    tab = validate_tab_title(raw.get("tab"), tab_label)
+
+    range_str = raw.get("range")
+    if not isinstance(range_str, str) or not range_str.strip():
+        raise ValueError(f"Missing required parameter: {range_label}")
+    row1, col1, row2, col2 = _parse_range(range_str)
+
+    n_rows = row2 - row1 + 1
+    n_cols = col2 - col1 + 1
+    if n_rows > MAX_RANGE_ROWS or n_cols > MAX_RANGE_COLS:
+        raise ValueError(
+            f"{range_label} spans {n_rows}x{n_cols} cells; a single "
+            f"edit_google_spreadsheet request is limited to {MAX_RANGE_ROWS} "
+            f"rows x {MAX_RANGE_COLS} columns. Split the edit into "
+            "multiple requests."
+        )
+    if n_rows * n_cols > MAX_RANGE_CELLS:
+        raise ValueError(
+            f"{range_label} covers {n_rows * n_cols} cells; a single "
+            f"edit_google_spreadsheet request is limited to "
+            f"{MAX_RANGE_CELLS} cells. Split the edit into multiple "
+            "requests."
+        )
+
+    if "values" not in raw:
+        raise ValueError(f"Missing required parameter: {values_label}")
+    values = _validate_grid(
+        raw["values"], values_label, n_rows, n_cols, allow_none=False
+    )
+
+    if "current_values" not in raw:
+        raise ValueError(
+            f"Missing required parameter: {current_label}. Read the "
+            "target range first and pass the values you read, so the "
+            "edit can be verified against the live sheet."
+        )
+    current_values = _validate_grid(
+        raw["current_values"],
+        current_label,
+        n_rows,
+        n_cols,
+        allow_none=True,
+    )
+
+    normalized = {
+        "tab": tab,
+        "range": _format_range(row1, col1, row2, col2),
+        "values": values,
+        "current_values": current_values,
+    }
+    return normalized, (row1, col1, row2, col2)
+
+
+def _ranges_overlap(
+    a: tuple[int, int, int, int], b: tuple[int, int, int, int]
+) -> bool:
+    ar1, ac1, ar2, ac2 = a
+    br1, bc1, br2, bc2 = b
+    return ar1 <= br2 and br1 <= ar2 and ac1 <= bc2 and bc1 <= ac2
 
 
 class EditGoogleSpreadsheetHandler(ActionRequestHandler):
-    """Overwrite a cell range in a Google Spreadsheet after explicit approval.
+    """Overwrite one or more cell ranges in a Google Spreadsheet after approval.
 
-    Params:
+    Params (single-range mode):
         spreadsheet_id (str): The spreadsheet id (from the Sheets URL).
         tab (str): The sheet (tab) title, passed separately from the range.
         range (str): Bounded A1 rectangle within the tab, e.g. "B2:D5" or
@@ -371,6 +217,14 @@ class EditGoogleSpreadsheetHandler(ActionRequestHandler):
             null or "" for empty cells. Verified against the live sheet
             at proposal time and again at Approve time so the model
             cannot overwrite cells it has not read.
+
+    Params (multi-range batch mode, mutually exclusive with top-level
+    tab/range/values/current_values):
+        spreadsheet_id (str): The spreadsheet id.
+        edits (list[dict]): 1..20 non-overlapping bounded range edits on the
+            same spreadsheet, each ``{tab, range, values, current_values}``.
+            Combined cell count across all edits is capped at
+            ``MAX_RANGE_CELLS`` (1000).
     """
 
     @property
@@ -391,8 +245,33 @@ class EditGoogleSpreadsheetHandler(ActionRequestHandler):
 
     def summary_snippet(self, params: dict) -> str:
         # Prefer the server-injected human title; fall back to the raw id.
-        summary = str(params.get("spreadsheet_title")
-                      or params.get("spreadsheet_id") or "")
+        summary = str(
+            params.get("spreadsheet_title")
+            or params.get("spreadsheet_id")
+            or ""
+        )
+        edits = params.get("edits")
+        if isinstance(edits, list) and edits:
+            if len(edits) == 1 and isinstance(edits[0], dict):
+                tab = str(edits[0].get("tab") or "")
+                cell_range = str(edits[0].get("range") or "")
+                if tab:
+                    summary += f" -- {tab}"
+                if cell_range:
+                    summary += f"!{cell_range}"
+                return summary
+            tabs = []
+            for item in edits:
+                if isinstance(item, dict) and item.get("tab"):
+                    t = str(item["tab"])
+                    if t not in tabs:
+                        tabs.append(t)
+            if len(tabs) == 1:
+                return f"{summary} -- {tabs[0]} ({len(edits)} ranges)"
+            if tabs:
+                return f"{summary} -- {len(edits)} ranges across {len(tabs)} tabs"
+            return f"{summary} -- {len(edits)} ranges"
+
         tab = str(params.get("tab") or "")
         cell_range = str(params.get("range") or "")
         if tab:
@@ -404,81 +283,77 @@ class EditGoogleSpreadsheetHandler(ActionRequestHandler):
     def validate_params(self, params: dict) -> dict:
         reject_unknown_params(self.type_name.value, params, _ALLOWED_PARAMS)
 
-        spreadsheet_id = params.get("spreadsheet_id")
-        if not isinstance(spreadsheet_id, str) or not spreadsheet_id.strip():
-            raise ValueError("Missing required parameter: spreadsheet_id")
-        spreadsheet_id = spreadsheet_id.strip()
-        if not _SPREADSHEET_ID_RE.match(spreadsheet_id):
-            raise ValueError(
-                f"spreadsheet_id does not look like a Google Sheets id: "
-                f"'{spreadsheet_id[:80]}'. Pass the id from the "
-                "spreadsheet URL (docs.google.com/spreadsheets/d/<id>/...), "
-                "not the full URL."
-            )
+        spreadsheet_id = validate_spreadsheet_id(params.get("spreadsheet_id"))
 
-        tab = params.get("tab")
-        if not isinstance(tab, str) or not tab.strip():
-            raise ValueError("Missing required parameter: tab")
-        tab = tab.strip()
-        if len(tab) > 100:
-            raise ValueError("tab must be at most 100 characters")
+        if "edits" in params:
+            conflicting = sorted(k for k in _SINGLE_RANGE_KEYS if k in params)
+            if conflicting:
+                raise ValueError(
+                    "Cannot combine 'edits' with top-level "
+                    f"{conflicting}. Pass either 'edits' for multi-range "
+                    "batching or top-level tab/range/values/current_values "
+                    "for a single range."
+                )
+            raw_edits = params["edits"]
+            if not isinstance(raw_edits, list) or not raw_edits:
+                raise ValueError("edits must be a non-empty list of range edits")
+            if len(raw_edits) > MAX_BATCH_EDITS:
+                raise ValueError(
+                    f"edits contains {len(raw_edits)} ranges; a single "
+                    f"edit_google_spreadsheet request is limited to "
+                    f"{MAX_BATCH_EDITS} ranges."
+                )
 
-        range_str = params.get("range")
-        if not isinstance(range_str, str) or not range_str.strip():
-            raise ValueError("Missing required parameter: range")
-        row1, col1, row2, col2 = _parse_range(range_str)
+            normalized_edits: list[dict] = []
+            seen_rects: list[tuple[str, tuple[int, int, int, int], str]] = []
+            total_cells = 0
+            for idx, item in enumerate(raw_edits):
+                if not isinstance(item, dict):
+                    raise ValueError(f"edits[{idx}] must be an object")
+                reject_unknown_params(
+                    f"edits[{idx}]",
+                    item,
+                    _EDIT_ITEM_ALLOWED,
+                    path=f"edits[{idx}]",
+                )
+                norm, rect = _validate_single_edit(item, prefix=f"edits[{idx}].")
+                r1, c1, r2, c2 = rect
+                total_cells += (r2 - r1 + 1) * (c2 - c1 + 1)
+                if total_cells > MAX_RANGE_CELLS:
+                    raise ValueError(
+                        f"edits covers {total_cells} total cells; a single "
+                        f"edit_google_spreadsheet request is limited to "
+                        f"{MAX_RANGE_CELLS} combined cells. Split the edits "
+                        "into multiple requests."
+                    )
+                for prev_tab, prev_rect, prev_range in seen_rects:
+                    if prev_tab == norm["tab"] and _ranges_overlap(prev_rect, rect):
+                        raise ValueError(
+                            f"edits[{idx}] ({norm['tab']}!{norm['range']}) "
+                            f"overlaps an earlier edit ({prev_tab}!{prev_range}). "
+                            "Combine overlapping ranges into one edit or keep "
+                            "ranges disjoint."
+                        )
+                seen_rects.append((norm["tab"], rect, norm["range"]))
+                normalized_edits.append(norm)
 
-        n_rows = row2 - row1 + 1
-        n_cols = col2 - col1 + 1
-        if n_rows > MAX_RANGE_ROWS or n_cols > MAX_RANGE_COLS:
-            raise ValueError(
-                f"range spans {n_rows}x{n_cols} cells; a single "
-                f"edit_google_spreadsheet request is limited to {MAX_RANGE_ROWS} "
-                f"rows x {MAX_RANGE_COLS} columns. Split the edit into "
-                "multiple requests."
-            )
-        if n_rows * n_cols > MAX_RANGE_CELLS:
-            raise ValueError(
-                f"range covers {n_rows * n_cols} cells; a single "
-                f"edit_google_spreadsheet request is limited to "
-                f"{MAX_RANGE_CELLS} cells. Split the edit into multiple "
-                "requests."
-            )
+            return {
+                "spreadsheet_id": spreadsheet_id,
+                "edits": normalized_edits,
+            }
 
-        if "values" not in params:
-            raise ValueError("Missing required parameter: values")
-        values = _validate_grid(
-            params["values"], "values", n_rows, n_cols, allow_none=False
-        )
-
-        if "current_values" not in params:
-            raise ValueError(
-                "Missing required parameter: current_values. Read the "
-                "target range first and pass the values you read, so the "
-                "edit can be verified against the live sheet."
-            )
-        current_values = _validate_grid(
-            params["current_values"],
-            "current_values",
-            n_rows,
-            n_cols,
-            allow_none=True,
-        )
-
+        norm, _ = _validate_single_edit(params)
         return {
             "spreadsheet_id": spreadsheet_id,
-            "tab": tab,
-            "range": _format_range(row1, col1, row2, col2),
-            "values": values,
-            "current_values": current_values,
+            **norm,
         }
 
     async def validate_against_upstream(self, params: dict, user: dict) -> dict:
         """Verify current_values against the live sheet at proposal time.
 
-        Also resolves the spreadsheet title, checks the tab exists,
-        checks the range lies inside the sheet's grid, and captures the
-        context window for the preview card. A mismatch or a bad
+        Also resolves the spreadsheet title, checks every tab exists,
+        checks every range lies inside its tab's grid, and captures the
+        context window(s) for the preview card. A mismatch or a bad
         target raises ValueError (same-turn rejection, no card).
         Transient failures (network, 401/403, 5xx) log a WARNING and
         fall through -- execute() re-verifies at Approve time, so the
@@ -490,20 +365,17 @@ class EditGoogleSpreadsheetHandler(ActionRequestHandler):
             # execute(); don't mask it as Invalid parameters.
             return params
 
+        if isinstance(params.get("edits"), list):
+            return await self._validate_batch_against_upstream(params, user)
+
         row1, col1, row2, col2 = _parse_range(params["range"])
         spreadsheet_id = params["spreadsheet_id"]
         tab = params["tab"]
 
         try:
-            meta_url = (
-                f"{SHEETS_API_BASE}/spreadsheets/"
-                f"{quote(spreadsheet_id, safe='')}"
-                "?fields=properties.title,sheets.properties"
+            meta_resp = await _fetch_spreadsheet_metadata(
+                user, spreadsheet_id, request_fn=make_authenticated_request
             )
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                meta_resp = await make_authenticated_request(
-                    client, user, "GET", meta_url
-                )
         except Exception:
             logger.warning(
                 "[edit_google_spreadsheet] metadata fetch failed during proposal "
@@ -527,13 +399,7 @@ class EditGoogleSpreadsheetHandler(ActionRequestHandler):
             return params
 
         meta = meta_resp.json()
-        sheet_props = None
-        sheet_titles = []
-        for sheet in meta.get("sheets", []):
-            props = sheet.get("properties", {})
-            sheet_titles.append(props.get("title", ""))
-            if props.get("title") == tab:
-                sheet_props = props
+        sheet_props, sheet_titles = _find_sheet_by_title(meta, tab)
         if sheet_props is None:
             raise ValueError(
                 f"Tab '{tab}' not found in spreadsheet "
@@ -607,8 +473,6 @@ class EditGoogleSpreadsheetHandler(ActionRequestHandler):
             row2 - row1 + 1,
             col2 - col1 + 1,
         )
-        # The formatted / formula renderings of the target are slices of
-        # the window fetches.
         off_r = row1 - win_r1
         off_c = col1 - win_c1
         n_cols = col2 - col1 + 1
@@ -644,9 +508,6 @@ class EditGoogleSpreadsheetHandler(ActionRequestHandler):
             params["spreadsheet_title"] = str(title)
         if sheet_props.get("sheetId") is not None:
             params["sheet_gid"] = sheet_props["sheetId"]
-        # Display grid: formula cells show their formula text (matching
-        # what the model must claim and what `values` will contain for
-        # formula writes); everything else shows the formatted rendering.
         display_rows = [
             [
                 _normalize_cell(
@@ -665,67 +526,282 @@ class EditGoogleSpreadsheetHandler(ActionRequestHandler):
         }
         return params
 
+    async def _validate_batch_against_upstream(
+        self, params: dict, user: dict
+    ) -> dict:
+        spreadsheet_id = params["spreadsheet_id"]
+        edits = params["edits"]
+
+        try:
+            meta_resp = await _fetch_spreadsheet_metadata(
+                user, spreadsheet_id, request_fn=make_authenticated_request
+            )
+        except Exception:
+            logger.warning(
+                "[edit_google_spreadsheet] metadata fetch failed during batch "
+                "proposal validation; deferring verification to execute()",
+                exc_info=True,
+            )
+            return params
+
+        if meta_resp.status_code == 404:
+            raise ValueError(
+                f"Spreadsheet not found: '{spreadsheet_id}'. Check the "
+                "spreadsheet_id (from the docs.google.com/spreadsheets/d/"
+                "<id>/... URL)."
+            )
+        if meta_resp.status_code >= 400:
+            logger.warning(
+                "[edit_google_spreadsheet] metadata fetch returned %s during "
+                "batch proposal validation; deferring verification to execute()",
+                meta_resp.status_code,
+            )
+            return params
+
+        meta = meta_resp.json()
+        title = meta.get("properties", {}).get("title")
+        plan: list[dict] = []
+        window_ranges: list[str] = []
+        target_ranges: list[str] = []
+
+        for idx, edit in enumerate(edits):
+            tab = edit["tab"]
+            sheet_props, sheet_titles = _find_sheet_by_title(meta, tab)
+            if sheet_props is None:
+                raise ValueError(
+                    f"edits[{idx}]: Tab '{tab}' not found in spreadsheet "
+                    f"'{title or spreadsheet_id}'. Available tabs: "
+                    f"{sheet_titles}. Tab titles are case-sensitive."
+                )
+            row1, col1, row2, col2 = _parse_range(edit["range"])
+            grid_props = sheet_props.get("gridProperties", {})
+            sheet_rows = int(grid_props.get("rowCount", 0) or 0)
+            sheet_cols = int(grid_props.get("columnCount", 0) or 0)
+            if sheet_rows and row2 > sheet_rows or sheet_cols and col2 > sheet_cols:
+                raise ValueError(
+                    f"edits[{idx}]: range {edit['range']} extends beyond tab "
+                    f"'{tab}' grid ({sheet_rows} rows x {sheet_cols} columns). "
+                    "Shrink the range or resize the sheet first."
+                )
+            win_r1 = max(1, row1 - CONTEXT_CELLS)
+            win_c1 = max(1, col1 - CONTEXT_CELLS)
+            win_r2 = min(sheet_rows, row2 + CONTEXT_CELLS) if sheet_rows else row2 + CONTEXT_CELLS
+            win_c2 = min(sheet_cols, col2 + CONTEXT_CELLS) if sheet_cols else col2 + CONTEXT_CELLS
+
+            quoted_tab = _quote_sheet_title(tab)
+            window_ranges.append(
+                f"{quoted_tab}!{_format_range(win_r1, win_c1, win_r2, win_c2)}"
+            )
+            target_ranges.append(f"{quoted_tab}!{edit['range']}")
+            plan.append({
+                "edit": edit,
+                "row1": row1,
+                "col1": col1,
+                "row2": row2,
+                "col2": col2,
+                "win_r1": win_r1,
+                "win_c1": win_c1,
+                "win_r2": win_r2,
+                "win_c2": win_c2,
+                "sheet_gid": sheet_props.get("sheetId"),
+            })
+
+        try:
+            win_fmt_resp = await _batch_fetch_values(
+                user, spreadsheet_id, window_ranges, "FORMATTED_VALUE",
+                request_fn=make_authenticated_request,
+            )
+            win_fml_resp = await _batch_fetch_values(
+                user, spreadsheet_id, window_ranges, "FORMULA",
+                request_fn=make_authenticated_request,
+            )
+            tgt_unfmt_resp = await _batch_fetch_values(
+                user, spreadsheet_id, target_ranges, "UNFORMATTED_VALUE",
+                request_fn=make_authenticated_request,
+            )
+        except Exception:
+            logger.warning(
+                "[edit_google_spreadsheet] batchGet failed during proposal "
+                "validation; deferring verification to execute()",
+                exc_info=True,
+            )
+            return params
+
+        if (
+            win_fmt_resp.status_code >= 400
+            or win_fml_resp.status_code >= 400
+            or tgt_unfmt_resp.status_code >= 400
+        ):
+            logger.warning(
+                "[edit_google_spreadsheet] batchGet returned %s/%s/%s during "
+                "proposal validation; deferring verification to execute()",
+                win_fmt_resp.status_code,
+                win_fml_resp.status_code,
+                tgt_unfmt_resp.status_code,
+            )
+            return params
+
+        win_fmt_ranges = win_fmt_resp.json().get("valueRanges") or []
+        win_fml_ranges = win_fml_resp.json().get("valueRanges") or []
+        tgt_unfmt_ranges = tgt_unfmt_resp.json().get("valueRanges") or []
+
+        all_mismatches: list[str] = []
+        edit_contexts: list[dict] = []
+
+        for idx, entry in enumerate(plan):
+            edit = entry["edit"]
+            row1, col1, row2, col2 = (
+                entry["row1"], entry["col1"], entry["row2"], entry["col2"]
+            )
+            win_r1, win_c1, win_r2, win_c2 = (
+                entry["win_r1"], entry["win_c1"], entry["win_r2"], entry["win_c2"]
+            )
+            win_rows = win_r2 - win_r1 + 1
+            win_cols = win_c2 - win_c1 + 1
+            n_rows = row2 - row1 + 1
+            n_cols = col2 - col1 + 1
+
+            fmt_raw = (
+                win_fmt_ranges[idx].get("values", [])
+                if idx < len(win_fmt_ranges)
+                else []
+            )
+            fml_raw = (
+                win_fml_ranges[idx].get("values", [])
+                if idx < len(win_fml_ranges)
+                else []
+            )
+            unfmt_raw = (
+                tgt_unfmt_ranges[idx].get("values", [])
+                if idx < len(tgt_unfmt_ranges)
+                else []
+            )
+
+            window_grid = _pad_grid(fmt_raw, win_rows, win_cols)
+            window_formula = _pad_grid(fml_raw, win_rows, win_cols)
+            target_unformatted = _pad_grid(unfmt_raw, n_rows, n_cols)
+
+            off_r = row1 - win_r1
+            off_c = col1 - win_c1
+
+            def _slice(grid):
+                return [
+                    row[off_c : off_c + n_cols]
+                    for row in grid[off_r : off_r + n_rows]
+                ]
+
+            mismatches = _collect_mismatches(
+                edit["current_values"],
+                _slice(window_grid),
+                target_unformatted,
+                _slice(window_formula),
+                row1,
+                col1,
+                tab_prefix=f"{edit['tab']}!",
+            )
+            all_mismatches.extend(mismatches)
+
+            display_rows = [
+                [
+                    _normalize_cell(
+                        window_formula[r][c]
+                        if _is_formula(window_formula[r][c])
+                        else window_grid[r][c]
+                    )
+                    for c in range(win_cols)
+                ]
+                for r in range(win_rows)
+            ]
+            ctx: dict = {
+                "start_row": win_r1,
+                "start_col": win_c1,
+                "rows": display_rows,
+            }
+            if entry["sheet_gid"] is not None:
+                ctx["sheet_gid"] = entry["sheet_gid"]
+            edit_contexts.append(ctx)
+
+        if all_mismatches:
+            raise ValueError(
+                "current_values does not match the live sheet -- you may "
+                "be about to overwrite data you have not read. "
+                + "; ".join(all_mismatches[:8])
+                + ". Re-read the target ranges with valueRenderOption=FORMULA "
+                "and pass exactly what you read as current_values."
+            )
+
+        params = dict(params)
+        if title:
+            params["spreadsheet_title"] = str(title)
+        if plan and plan[0]["sheet_gid"] is not None:
+            params["sheet_gid"] = plan[0]["sheet_gid"]
+        params["edit_contexts"] = edit_contexts
+        return params
+
     async def render_preview(self, params: dict, user: dict | None = None) -> list[dict]:
+        spreadsheet_label = params.get("spreadsheet_title") or params.get(
+            "spreadsheet_id", ""
+        )
+
+        if isinstance(params.get("edits"), list):
+            edits = params["edits"]
+            contexts = params.get("edit_contexts")
+            if not isinstance(contexts, list):
+                contexts = []
+
+            diff_fields: list[dict] = []
+            total_changed = 0
+            total_cells = 0
+            for idx, edit in enumerate(edits):
+                row1, col1, row2, col2 = _parse_range(edit["range"])
+                n_rows = row2 - row1 + 1
+                n_cols = col2 - col1 + 1
+                ctx = contexts[idx] if idx < len(contexts) else None
+                grid, changed_count = _build_diff_grid(
+                    row1,
+                    col1,
+                    row2,
+                    col2,
+                    edit.get("values") or [],
+                    edit.get("current_values") or [],
+                    ctx,
+                )
+                range_cells = n_rows * n_cols
+                total_changed += changed_count
+                total_cells += range_cells
+                diff_fields.append({
+                    "key": f"{edit.get('tab', '')}!{edit.get('range', '')}",
+                    "value": f"{changed_count} of {range_cells} cell(s) changing",
+                    "type": "spreadsheet_diff",
+                    "grid": grid,
+                })
+
+            return [
+                {"key": "Spreadsheet", "value": str(spreadsheet_label)},
+                {
+                    "key": "Ranges",
+                    "value": (
+                        f"{len(edits)} range(s) "
+                        f"({total_changed} of {total_cells} cell(s) changing)"
+                    ),
+                },
+                *diff_fields,
+            ]
+
         row1, col1, row2, col2 = _parse_range(params["range"])
         n_rows = row2 - row1 + 1
         n_cols = col2 - col1 + 1
 
-        values = params.get("values") or []
-        current_values = params.get("current_values") or []
-        new_grid = [[_normalize_cell(cell) for cell in row] for row in values]
-
-        context = params.get("context_grid")
-        if (
-            isinstance(context, dict)
-            and isinstance(context.get("rows"), list)
-            and context["rows"]
-        ):
-            win_r1 = int(context.get("start_row", row1))
-            win_c1 = int(context.get("start_col", col1))
-            win_rows = len(context["rows"])
-            win_cols = max(len(r) for r in context["rows"])
-            current_window = _pad_grid(context["rows"], win_rows, win_cols)
-        else:
-            # No captured context (proposal-time verification was
-            # deferred, or an old card): render the target range alone
-            # from the model-claimed current values.
-            win_r1, win_c1 = row1, col1
-            current_window = _pad_grid(
-                [[_normalize_cell(cell) for cell in row] for row in current_values],
-                n_rows,
-                n_cols,
-            )
-
-        # All-blank context rows/cols add noise, not context -- trim them
-        # from the window edges (never into the target rectangle).
-        current_window, win_r1, win_c1 = _trim_blank_context(
-            current_window, win_r1, win_c1, row1, col1, row2, col2
+        grid, changed_count = _build_diff_grid(
+            row1,
+            col1,
+            row2,
+            col2,
+            params.get("values") or [],
+            params.get("current_values") or [],
+            params.get("context_grid"),
         )
 
-        off_r = row1 - win_r1
-        off_c = col1 - win_c1
-        changed = []
-        changed_count = 0
-        for r in range(n_rows):
-            row_flags = []
-            for c in range(n_cols):
-                window_row = (
-                    current_window[off_r + r]
-                    if 0 <= off_r + r < len(current_window)
-                    else []
-                )
-                current_cell = (
-                    window_row[off_c + c] if 0 <= off_c + c < len(window_row) else ""
-                )
-                is_changed = not _cells_equal(new_grid[r][c], current_cell)
-                row_flags.append(is_changed)
-                if is_changed:
-                    changed_count += 1
-            changed.append(row_flags)
-
-        spreadsheet_label = params.get("spreadsheet_title") or params.get(
-            "spreadsheet_id", ""
-        )
         total = n_rows * n_cols
         return [
             {"key": "Spreadsheet", "value": str(spreadsheet_label)},
@@ -738,17 +814,7 @@ class EditGoogleSpreadsheetHandler(ActionRequestHandler):
                 "key": "Changes",
                 "value": f"{changed_count} of {total} cell(s) changing",
                 "type": "spreadsheet_diff",
-                "grid": {
-                    "start_row": win_r1,
-                    "start_col": win_c1,
-                    "target_start_row": row1,
-                    "target_start_col": col1,
-                    "target_end_row": row2,
-                    "target_end_col": col2,
-                    "current": current_window,
-                    "new": new_grid,
-                    "changed": changed,
-                },
+                "grid": grid,
             },
         ]
 
@@ -761,6 +827,9 @@ class EditGoogleSpreadsheetHandler(ActionRequestHandler):
         project_id: str | None = None,
     ) -> dict:
         require_google_scope(user, SPREADSHEETS_WRITE_SCOPE, _sheets_reauth_message())
+
+        if isinstance(params.get("edits"), list):
+            return await self._execute_batch(params, user)
 
         row1, col1, row2, col2 = _parse_range(params["range"])
         spreadsheet_id = params["spreadsheet_id"]
@@ -786,18 +855,7 @@ class EditGoogleSpreadsheetHandler(ActionRequestHandler):
                 raise RuntimeError(_sheets_reauth_message()) from exc
             raise
         for resp in (formatted_resp, unformatted_resp, formula_resp):
-            if resp.status_code in (401, 403):
-                error_text = _extract_google_api_error(resp).lower()
-                if (
-                    "insufficient" in error_text
-                    or "permission" in error_text
-                    or "scope" in error_text
-                ):
-                    raise RuntimeError(_sheets_reauth_message())
-            if resp.status_code >= 400:
-                raise RuntimeError(
-                    f"Google Sheets API error: {_extract_google_api_error(resp)}"
-                )
+            _check_sheets_response(resp)
 
         n_rows = row2 - row1 + 1
         n_cols = col2 - col1 + 1
@@ -852,27 +910,133 @@ class EditGoogleSpreadsheetHandler(ActionRequestHandler):
                 raise RuntimeError(_sheets_reauth_message()) from exc
             raise
 
-        if response.status_code in (401, 403):
-            error_text = _extract_google_api_error(response).lower()
-            if (
-                "insufficient" in error_text
-                or "permission" in error_text
-                or "scope" in error_text
-            ):
-                raise RuntimeError(_sheets_reauth_message())
-        if response.status_code >= 400:
-            raise RuntimeError(
-                f"Google Sheets API error: {_extract_google_api_error(response)}"
-            )
+        _check_sheets_response(response)
 
         payload = response.json()
-        url = f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit"
-        if params.get("sheet_gid") is not None:
-            url = f"{url}#gid={params['sheet_gid']}"
         return {
             "success": True,
             "spreadsheet_id": spreadsheet_id,
             "range": payload.get("updatedRange", target_range),
             "updated_cells": payload.get("updatedCells"),
-            "url": url,
+            "url": _spreadsheet_url(spreadsheet_id, params.get("sheet_gid")),
+        }
+
+    async def _execute_batch(self, params: dict, user: dict) -> dict:
+        spreadsheet_id = params["spreadsheet_id"]
+        edits = params["edits"]
+        target_ranges = [
+            f"{_quote_sheet_title(e['tab'])}!{e['range']}" for e in edits
+        ]
+
+        try:
+            fmt_resp = await _batch_fetch_values(
+                user, spreadsheet_id, target_ranges, "FORMATTED_VALUE",
+                request_fn=make_authenticated_request,
+            )
+            unfmt_resp = await _batch_fetch_values(
+                user, spreadsheet_id, target_ranges, "UNFORMATTED_VALUE",
+                request_fn=make_authenticated_request,
+            )
+            fml_resp = await _batch_fetch_values(
+                user, spreadsheet_id, target_ranges, "FORMULA",
+                request_fn=make_authenticated_request,
+            )
+        except Exception as exc:
+            from fastapi import HTTPException
+            if isinstance(exc, HTTPException):
+                raise RuntimeError(_sheets_reauth_message()) from exc
+            raise
+        for resp in (fmt_resp, unfmt_resp, fml_resp):
+            _check_sheets_response(resp)
+
+        fmt_ranges = fmt_resp.json().get("valueRanges") or []
+        unfmt_ranges = unfmt_resp.json().get("valueRanges") or []
+        fml_ranges = fml_resp.json().get("valueRanges") or []
+
+        all_mismatches: list[str] = []
+        for idx, edit in enumerate(edits):
+            row1, col1, row2, col2 = _parse_range(edit["range"])
+            n_rows = row2 - row1 + 1
+            n_cols = col2 - col1 + 1
+            live_formatted = _pad_grid(
+                fmt_ranges[idx].get("values", []) if idx < len(fmt_ranges) else [],
+                n_rows,
+                n_cols,
+            )
+            live_unformatted = _pad_grid(
+                unfmt_ranges[idx].get("values", []) if idx < len(unfmt_ranges) else [],
+                n_rows,
+                n_cols,
+            )
+            live_formula = _pad_grid(
+                fml_ranges[idx].get("values", []) if idx < len(fml_ranges) else [],
+                n_rows,
+                n_cols,
+            )
+            all_mismatches.extend(
+                _collect_mismatches(
+                    edit["current_values"],
+                    live_formatted,
+                    live_unformatted,
+                    live_formula,
+                    row1,
+                    col1,
+                    tab_prefix=f"{edit['tab']}!",
+                )
+            )
+
+        if all_mismatches:
+            raise RuntimeError(
+                "The spreadsheet changed since this request was created; "
+                "refusing to overwrite values that were never read. "
+                + "; ".join(all_mismatches[:8])
+                + ". Re-read the target ranges and issue a new "
+                "edit_google_spreadsheet request with fresh current_values."
+            )
+
+        batch_url = (
+            f"{SHEETS_API_BASE}/spreadsheets/"
+            f"{quote(spreadsheet_id, safe='')}/values:batchUpdate"
+        )
+        data = [
+            {
+                "range": target_ranges[idx],
+                "majorDimension": "ROWS",
+                "values": edit["values"],
+            }
+            for idx, edit in enumerate(edits)
+        ]
+        try:
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                response = await make_authenticated_request(
+                    client,
+                    user,
+                    "POST",
+                    batch_url,
+                    json={
+                        "valueInputOption": "USER_ENTERED",
+                        "data": data,
+                    },
+                )
+        except Exception as exc:
+            from fastapi import HTTPException
+            if isinstance(exc, HTTPException):
+                raise RuntimeError(_sheets_reauth_message()) from exc
+            raise
+
+        _check_sheets_response(response)
+
+        payload = response.json()
+        responses = payload.get("responses") or []
+        updated_ranges = [
+            r.get("updatedRange") for r in responses if r.get("updatedRange")
+        ] or target_ranges
+        return {
+            "success": True,
+            "spreadsheet_id": spreadsheet_id,
+            "ranges": updated_ranges,
+            "updated_cells": payload.get("totalUpdatedCells"),
+            "updated_rows": payload.get("totalUpdatedRows"),
+            "updated_sheets": payload.get("totalUpdatedSheets"),
+            "url": _spreadsheet_url(spreadsheet_id, params.get("sheet_gid")),
         }

@@ -864,7 +864,7 @@ catalog** — exact `request_type` names and their required / optional
 - Google Calendar invites → `system:calendar`
 - Gmail sends, replies, draft sends, and forwards (`send_gmail_message`, `forward_gmail_message`) → `system:gmail`
 - Google Drive writes: uploads/conversions (`upload_to_drive`), folders (`create_drive_folder`), copies (`copy_drive_file`), rename/move/trash (`organize_drive_files`), comments (`comment_on_drive_file`), and sharing (`update_drive_sharing`) → `system:drive`
-- Google Sheets cell edits (`edit_google_spreadsheet`) → `system:sheets`
+- Google Sheets writes (`edit_google_spreadsheet`, `append_google_spreadsheet_rows`, `create_google_spreadsheet`, `manage_google_spreadsheet_tabs`, `edit_google_spreadsheet_structure`) → `system:sheets`
 - GCP VM hard resets (`reset_gcp_instance`) → `system:gcp`
 - Memory writes (`create_memory`, `archive_memory`) → `system:memory`
 - Cross-user subagent runs (`run_user_subagent`) → `system:user_subagents`
@@ -2127,8 +2127,8 @@ _register(SystemSkill(
 _register(SystemSkill(
     id="system:sheets",
     name="Google Sheets",
-    description="Read values via authed_get; list via Drive; export (xlsx/csv/pdf) via google_export_sheet; edit_google_spreadsheet.",
-    when_to_load="Load when the user asks about spreadsheet values, to list, export or download spreadsheets, or to edit spreadsheet cells.",
+    description="Read via authed_get; export via google_export_sheet; approval-gated edit, append, create, tab & structure writes.",
+    when_to_load="Load when the user asks about spreadsheet values, to list, export or download spreadsheets, or to create, edit, append to, or restructure Google Sheets.",
     requires="google_services",
     content_builder=lambda base_url, _api_key: sheets_api.get_instructions(base_url),
 ))

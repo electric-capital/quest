@@ -83,7 +83,7 @@
 | [projects-api.md](api/projects-api.md) | Project REST endpoints: CRUD, conversion from a conversation, files, archiving, public flag, doc sources |
 | [routines-api.md](api/routines-api.md) | Routine REST endpoints: CRUD, skill auto-loads, optimistic concurrency, cost report |
 | [schedules-api.md](api/schedules-api.md) | Routine schedule REST endpoints: schedule types, next due time, recent runs, optimistic concurrency |
-| [sheets-api.md](api/sheets-api.md) | Google Sheets reads, spreadsheet export, and the approval-gated cell-range edit |
+| [sheets-api.md](api/sheets-api.md) | Google Sheets reads, export, and approval-gated write operations |
 | [skills-api.md](api/skills-api.md) | Skill Library REST endpoints: CRUD, sharing, auto-load, search |
 | [slides-api.md](api/slides-api.md) | Read-only Google Slides access via authed_get and deck export |
 | [tasks-api.md](api/tasks-api.md) | Google Tasks read access via authed_get |
