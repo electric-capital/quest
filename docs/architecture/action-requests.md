@@ -235,67 +235,19 @@ The `render_preview()` method is responsible for generating human-readable previ
 
 **Registry** (`chat/action_request_types/registry.py`): A module-level dict mapping `request_type` strings to `ActionRequestHandler` subclass instances. New request types are added by subclassing `ActionRequestHandler` and registering the instance.
 
-**`send_slack_message` handler** (`SendSlackMessageHandler` in `plugins/slack/handlers.py`): Sends a Slack message to any channel, group, or DM using the user's Slack token. Requires the message-write user scope (and the DM-open scope when targeting a user ID), both part of `SLACK_USER_SCOPES` in `plugins/slack/upstream.py`.
+**`send_slack_message` handler** (`SendSlackMessageHandler` in `plugins/slack/handlers.py`): Requires the message-write (and DM-open for user IDs) scopes from `SLACK_USER_SCOPES` (`plugins/slack/upstream.py`); `_MESSAGE_ALLOWED_PARAMS` and the section-block `message` cap live in `handlers.py`. `enrich_params_for_preview()` resolves channel/user names (`_resolve_slack_channel_name()` via `conversations.info` / `users.info`) and recent thread replies (`_fetch_slack_thread_context()` via `conversations.replies` and `_resolve_slack_user_name()`). `execute()` posts via `chat.postMessage` (forwarding `thread_ts` when present) using Block Kit (`_build_slack_blocks()`: message `section` plus Quest attribution `context` using `_extract_first_name()` from `chat/action_request_types/helpers.py`, shared with `SendSlackDmHandler`).
 
-The `params` allow-list is `_MESSAGE_ALLOWED_PARAMS` in `plugins/slack/handlers.py`; the `message` cap is the literal in `validate_params()`, sized to Slack's section-block text limit, and the format checks are in the type list above.
-
-The handler's `enrich_params_for_preview()` hook resolves channel names via `_resolve_slack_channel_name()` in `plugins/slack/handlers.py`, which calls `conversations.info` for channel/group IDs and `users.info` for user IDs, producing human-readable names (e.g., #general, @alice).
-
-When `thread_ts` is present, it fetches thread context via `_fetch_slack_thread_context()` in `plugins/slack/handlers.py`, which calls Slack's `conversations.replies` API to retrieve the parent message and the latest few replies (the count is the slice literal in that function; sender names resolved via `_resolve_slack_user_name()`). The thread context is included in the preview fields.
-
-When executing the approved request, the handler passes `thread_ts` through to Slack's `chat.postMessage` API to post the reply in the thread.
-
-Messages are sent using Block Kit formatting via `_build_slack_blocks()` in `plugins/slack/handlers.py`: a `section` block containing the message body, followed by a `context` block with dynamic Quest attribution text (where "Quest" links to the app URL).
-
-The attribution includes the sender's first name when available (e.g., "_Alice created and sent this message using Quest_"), falling back to "_Created and sent using Quest_" when no name is available. The sender's first name is extracted from the user's Google OAuth name via `_extract_first_name()` in `chat/action_request_types/helpers.py`.
-
-`_build_slack_blocks()` accepts an optional `first_name` parameter that both `SendSlackDmHandler.execute()` and `SendSlackMessageHandler.execute()` pass through after extracting it from `user["name"]`.
-
-On success, the handler returns a result dict with the Slack API response. On failure, the request stays in `open` status so the user can retry.
-
-**`send_telegram_message` handler** (`SendTelegramMessageHandler` in `plugins/telegram/handlers.py`, registered by the Telegram plugin): Sends a Telegram message to any dialog (user, group, or channel) using the user's existing Telethon session via `TelegramClientManager` in `plugins/telegram/upstream.py`. The `params` object (`_ALLOWED_PARAMS` in `plugins/telegram/handlers.py`) carries `dialog_id` (a numeric Telegram dialog ID) and `message` (text content, capped at `MESSAGE_MAX_LENGTH` to match Telegram's message length limit).
-
-`validate_params()` format-checks `dialog_id` as the type list above describes (`_DIALOG_ID_STR_RE` and `_DIALOG_ID_MAX_ABS`, whose comment explains the digit counts).
-
-Format errors echo the offending value truncated via `_truncate_for_error`; coverage is in `plugins/telegram/tests/test_telegram_send_validation.py`. The message body is HTML-escaped and sent with HTML parse mode, with an italic attribution footer.
-
-The handler's `enrich_params_for_preview()` hook resolves dialog names via `resolve_dialog_name()` in `plugins/telegram/upstream.py`, which obtains a Telethon client from `TelegramClientManager` and calls `client.get_entity(dialog_id)` to look up the entity's display name (first/last name for users, title for groups/channels); the label is always re-derived from `dialog_id`, so a model-supplied `dialog_name` can never survive.
-
-On success, the handler returns a result dict with `success`, `dialog_id`, and `message_id`. If the user's Telegram session is not connected or has expired, the handler raises a `RuntimeError` directing the user to connect via Settings.
+**`send_telegram_message` handler** (`SendTelegramMessageHandler` in `plugins/telegram/handlers.py`): Uses `TelegramClientManager` in `plugins/telegram/upstream.py` (`_ALLOWED_PARAMS` and `_truncate_for_error` live in `handlers.py`). `enrich_params_for_preview()` always re-derives the display label via `resolve_dialog_name()` (`client.get_entity(dialog_id)`) so a model-supplied `dialog_name` never survives. `execute()` sends HTML-escaped text in HTML parse mode with an italic attribution footer, returning `{success, dialog_id, message_id}` (or raising `RuntimeError` if the Telethon session is missing/expired).
 
 **Shared Google checks** (`chat/action_request_types/_google.py`): `require_google_scope()` (connection and scope check opening `execute`), `_extract_google_api_error()`.
 
-**Shared Drive plumbing** (`chat/action_request_types/_drive.py`): The two Drive-backed handlers share one module for the Drive API base constants, the `drive.file` scope constant, the reauth error message, the best-effort `_resolve_folder_name()` preview helper (a Drive `files.get` for the name, mirroring `_resolve_calendar_name` in `create_calendar_invite.py`; falls back to the raw id or "My Drive (root)"), and the `create_folder()` call (`files.create` with `_FOLDER_MIME_TYPE`, `supportsAllDrives=true`) used by both `create_drive_folder` and `upload_to_drive`'s on-the-fly folder path.
+**Shared Drive plumbing** (`chat/action_request_types/_drive.py`): Shared Drive API constants, `drive.file` scope and reauth message, best-effort `_resolve_folder_name()` preview helper (falls back to raw id or "My Drive (root)"), and `create_folder()` (`files.create` with `_FOLDER_MIME_TYPE` and `supportsAllDrives=true`) used by both `create_drive_folder` and `upload_to_drive`.
 
-**`upload_to_drive` handler** (`UploadToDriveHandler` in `chat/action_request_types/upload_to_drive.py`): Uploads one or more workspace files to the user's Google Drive after a single approval, reusing the same multipart upload mechanism as the file-browser "Save to Drive" feature (`chat/file_routes.py:save_file_to_drive`) but uploading the **raw bytes** rather than converting markdown to a Google Doc.
+**`upload_to_drive` handler** (`UploadToDriveHandler` in `chat/action_request_types/upload_to_drive.py`): Behaviour as in the type list above (`validate_attachments_param()` checks the inner `files` shape; existence and size checks run in `execute()` where `conversation_id` is available, uploading raw bytes via `make_authenticated_request()` and creating `new_folder_name` via `_drive.create_folder()`). Model-facing parameter spec and batching guidance live in `api/drive.py` (`get_instructions()`, "Google Drive Write Operations"), surfaced via `system:drive` alongside `system:action_requests`.
 
-Params are as in the type list above (the inner `files` shape is checked by the shared `validate_attachments_param()`); file existence and the per-file size cap are deferred to `execute()`, where `conversation_id` is available for workspace resolution.
+**`create_drive_folder` handler** (`CreateDriveFolderHandler` in `chat/action_request_types/create_drive_folder.py`): Behaviour as in the type list above, through `_drive.create_folder()`. The same `api/drive.py` `get_instructions()` section directs the model to search for an existing folder via `authed_get` first because Drive allows same-name sibling folders.
 
-On execution the handler:
-
-- asserts a connected Google Services token,
-- performs an explicit `drive.file` scope pre-check (raising a "reconnect Google Services" error on legacy connections that predate the write scope),
-- pre-flight resolves **every** file via `resolve_workspace_file()` in `chat/action_request_types/_io_attachments.py` (traversal guards + the size cap) so a missing/oversize file fails the batch before any Drive mutation,
-- creates the destination folder via `_drive.create_folder()` when `new_folder_name` is present,
-- then loops over the files -- reading each one's bytes via `read_resolved_file_bytes()` (one file in memory at a time) and POSTing a `multipart/related` body (metadata JSON + raw bytes) to `{DRIVE_UPLOAD_BASE}/files?uploadType=multipart&supportsAllDrives=true` via `make_authenticated_request()`.
-
-Each MIME type is guessed from the filename (never the Google Doc mimeType, which would trigger conversion); the created folder's id (or `folder_id`, when present) is set as `parents`. The result (built at the end of `execute()`) lists every uploaded file's id, name and view URL (legacy `path` requests keep the flat single-file shape), extended with the new folder's id / name / URL when a folder was created so the model can chain follow-up upload batches into it.
-
-The model-facing parameter spec lives in `api/drive.py` (`get_instructions()`, "Google Drive Write Operations" section), surfaced via the `system:drive` skill, which also carries the "Batch your uploads" guidance (batch same-destination files into one request; fold folder creation in via `new_folder_name`; split only past the per-request file cap or for multiple destinations) alongside the generic "Minimize approval round trips" section in `system:action_requests`.
-
-**`create_drive_folder` handler** (`CreateDriveFolderHandler` in `chat/action_request_types/create_drive_folder.py`): behaviour as in the type list above, through `_drive.create_folder()`.
-
-The model-facing parameter spec lives in the same `api/drive.py` `get_instructions()` section, which also directs the model to search for an existing folder via `authed_get` first because Drive allows same-name sibling folders.
-
-**`edit_google_spreadsheet` handler** (`EditGoogleSpreadsheetHandler` in `chat/action_request_types/edit_google_spreadsheet.py`): Overwrites a cell range in a Google Spreadsheet after approval; the full behavior (read-before-write verification at proposal AND approve time, context-window capture, scope pre-check, `values.update` call) is described in the type list at the top of this document.
-
-The following all live at module scope:
-
-- Range parsing (`_parse_range` -- bounded A1 rectangles only, normalized so start <= end)
-- A1 column-letter conversion
-- cell normalization (`_normalize_cell`: `None` -> `""`, bools -> `TRUE`/`FALSE`, integral floats -> int repr)
-- the formula-aware cell comparison (`_cell_matches_live`: formula cells -- detected via the FORMULA rendering -- match only on formula text; plain cells match any of the three renderings with a `float()` equality fallback so `"1,234.50"` formatted reads match `1234.5` unformatted reads)
-- and the trailing-empty-cell padding the Sheets values API requires (`_pad_grid`)
+**`edit_google_spreadsheet` handler** (`EditGoogleSpreadsheetHandler` in `chat/action_request_types/edit_google_spreadsheet.py`): Behaviour as in the type list above. Module-scope helpers handle bounded A1 range parsing (`_parse_range`), column-letter conversion, cell normalization (`_normalize_cell`), formula-aware live comparison (`_cell_matches_live`, with numeric fallback for plain cells), and trailing-empty-cell padding (`_pad_grid`).
 
 **`send_slack_dm` handler** (legacy): Preserved for backward compatibility. Behaves identically to `send_slack_message` but accepts a `user_id` parameter instead of `channel_id`, targeting only DMs.
 
