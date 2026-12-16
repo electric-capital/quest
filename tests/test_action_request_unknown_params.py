@@ -245,6 +245,74 @@ def test_send_gmail_message_rejects_unknown_field():
         })
 
 
+def test_append_google_spreadsheet_rows_rejects_unknown_field():
+    from chat.action_request_types.append_google_spreadsheet_rows import (
+        AppendGoogleSpreadsheetRowsHandler,
+    )
+
+    handler = AppendGoogleSpreadsheetRowsHandler()
+    with pytest.raises(
+        ValueError, match="Unknown parameter for append_google_spreadsheet_rows"
+    ):
+        handler.validate_params({
+            "spreadsheet_id": "1AbCdEfGhIjKlMnOpQrStUvWxYz",
+            "tab": "Log",
+            "rows": [["a", 1]],
+            "append_context": {},  # server-injected
+        })
+
+
+def test_create_google_spreadsheet_rejects_unknown_field():
+    from chat.action_request_types.create_google_spreadsheet import (
+        CreateGoogleSpreadsheetHandler,
+    )
+
+    handler = CreateGoogleSpreadsheetHandler()
+    with pytest.raises(
+        ValueError, match="Unknown parameter for create_google_spreadsheet"
+    ):
+        handler.validate_params({
+            "title": "Q4 Budget",
+            "folder_name": "Finance",  # server-injected
+        })
+
+
+def test_manage_google_spreadsheet_tabs_rejects_unknown_field():
+    from chat.action_request_types.manage_google_spreadsheet_tabs import (
+        ManageGoogleSpreadsheetTabsHandler,
+    )
+
+    handler = ManageGoogleSpreadsheetTabsHandler()
+    with pytest.raises(
+        ValueError, match="Unknown parameter for manage_google_spreadsheet_tabs"
+    ):
+        handler.validate_params({
+            "spreadsheet_id": "1AbCdEfGhIjKlMnOpQrStUvWxYz",
+            "operation": "add",
+            "title": "Q4",
+            "existing_tabs": ["Q3"],  # server-injected
+        })
+
+
+def test_edit_google_spreadsheet_structure_rejects_unknown_field():
+    from chat.action_request_types.edit_google_spreadsheet_structure import (
+        EditGoogleSpreadsheetStructureHandler,
+    )
+
+    handler = EditGoogleSpreadsheetStructureHandler()
+    with pytest.raises(
+        ValueError, match="Unknown parameter for edit_google_spreadsheet_structure"
+    ):
+        handler.validate_params({
+            "spreadsheet_id": "1AbCdEfGhIjKlMnOpQrStUvWxYz",
+            "tab": "Q3",
+            "operation": "insert_rows",
+            "start_row": 5,
+            "count": 2,
+            "structure_preview": {},  # server-injected
+        })
+
+
 # ---------------------------------------------------------------------------
 # Multi-unknown-field deterministic listing.
 # ---------------------------------------------------------------------------

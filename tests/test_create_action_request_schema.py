@@ -31,6 +31,11 @@ PER_SERVICE_TYPE_NAMES = [
     "comment_on_drive_file",
     "send_gmail_message",
     "forward_gmail_message",
+    "edit_google_spreadsheet",
+    "append_google_spreadsheet_rows",
+    "create_google_spreadsheet",
+    "manage_google_spreadsheet_tabs",
+    "edit_google_spreadsheet_structure",
     "create_skill",
     "edit_skill",
 ]
@@ -188,6 +193,18 @@ def test_system_drive_documents_convert_copy_organize_and_comment():
         assert "copy_drive_file" in sibling_content
         assert "organize_drive_files" in sibling_content
         assert "comment_on_drive_file" in sibling_content
+
+
+def test_system_sheets_documents_all_write_types():
+    content = _skill_content("system:sheets")
+    for name in (
+        "edit_google_spreadsheet",
+        "append_google_spreadsheet_rows",
+        "create_google_spreadsheet",
+        "manage_google_spreadsheet_tabs",
+        "edit_google_spreadsheet_structure",
+    ):
+        assert name in content, f"system:sheets missing {name}"
 
 
 def test_system_skill_management_documents_create_and_edit():

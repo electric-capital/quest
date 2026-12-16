@@ -1,19 +1,24 @@
 # Sheets API Documentation
 
-This document describes how Quest accesses Google Sheets content for reading spreadsheets, exports whole spreadsheets into the conversation workspace via `google_export_sheet`, and how the agent edits spreadsheet cells via the `edit_google_spreadsheet` action request.
+This document describes how Quest accesses Google Sheets content for reading spreadsheets, exports whole spreadsheets into the conversation workspace via `google_export_sheet`, and performs approval-gated writes (cell edits, row appends, spreadsheet creation, tab management, and structural row/column edits) via action requests.
 
 ## Overview
 
 Sheets read operations use the `authed_get` tool to make authenticated GET requests directly to the Google Sheets API v4 at `https://sheets.googleapis.com/v4/...`. The `authed_get` handler in `chat/gemini_api/authed_get.py` matches the hostname, loads the user's Google Services OAuth credentials, and injects a Bearer token into each request. An `allowed_endpoints` validation mechanism restricts which API paths can be called, preventing access to arbitrary Sheets API endpoints. Listing Google Spreadsheets uses the Google Drive API via `authed_get` with a `mimeType='application/vnd.google-apps.spreadsheet'` filter (Drive is already registered in `_SERVICE_REGISTRY`).
 
-Sheets **writes** go exclusively through the approval-gated `edit_google_spreadsheet` action request (see [Cell Writes via Action Request](#cell-writes-via-action-request-edit_google_spreadsheet) below); there is no direct write path.
+Sheets **writes** go exclusively through approval-gated action requests (see [Sheets Write Operations via Action Requests](#sheets-write-operations-via-action-requests) below); there is no direct write path.
 
 ## Key Files
 
 | File | Description |
 |------|-------------|
-| `api/sheets.py` | `get_instructions()` for system prompt documentation (no endpoint functions; reads use `authed_get`), including the "Google Sheets Write Operations" `edit_google_spreadsheet` spec |
-| `chat/action_request_types/edit_google_spreadsheet.py` | `EditGoogleSpreadsheetHandler` -- approval-gated cell-range writes with read-before-write verification |
+| `api/sheets.py` | `get_instructions()` for system prompt documentation (no endpoint functions; reads use `authed_get`), including the "Google Sheets Write Operations" catalog |
+| `chat/action_request_types/_sheets.py` | Shared Sheets constants, A1 parsing, cell normalization/comparison, metadata/values fetchers, diff-grid builder, and API error handling |
+| `chat/action_request_types/edit_google_spreadsheet.py` | `EditGoogleSpreadsheetHandler` -- single-range and multi-range batched cell writes with proposal- and approve-time read-before-write verification |
+| `chat/action_request_types/append_google_spreadsheet_rows.py` | `AppendGoogleSpreadsheetRowsHandler` -- row appends via `values.append` with header/tail-row preview context |
+| `chat/action_request_types/create_google_spreadsheet.py` | `CreateGoogleSpreadsheetHandler` -- spreadsheet creation with optional initial tabs/headers and optional Drive folder placement |
+| `chat/action_request_types/manage_google_spreadsheet_tabs.py` | `ManageGoogleSpreadsheetTabsHandler` -- typed tab add, duplicate, and rename via `spreadsheets:batchUpdate` |
+| `chat/action_request_types/edit_google_spreadsheet_structure.py` | `EditGoogleSpreadsheetStructureHandler` -- typed row/column insert and delete with cell/formula preview and TOCTOU verification for deletions |
 | `chat/gemini_api/tool_handlers/drive.py` | `_handle_google_export_sheet()` + `GOOGLE_SHEET_EXPORT_FORMATS` -- the `google_export_sheet` tool over the shared `_export_workspace_file()` routine |
 | `chat/gemini_api/authed_get.py` | `handle_authed_get()` handler with `sheets.googleapis.com` entry in `_SERVICE_REGISTRY` for authenticated Sheets API GET requests, including `allowed_endpoints` regex validation |
 | `auth/google_credentials.py` | `get_valid_service_credentials()` (service credential resolution using `google_services_oauth` exclusively) |
@@ -25,7 +30,8 @@ Sheets reads require the user to have connected Google Services. The `authed_get
 
 **OAuth scopes required** (granted via the separate Google Services OAuth flow at `/auth/google-services`):
 - `spreadsheets.readonly` - Read access to Google Sheets content
-- `spreadsheets` - Cell writes via the `edit_google_spreadsheet` action request (added later, so legacy connections may lack it; the handler runs an execute-time scope pre-check and raises a "reconnect Google Services" error instead of an opaque 403)
+- `spreadsheets` - All Sheets write action requests (handlers run an execute-time scope pre-check via `require_google_scope()` and raise a reconnect error on legacy connections)
+- `drive.file` or `drive` - Additionally required by `create_google_spreadsheet` when `folder_id` is supplied to move the created spreadsheet into a Drive folder
 
 The Google Sheets entry in `_SERVICE_REGISTRY` sets `requires_user: True` (per-user OAuth credentials) and `retry_on_401: True` (automatic token refresh and retry on 401 responses).
 
@@ -47,19 +53,15 @@ Native Google Sheets carry no downloadable bytes, so `download_drive_file` canno
 
 **Allow-list interaction / scope:** same as the Docs tool -- the Drive `files/{id}/export` GET entry, blocked in the bare `authed_get` tool path, works under `drive.readonly`. Not in `PUBLIC_TOOL_CALL_ALLOWLIST` or `SCRIPT_TOOL_CALL_ALLOWLIST`.
 
-## Cell Writes via Action Request (`edit_google_spreadsheet`)
+## Sheets Write Operations via Action Requests
 
-The agent edits spreadsheet cells by proposing an `edit_google_spreadsheet` action request (`EditGoogleSpreadsheetHandler` in `chat/action_request_types/edit_google_spreadsheet.py`), which the user approves from a card showing a spreadsheet-style diff table (row numbers, column letters, up to 2 rows/cols of surrounding context, changed cells highlighted).
+All Sheets mutations are typed, approval-gated action requests sharing validation, A1 parsing, size caps (`MAX_RANGE_*`, `MAX_CELL_CHARS`), and error handling in `chat/action_request_types/_sheets.py`. Model-facing parameter specs live in `api/sheets.py` (`get_instructions()`), surfaced through the `system:sheets` skill. See [Action Requests Architecture](../architecture/action-requests.md) for the approval lifecycle and preview rendering.
 
-Params are:
-
-- `spreadsheet_id`,
-- `tab`,
-- `range` (bounded A1 rectangle, no sheet prefix; max 200 rows x 52 cols, 1000 cells),
-- `values` (2d replacement array matching the range dimensions exactly; a string cell may hold up to 50,000 characters, the Sheets per-cell maximum), and
-- `current_values` (the values the model just read from the range; the skill directs a `valueRenderOption=FORMULA` read because **formula cells must be claimed by their formula text, not their computed value**).
-
-The handler verifies `current_values` against the live sheet at proposal time (same-turn rejection with a per-cell diff, before any card/row is written) and again at Approve time, so the model can never overwrite cells -- or formulas -- it has not read, and a sheet that changed while the card sat open is not clobbered. The diff table shows formula cells by their old/new formulas and drops context rows/cols that are entirely blank. Approved writes go to `PUT /v4/spreadsheets/{id}/values/{range}?valueInputOption=USER_ENTERED`. See [Action Requests Architecture](../architecture/action-requests.md) for the full parameter, validation, and preview specification.
+- **`edit_google_spreadsheet`** (`EditGoogleSpreadsheetHandler` in `chat/action_request_types/edit_google_spreadsheet.py`): Overwrites either a single bounded A1 range (top-level `tab`/`range`/`values`/`current_values`, executed via `PUT /values/{range}`) or a non-overlapping batch of ranges on the same spreadsheet (`edits` list, combined cell cap preserved, executed atomically via `POST /values:batchUpdate`), both with `valueInputOption=USER_ENTERED`. `validate_against_upstream()` and `execute()` both verify `current_values` against live `FORMATTED_VALUE`, `UNFORMATTED_VALUE`, and `FORMULA` renderings (formula cells must be claimed verbatim by their formula text), and the approval card renders one `spreadsheet_diff` table per range with surrounding context.
+- **`append_google_spreadsheet_rows`** (`AppendGoogleSpreadsheetRowsHandler` in `chat/action_request_types/append_google_spreadsheet_rows.py`): Appends size-capped rows via `POST /values/{range}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`. Proposal-time validation verifies the spreadsheet and tab exist and fetches the header row plus trailing rows so the approval card aligns new rows under actual column headers (`spreadsheet_diff` with `variant="rows"`).
+- **`create_google_spreadsheet`** (`CreateGoogleSpreadsheetHandler` in `chat/action_request_types/create_google_spreadsheet.py`): Creates a spreadsheet via `POST /v4/spreadsheets` with optional initial tabs (names, row-1 headers populated via `values:batchUpdate`, optional `frozen_rows`) and optional Drive `folder_id` (validated at proposal time and moved via Drive `files.update` after checking Drive write scope up front).
+- **`manage_google_spreadsheet_tabs`** (`ManageGoogleSpreadsheetTabsHandler` in `chat/action_request_types/manage_google_spreadsheet_tabs.py`): Typed `spreadsheets:batchUpdate` tab operations (`add` via `addSheet` with optional headers/frozen rows, `duplicate` via `duplicateSheet`, and `rename` via `updateSheetProperties`). Validates tab-name uniqueness (case-insensitive) and source-tab existence at both proposal and approval time and surfaces the spreadsheet's tab list on the approval card.
+- **`edit_google_spreadsheet_structure`** (`EditGoogleSpreadsheetStructureHandler` in `chat/action_request_types/edit_google_spreadsheet_structure.py`): Typed 1-based row and A1-column `insertDimension` (with `inheritFromBefore`) and `deleteDimension` operations via `spreadsheets:batchUpdate`. For deletions, proposal-time validation scans the live cells and formulas being removed, renders a `spreadsheet_diff` preview with impact counts, and records a SHA-256 snapshot hash that `execute()` re-verifies before deleting.
 
 ## Design Decisions
 
@@ -67,14 +69,16 @@ The handler verifies `current_values` against the live sheet at proposal time (s
 Sheets reads are standard Google Sheets API GET requests. Using `authed_get` with per-user OAuth support eliminates the need for dedicated proxy endpoints in `quest.py`, reduces backend code, and follows the same pattern used for Google Calendar, Google Drive, Google Docs, and other external API services. The `authed_get` handler already provides credential injection, hostname-based service matching, and 401 retry logic.
 
 **Why use the Drive API for listing spreadsheets?**
-The Google Sheets API does not provide a list endpoint. The Drive API is used with a mimeType filter to return only Google Spreadsheets. This follows Google's recommended pattern for discovering spreadsheets.
+The Google Sheets API does not provide a list endpoint. Listing and searching for Google Spreadsheets uses the Google Drive API with a mimeType filter (`mimeType='application/vnd.google-apps.spreadsheet'`). This follows Google's recommended pattern for discovering spreadsheets.
 
 **Why no Simple API for reads?**
 The Sheets API response structure is already well-organized for programmatic consumption. Direct access via `authed_get` provides the full spreadsheet structure including metadata, cell values, and formatting information without needing a simplified wrapper.
+
+**Why typed action requests instead of raw `spreadsheets:batchUpdate` pass-through?**
+Raw `batchUpdate` payloads can silently delete sheets, wipe formulas, or mutate formatting in ways an approval card cannot clearly summarize. Typed handlers keep every mutation bounded, validated against live metadata before opening a card, and rendered as a human-reviewable preview.
 
 **Why does `edit_google_spreadsheet` require `current_values`?**
 A cell write is destructive in a way most action requests are not: the approval card can only show what the model *claims* is there unless the server independently knows the current contents. Requiring the model to echo back what it read -- and verifying that claim against the live sheet both when the card is created and when it is approved -- turns "the model overwrote a column it never looked at" from a silent data-loss bug into a same-turn validation error, and doubles as the data source for the old-value side of the diff table.
 
 **Why a separate hostname (`sheets.googleapis.com`) instead of path-prefix on `www.googleapis.com`?**
 Unlike Google Calendar and Drive (which live at `www.googleapis.com/calendar/v3` and `www.googleapis.com/drive/v3`), the Google Sheets API uses its own hostname (`sheets.googleapis.com`). The `_SERVICE_REGISTRY` entry uses plain hostname matching without a `path_prefix` field.
-

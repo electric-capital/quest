@@ -147,54 +147,68 @@ The result carries `filename`, `size_bytes`, `format`, `export_mime_type`, and `
 
 ## Google Sheets Write Operations (via create_action_request)
 
-Editing spreadsheet cells goes through `create_action_request` so the
-user can review exactly which cells change before anything is written.
-Never POST/PUT to the Sheets API directly.
+All spreadsheet writes go through `create_action_request` so the user can
+review the exact changes before anything is written. Never POST/PUT to the
+Sheets API directly.
 `create_action_request` is top-level only -- if you are running as a
 sub-agent, do not call it; return the proposed `request_type` and
 `params` to the parent via `agent_task_response` instead.
 
-### `edit_google_spreadsheet` — overwrite a cell range in a Google Spreadsheet
+Choose the right request type for the task:
+- **`edit_google_spreadsheet`** -- overwrite one or more bounded cell ranges
+  (supports single-range or batched `edits` array in one approval card).
+- **`append_google_spreadsheet_rows`** -- append rows to the end of a table
+  (expenses, CRM leads, trackers/logs) without reading/claiming empty cells.
+- **`create_google_spreadsheet`** -- create a new Google Spreadsheet with
+  optional initial tabs, row-1 headers, frozen header rows, and destination
+  Drive `folder_id`.
+- **`manage_google_spreadsheet_tabs`** -- add a tab, duplicate an existing
+  tab (e.g. Q3 template → Q4), or rename a tab.
+- **`edit_google_spreadsheet_structure`** -- insert or delete rows/columns
+  (e.g. insert rows above a `=SUM(...)` totals row without overwriting formulas).
 
-Overwrites a rectangular cell range on one tab with new values (applied
-with `valueInputOption=USER_ENTERED`, so strings like `=SUM(A1:A5)`,
-`2026-01-31`, or `$1,234` are parsed the way a user typing them would
-be).
+---
 
-**You MUST read the target range immediately before proposing an edit**
+### `edit_google_spreadsheet` — overwrite one or more bounded cell ranges
+
+Overwrites rectangular cell range(s) with new values (applied with
+`valueInputOption=USER_ENTERED`, so strings like `=SUM(A1:A5)`,
+`2026-01-31`, or `$1,234` are parsed the way a user typing them would be).
+
+**You MUST read every target range immediately before proposing an edit**
 and pass exactly what you read as `current_values`. Read with
 `valueRenderOption=FORMULA` (e.g. `authed_get` on
-`{SHEETS_API_BASE}/spreadsheets/SPREADSHEET_ID/values/Tab!B2:D5?valueRenderOption=FORMULA`)
-so formula cells come back as their formula text: **a formula cell must
-be claimed by its formula (e.g. `"=SUM(C2:C7)"`), not its computed
-value** -- claiming the computed value is rejected. The server compares
-`current_values` against the live sheet when you propose the edit AND
-again when the user approves it; any mismatch rejects the write. This
-prevents overwriting cells that were never read (or that changed while
-the approval card was open).
+`{SHEETS_API_BASE}/spreadsheets/SPREADSHEET_ID/values/Tab!B2:D5?valueRenderOption=FORMULA`
+or `values:batchGet` for multiple ranges) so formula cells come back as
+their formula text: **a formula cell must be claimed by its formula (e.g.
+`"=SUM(C2:C7)"`), not its computed value** -- claiming the computed value is
+rejected. The server verifies `current_values` against the live sheet when
+you propose the edit AND again when the user approves it; any mismatch
+rejects the write.
 
-Parameters:
+**Single-range parameters:**
 - `spreadsheet_id` (string, required): The spreadsheet id from the URL
   (`docs.google.com/spreadsheets/d/<id>/...`), not the full URL.
 - `tab` (string, required): The sheet (tab) title, case-sensitive.
 - `range` (string, required): Bounded A1 rectangle WITHOUT the sheet
   prefix, e.g. `"B2:D5"` or a single cell `"B2"`. Unbounded ranges
-  (`A:A`, `1:3`) are rejected -- the values grid must match the range
-  dimensions exactly. Limits: 200 rows x 52 columns, 1000 cells total;
-  split larger edits into multiple requests.
+  (`A:A`, `1:3`) are rejected. Limits: 200 rows x 52 columns, 1000 cells total.
 - `values` (2d array, required): Replacement values, row-major, exactly
-  matching the range dimensions. Cells are strings, numbers, or
-  booleans. Use `""` to clear a cell; `null` is rejected (the Sheets
-  API would leave the cell untouched instead of clearing it). To keep a
-  cell unchanged, pass its current value.
-- `current_values` (2d array, required): The values currently in the
-  range, exactly as you just read them. Formula cells MUST carry the
-  formula text (read with `valueRenderOption=FORMULA`); plain cells may
-  be the formatted, unformatted, or formula rendering -- all are
-  accepted. Same dimensions as `values`; use `null` or `""` for empty
-  cells.
+  matching the range dimensions. Cells are strings, numbers, or booleans.
+  Use `""` to clear a cell; `null` is rejected.
+- `current_values` (2d array, required): The values currently in the range
+  as you just read them (`valueRenderOption=FORMULA`). Same dimensions as
+  `values`; use `null` or `""` for empty cells.
 
-Example params (update two forecast cells in `Sheet1!B2:C3`):
+**Multi-range batch parameters** (mutually exclusive with top-level `tab`/`range`/`values`/`current_values`):
+- `spreadsheet_id` (string, required): The spreadsheet id.
+- `edits` (array of 1–20 objects, required): Non-overlapping bounded edits
+  on the same spreadsheet (may span multiple tabs), each containing
+  `{{tab, range, values, current_values}}`. The combined cell count across
+  all edits is capped at 1,000 cells. Executes atomically via
+  `values:batchUpdate` in a single approval card.
+
+Example single-range params:
 ```json
 {{
   "spreadsheet_id": "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefg",
@@ -205,20 +219,161 @@ Example params (update two forecast cells in `Sheet1!B2:C3`):
 }}
 ```
 
-The approval card renders a spreadsheet-style diff table (row numbers,
-column letters, up to 2 rows/cols of surrounding context) highlighting
-the cells that change, so make the range as tight as possible around
-the cells you actually intend to modify.
+Example multi-range batch params (prefer this over multiple separate cards
+when updating several non-adjacent ranges on the same spreadsheet):
+```json
+{{
+  "spreadsheet_id": "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefg",
+  "edits": [
+    {{
+      "tab": "Forecast",
+      "range": "C4",
+      "values": [[125000]],
+      "current_values": [["100,000"]]
+    }},
+    {{
+      "tab": "Summary",
+      "range": "B2:C2",
+      "values": [["Updated", "2026-07-01"]],
+      "current_values": [["Draft", "2026-06-15"]]
+    }}
+  ]
+}}
+```
 
-On success the result includes `spreadsheet_id`, the updated range,
-`updated_cells`, and the spreadsheet `url`.
+---
+
+### `append_google_spreadsheet_rows` — append rows to a table
+
+Appends rows to the bottom of an existing table via `values.append`
+(`valueInputOption=USER_ENTERED`, `insertDataOption=INSERT_ROWS`). Prefer
+this over `edit_google_spreadsheet` whenever adding new entries to a
+tracker, log, or list -- it is safe under concurrent edits and aligns the
+approval preview under the sheet's actual column headers and last 1–2 rows.
+
+Parameters:
+- `spreadsheet_id` (string, required): Spreadsheet id from the URL.
+- `tab` (string, required): Case-sensitive tab title.
+- `table_range` (string, optional): A1 range (without sheet prefix) identifying
+  the table to append to, e.g. `"A:F"`, `"A1:F10"`, or `"B2:G"`. Defaults to
+  `"A:Z"`.
+- `rows` (2d array, required): Non-empty list of rows to append (strings,
+  numbers, or booleans; use `""` for empty cells, never `null`). Limits:
+  200 rows, 52 columns, 1,000 total cells.
+
+Example params:
+```json
+{{
+  "spreadsheet_id": "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefg",
+  "tab": "Expenses",
+  "table_range": "A:D",
+  "rows": [
+    ["2026-07-15", "Travel", 412.50, "Flight SFO-NYC"],
+    ["2026-07-16", "Meals", 68.00, "Team dinner"]
+  ]
+}}
+```
+
+---
+
+### `create_google_spreadsheet` — create a new Google Spreadsheet
+
+Creates a new spreadsheet via `POST /v4/spreadsheets` (for large datasets,
+prefer building an `.xlsx` in `run_python` and uploading/converting via
+Drive instead).
+
+Parameters:
+- `title` (string, required): Spreadsheet title (max 255 chars).
+- `tabs` (array, optional): 1–20 initial tabs (omit for default `Sheet1`).
+  Each entry is either a tab title string (e.g. `"Summary"`) or an object
+  `{{"title": "...", "headers": [...], "frozen_rows": 1}}`. Tab titles must
+  be unique (case-insensitive). `headers` populates row 1 with
+  `USER_ENTERED`; `frozen_rows` (0–20) freezes top header rows.
+- `folder_id` (string, optional): Destination Google Drive folder ID (moves
+  the created spreadsheet into that folder via Drive; omit for My Drive root).
+
+Example params:
+```json
+{{
+  "title": "Q4 Operating Budget",
+  "folder_id": "1FolderIdExample12345",
+  "tabs": [
+    {{"title": "Summary", "headers": ["Category", "Budget", "Actual", "Variance"], "frozen_rows": 1}},
+    "Notes"
+  ]
+}}
+```
+
+---
+
+### `manage_google_spreadsheet_tabs` — add, duplicate, or rename a tab
+
+Typed tab management via `spreadsheets:batchUpdate`. Proposal-time
+validation verifies tab name uniqueness and source tab existence, and shows
+the spreadsheet's existing tabs on the approval card.
+
+Parameters:
+- `spreadsheet_id` (string, required): Spreadsheet id.
+- `operation` (string, required): `"add"`, `"duplicate"`, or `"rename"`.
+- For `operation="add"`: `title` (required), optional `index` (0-based tab
+  position), optional `headers` (row-1 values), optional `frozen_rows` (0–20).
+- For `operation="duplicate"`: `source_tab` (required, case-sensitive
+  existing tab), `new_title` (required, unique), optional `index` (0-based
+  position; defaults to right after `source_tab`).
+- For `operation="rename"`: `tab` (required, case-sensitive existing tab),
+  `new_title` (required, unique).
+
+Example params (duplicate a quarterly template tab):
+```json
+{{
+  "spreadsheet_id": "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefg",
+  "operation": "duplicate",
+  "source_tab": "Q3",
+  "new_title": "Q4"
+}}
+```
+
+---
+
+### `edit_google_spreadsheet_structure` — insert or delete rows/columns
+
+Typed row/column insertion (`insertDimension`) and deletion
+(`deleteDimension`) via `spreadsheets:batchUpdate`. For deletions, proposal-
+time validation previews the cells and formulas being removed and verifies
+at approval time that those cells have not changed.
+
+Parameters:
+- `spreadsheet_id` (string, required): Spreadsheet id.
+- `tab` (string, required): Case-sensitive tab title.
+- `operation` (string, required): `"insert_rows"`, `"delete_rows"`,
+  `"insert_columns"`, or `"delete_columns"`.
+- `start_row` (integer, 1-based, required for row ops): First row to insert
+  before or delete (e.g. `10` inserts before row 10, shifting row 10 down).
+- `start_column` (string, A1 letters like `"C"`, required for column ops):
+  First column to insert before or delete.
+- `count` (integer, required): Number of rows (1–200) or columns (1–26).
+- `inherit_from_before` (boolean, optional, insert ops only): Whether new
+  rows/columns inherit formatting from the preceding row/column. Defaults to
+  `true` when inserting after row 1 / column A; must be `false` at row 1 /
+  column A.
+
+Example params (insert 3 rows above a row-15 totals row):
+```json
+{{
+  "spreadsheet_id": "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefg",
+  "tab": "Budget",
+  "operation": "insert_rows",
+  "start_row": 15,
+  "count": 3,
+  "inherit_from_before": true
+}}
+```
 
 Best practices:
-- Read the range (with `valueRenderOption=FORMULA`) in the same turn you
-  propose the edit; stale reads get rejected with a per-cell diff.
-- Propose one coherent edit per request (a row update, a column of new
-  values); don't bundle unrelated changes across distant ranges.
-- Formulas: existing formula cells must appear in `current_values` as
-  their formula text, and new formula strings in `values` are entered
-  as formulas (USER_ENTERED). The approval card shows formula cells by
-  their formulas, old and new."""
+- Read ranges with `valueRenderOption=FORMULA` in the same turn before
+  calling `edit_google_spreadsheet`; stale reads are rejected with a diff.
+- Prefer `append_google_spreadsheet_rows` for adding rows to logs/trackers,
+  and prefer multi-range `edits` on `edit_google_spreadsheet` when updating
+  several ranges on the same spreadsheet in one logical change.
+- For large bulk data dumps (> 1,000 cells), build an `.xlsx` in `run_python`
+  and upload via `upload_to_drive` instead of looping cell-edit cards."""

@@ -43,6 +43,10 @@ def _snippet(type_name: str, params: dict) -> str:
     ("create_skill", "Created"),
     ("edit_skill", "Saved"),
     ("edit_google_spreadsheet", "Saved"),
+    ("append_google_spreadsheet_rows", "Appended"),
+    ("create_google_spreadsheet", "Created"),
+    ("manage_google_spreadsheet_tabs", "Updated"),
+    ("edit_google_spreadsheet_structure", "Updated"),
     ("upload_to_drive", "Uploaded"),
     ("send_gmail_message", "Sent"),
     ("run_user_subagent", "Launched"),
@@ -123,6 +127,32 @@ def test_spreadsheet_and_skill_snippets():
     assert _snippet("edit_google_spreadsheet", {
         "spreadsheet_title": "Budget", "tab": "Q3", "range": "A1:B2",
     }) == "Budget -- Q3!A1:B2"
+    assert _snippet("edit_google_spreadsheet", {
+        "spreadsheet_title": "Budget",
+        "edits": [
+            {"tab": "Q3", "range": "A1"},
+            {"tab": "Summary", "range": "B2"},
+        ],
+    }) == "Budget -- 2 ranges across 2 tabs"
+    assert _snippet("append_google_spreadsheet_rows", {
+        "spreadsheet_title": "Expenses", "tab": "Log", "rows": [["a"], ["b"]],
+    }) == "Expenses -- Log (+2 rows)"
+    assert _snippet("create_google_spreadsheet", {
+        "title": "Q4 Budget", "tabs": [{"title": "Summary"}, {"title": "Notes"}],
+    }) == "Q4 Budget (2 tabs)"
+    assert _snippet("manage_google_spreadsheet_tabs", {
+        "spreadsheet_title": "Budget",
+        "operation": "duplicate",
+        "source_tab": "Q3",
+        "new_title": "Q4",
+    }) == "Budget -- duplicate 'Q3' as 'Q4'"
+    assert _snippet("edit_google_spreadsheet_structure", {
+        "spreadsheet_title": "Budget",
+        "tab": "Q3",
+        "operation": "insert_rows",
+        "start_row": 10,
+        "count": 2,
+    }) == "Budget -- Q3: Insert 2 rows before row 10"
     assert _snippet("create_skill", {"name": "deploy", "target": "project"}) == "Project: deploy"
     assert _snippet("edit_skill", {
         "skill_id": "abcd1234-rest", "project_autoload": True,

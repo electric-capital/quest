@@ -88,7 +88,13 @@ export function ActionRequestPreviewFields({
         return field.type === 'spreadsheet_diff' && field.grid ? (
           <div key={i} className={`${classPrefix}-field sheet-diff-field`}>
             <span className={`${classPrefix}-key`}>{field.key}: {field.value}</span>
-            <SpreadsheetDiffPreview grid={field.grid} />
+            <SpreadsheetDiffPreview
+              grid={field.grid}
+              colLabels={field.col_labels}
+              rowLabels={field.row_labels}
+              rowStatus={field.row_status}
+              variant={field.variant}
+            />
           </div>
         ) : field.type === 'skill_content_diff' && field.diff ? (
           <div key={i} className={`${classPrefix}-field skill-diff-field`}>

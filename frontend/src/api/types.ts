@@ -393,6 +393,12 @@ export interface PreviewField {
   // fall back to the plain value string.
   type?: string;
   grid?: SpreadsheetDiffGrid;
+  // Optional overrides for 'spreadsheet_diff' fields (e.g. append rows,
+  // structural delete previews).
+  col_labels?: string[];
+  row_labels?: string[];
+  row_status?: ('added' | 'deleted' | 'changed' | null)[];
+  variant?: 'spreadsheet' | 'rows';
   diff?: SkillContentDiff;
   files?: SubagentReturnFileEntry[];
   image?: DocImagePreview;

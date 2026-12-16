@@ -131,4 +131,32 @@ describe('ActionRequestPreviewFields (Quest Tables types)', () => {
     expect(container.querySelector('.table-schema-diff')).toBeNull();
     expect(container.querySelector('.table-rows-diff')).toBeNull();
   });
+
+  it('forwards optional labels, row_status, and variant on spreadsheet_diff fields', () => {
+    const appendField: PreviewField = {
+      key: 'Rows to append',
+      value: '1 row(s) x 2 col(s)',
+      type: 'spreadsheet_diff',
+      variant: 'rows',
+      col_labels: ['A · Date', 'B · Amount'],
+      row_labels: ['4', '5'],
+      row_status: [null, 'added'],
+      grid: {
+        start_row: 1,
+        start_col: 1,
+        target_start_row: 2,
+        target_start_col: 1,
+        target_end_row: 2,
+        target_end_col: 2,
+        current: [['2026-07-01', '50'], ['2026-07-15', '412.50']],
+        new: [['2026-07-15', '412.50']],
+        changed: [[false, false]],
+      },
+    };
+    const { container } = renderFields([appendField]);
+    expect(container.querySelector('.sheet-diff-table.rows-variant')).toBeTruthy();
+    const headers = Array.from(container.querySelectorAll('thead th')).map((th) => th.textContent);
+    expect(headers).toEqual(['Row', 'A · Date', 'B · Amount']);
+    expect(container.querySelector('tr.sheet-diff-row-added')).toBeTruthy();
+  });
 });

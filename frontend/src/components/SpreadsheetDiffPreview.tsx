@@ -154,6 +154,12 @@ export function SpreadsheetDiffPreview({
   // The rows variant's whole grid is the target: no in-target header tint.
   const headerTarget = (isTarget: boolean) => (isTarget && !rowsVariant ? ' in-target' : '');
   const legendKinds = ROW_KINDS.filter((kind) => rowStatus?.includes(kind));
+  const hasContext = rowsVariant && (
+    grid.start_row < grid.target_start_row
+    || grid.start_row + nRows - 1 > grid.target_end_row
+    || grid.start_col < grid.target_start_col
+    || grid.start_col + nCols - 1 > grid.target_end_col
+  );
 
   return (
     <div className="sheet-diff-scroll">
@@ -208,13 +214,18 @@ export function SpreadsheetDiffPreview({
         </tbody>
       </table>
       {rowsVariant ? (
-        legendKinds.length > 0 && (
+        (legendKinds.length > 0 || hasContext) && (
           <div className="sheet-diff-legend">
             {legendKinds.map((kind) => (
               <span key={kind} className="sheet-diff-legend-item">
                 <span className={`sheet-diff-swatch row-${kind}`} /> {kind}
               </span>
             ))}
+            {hasContext && (
+              <span className="sheet-diff-legend-item">
+                <span className="sheet-diff-swatch context" /> context
+              </span>
+            )}
           </div>
         )
       ) : (

@@ -45,6 +45,10 @@ from chat.action_request_types.edit_skill import EditSkillHandler
 from chat.action_request_types.create_routine import CreateRoutineHandler
 from chat.action_request_types.edit_routine import EditRoutineHandler
 from chat.action_request_types.edit_google_spreadsheet import EditGoogleSpreadsheetHandler
+from chat.action_request_types.append_google_spreadsheet_rows import AppendGoogleSpreadsheetRowsHandler
+from chat.action_request_types.create_google_spreadsheet import CreateGoogleSpreadsheetHandler
+from chat.action_request_types.manage_google_spreadsheet_tabs import ManageGoogleSpreadsheetTabsHandler
+from chat.action_request_types.edit_google_spreadsheet_structure import EditGoogleSpreadsheetStructureHandler
 from chat.action_request_types.reset_gcp_instance import ResetGcpInstanceHandler
 from chat.action_request_types.run_user_subagent import RunUserSubagentHandler
 from chat.action_request_types.subagent_return import SubagentReturnHandler
@@ -74,6 +78,10 @@ register_handler(EditSkillHandler())
 register_handler(CreateRoutineHandler())
 register_handler(EditRoutineHandler())
 register_handler(EditGoogleSpreadsheetHandler())
+register_handler(AppendGoogleSpreadsheetRowsHandler())
+register_handler(CreateGoogleSpreadsheetHandler())
+register_handler(ManageGoogleSpreadsheetTabsHandler())
+register_handler(EditGoogleSpreadsheetStructureHandler())
 register_handler(ResetGcpInstanceHandler())
 register_handler(RunUserSubagentHandler())
 register_handler(SubagentReturnHandler())
