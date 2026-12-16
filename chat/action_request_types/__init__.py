@@ -30,6 +30,8 @@ from chat.action_request_types.create_calendar_invite import _resolve_calendar_n
 # loader instead.
 from chat.action_request_types.create_calendar_invite import CreateCalendarInviteHandler
 from chat.action_request_types.edit_calendar_event import EditCalendarEventHandler
+from chat.action_request_types.respond_to_calendar_event import RespondToCalendarEventHandler
+from chat.action_request_types.delete_calendar_event import DeleteCalendarEventHandler
 from chat.action_request_types.create_memory import CreateMemoryHandler
 from chat.action_request_types.archive_memory import ArchiveMemoryHandler
 from chat.action_request_types.upload_to_drive import UploadToDriveHandler
@@ -53,6 +55,8 @@ from chat.action_request_types.rename_autoproject import RenameAutoProjectHandle
 # Register built-in handlers
 register_handler(CreateCalendarInviteHandler())
 register_handler(EditCalendarEventHandler())
+register_handler(RespondToCalendarEventHandler())
+register_handler(DeleteCalendarEventHandler())
 register_handler(CreateMemoryHandler())
 register_handler(ArchiveMemoryHandler())
 register_handler(UploadToDriveHandler())

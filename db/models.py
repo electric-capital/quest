@@ -43,6 +43,8 @@ class ActionRequestType(StrEnum):
     """
     CREATE_CALENDAR_INVITE = "create_calendar_invite"
     EDIT_CALENDAR_EVENT = "edit_calendar_event"
+    RESPOND_TO_CALENDAR_EVENT = "respond_to_calendar_event"
+    DELETE_CALENDAR_EVENT = "delete_calendar_event"
     CREATE_MEMORY = "create_memory"
     ARCHIVE_MEMORY = "archive_memory"
     UPLOAD_TO_DRIVE = "upload_to_drive"

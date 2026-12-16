@@ -211,9 +211,10 @@ AUTHED_HTTP_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                 "requests for that service. CoinGecko does not have a dedicated "
                 "skill -- see the CoinGecko notes below.\n"
                 "\n"
-                "The few GCP reads that Google exposes only as POST "
-                "(`organizations:search`, `entries:list`, `:getIamPolicy`) use the "
-                "sibling `authed_post` tool, NOT authed_get.\n"
+                "The few reads that Google exposes only as POST (Calendar "
+                "`freeBusy` and GCP `organizations:search`, `entries:list`, "
+                "`:getIamPolicy`) use the sibling `authed_post` tool, NOT "
+                "authed_get.\n"
                 "\n"
                 "CoinGecko notes (no dedicated system skill):\n"
                 "- Base URL: https://pro-api.coingecko.com/api/v3/\n"
@@ -324,9 +325,12 @@ AUTHED_HTTP_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
             "name": "authed_post",
             "description": (
                 "Make an authenticated POST request to the NARROW set of read-shaped "
-                "POST endpoints that Google Cloud only exposes as POST. This is NOT a "
-                "general POST proxy -- it can reach ONLY these endpoints today, all "
+                "POST endpoints that Google APIs only expose as POST. This is NOT a "
+                "general POST proxy -- it can reach ONLY these endpoints, all "
                 "read-only:\n"
+                "- `POST https://www.googleapis.com/calendar/v3/freeBusy` -- query "
+                "multi-person Google Calendar free/busy availability (body with "
+                "`timeMin`, `timeMax`, optional `timeZone`, and `items: [{\"id\": \"...\"}]`).\n"
                 "- `POST https://cloudresourcemanager.googleapis.com/v1/organizations:search` "
                 "-- search/list GCP organizations (optional `{\"query\": \"...\"}` body; "
                 "empty body lists all visible orgs).\n"
@@ -342,8 +346,8 @@ AUTHED_HTTP_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                 "allow-list, and POSTs to any other host or path are rejected. "
                 "Authentication credentials are injected automatically -- do NOT "
                 "include API keys in the URL, headers, or body. Exact body shapes and "
-                "example calls are documented in the `system:gcp` skill; load it via "
-                "`load_skills` first.\n"
+                "example calls are documented in `system:calendar` and `system:gcp`; "
+                "load the relevant skill via `load_skills` first.\n"
                 "\n"
                 "Size limit, force_large_response, and output_file behave exactly as "
                 "for authed_get: responses larger than ~3KB are rejected unless "
@@ -358,8 +362,8 @@ AUTHED_HTTP_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                         "type": "string",
                         "description": (
                             "The full upstream API URL. Must be HTTPS and match one of "
-                            "the two allow-listed read-shaped POST endpoints. "
-                            "Example: https://logging.googleapis.com/v2/entries:list"
+                            "the allow-listed read-shaped POST endpoints. "
+                            "Example: https://www.googleapis.com/calendar/v3/freeBusy"
                         ),
                     },
                     "body": {

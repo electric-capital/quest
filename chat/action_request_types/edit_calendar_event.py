@@ -20,40 +20,54 @@ overwrite a version of the event it never read, so the write is refused
 with instructions to re-read the event.
 
 Proposal-time validation also captures the live event (title, times,
-attendees, location, description, recurrence scope) as the
-server-injected ``current_event`` param so the preview card can render
-before/after values and a line diff for description changes.
+attendees, location, description, transparency, conference status,
+recurrence scope) as the server-injected ``current_event`` param so the
+preview card can render before/after values and a line diff for
+description changes.
 """
 
 from __future__ import annotations
 
 import logging
-import re
-from datetime import date, datetime, timedelta
-from urllib.parse import quote
 
 import httpx
-from dateutil import parser as dateutil_parser
 
 from auth.google_credentials import make_authenticated_request
-from chat.action_request_types.base import ActionRequestHandler
-from chat.action_request_types._google import _extract_google_api_error, require_google_scope
+from chat.action_request_types._calendar import (
+    CALENDAR_EVENTS_SCOPE,
+    _attendee_email,
+    _attendee_explicit_optional,
+    _build_meet_conference_data,
+    _calendar_reauth_message,
+    _check_order,
+    _event_url,
+    _extract_meet_link,
+    _format_attendee_preview,
+    _format_preview_end,
+    _format_preview_time,
+    _format_send_updates_preview,
+    _format_transparency,
+    _is_all_day,
+    _normalize_timezone,
+    _parse_event_time,
+    _reauth_or_api_error,
+    _same_instant,
+    _snapshot_event,
+    _validate_add_google_meet,
+    _validate_attendees,
+    _validate_event_id,
+    _validate_expected_updated,
+    _validate_send_updates,
+    _validate_transparency,
+)
+from chat.action_request_types._google import require_google_scope
 from chat.action_request_types._param_validation import reject_unknown_params
 from chat.action_request_types._skill_content_edit import build_content_diff
-from chat.action_request_types.create_calendar_invite import (
-    CALENDAR_API_BASE,
-    _EMAIL_RE,
-    _calendar_reauth_message,
-    _format_preview_datetime,
-    _normalize_timezone,
-    _parse_event_datetime,
-    _resolve_calendar_name,
-)
+from chat.action_request_types.base import ActionRequestHandler
+from chat.action_request_types.create_calendar_invite import _resolve_calendar_name
 from db.models import ActionRequestType
 
 logger = logging.getLogger(__name__)
-
-CALENDAR_EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events"
 
 # `calendar_name` and `current_event` are server-injected after the
 # model-supplied params validate (enrich_params_for_preview /
@@ -70,10 +84,14 @@ _ALLOWED_PARAMS = frozenset({
     "attendees",
     "location",
     "description",
+    "transparency",
+    "add_google_meet",
+    "send_updates",
 })
 
 # The subset of params that actually change the event. At least one is
-# required; the rest of the allow-list identifies the target.
+# required; the rest of the allow-list identifies the target or controls
+# notification delivery.
 _EDITABLE_FIELDS = (
     "summary",
     "start",
@@ -82,10 +100,9 @@ _EDITABLE_FIELDS = (
     "attendees",
     "location",
     "description",
+    "transparency",
+    "add_google_meet",
 )
-
-_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_EVENT_ID_RE = re.compile(r"^[A-Za-z0-9_@.\-]{1,1024}$")
 
 _FIELD_LABELS = {
     "summary": "Title",
@@ -95,145 +112,14 @@ _FIELD_LABELS = {
     "attendees": "Attendees",
     "location": "Location",
     "description": "Description",
+    "transparency": "Show as",
+    "add_google_meet": "Video call",
 }
-
-
-# ---------------------------------------------------------------------------
-# Time helpers
-# ---------------------------------------------------------------------------
-
-
-def _is_all_day(value: str | None) -> bool:
-    return bool(value) and bool(_DATE_ONLY_RE.match(value))
-
-
-def _parse_event_time(value: object, field_name: str, time_zone: str | None) -> str:
-    """Normalize a model-supplied start/end.
-
-    Accepts an all-day ``YYYY-MM-DD`` date (returned unchanged) or an
-    RFC3339 datetime (returned as an aware ISO string, the naive case
-    localized to ``time_zone``). Raises ValueError on anything else.
-    """
-    if value is None or not str(value).strip():
-        raise ValueError(f"Missing required parameter: {field_name}")
-    raw = str(value).strip()
-    if _DATE_ONLY_RE.match(raw):
-        try:
-            date.fromisoformat(raw)
-        except ValueError as exc:
-            raise ValueError(f"{field_name} must be a valid YYYY-MM-DD date") from exc
-        return raw
-    return _parse_event_datetime(raw, field_name, time_zone).isoformat()
-
-
-def _time_sort_key(value: str) -> datetime:
-    """A comparable datetime for either an all-day date or an RFC3339 value."""
-    if _is_all_day(value):
-        return datetime.combine(date.fromisoformat(value), datetime.min.time())
-    return dateutil_parser.isoparse(value)
-
-
-def _check_order(start: str, end: str) -> None:
-    if _is_all_day(start) != _is_all_day(end):
-        raise ValueError(
-            "start and end must both be all-day dates (YYYY-MM-DD) or both "
-            "be RFC3339 datetimes. When switching an event between timed and "
-            "all-day, supply both start and end."
-        )
-    if _time_sort_key(end) <= _time_sort_key(start):
-        if _is_all_day(start):
-            raise ValueError(
-                "end must be after start (all-day end dates are exclusive: "
-                "a one-day event on 2026-03-18 ends on 2026-03-19)"
-            )
-        raise ValueError("end must be after start")
-
-
-def _same_instant(a: object, b: object) -> bool:
-    """Whether two RFC3339 strings name the same instant (format-tolerant)."""
-    a_str = str(a or "").strip()
-    b_str = str(b or "").strip()
-    if a_str == b_str:
-        return True
-    if not a_str or not b_str:
-        return False
-    try:
-        return dateutil_parser.isoparse(a_str) == dateutil_parser.isoparse(b_str)
-    except (ValueError, OverflowError):
-        return False
-
-
-def _live_time(bound: dict | None) -> str | None:
-    """The comparable string form of a live event start/end object."""
-    if not isinstance(bound, dict):
-        return None
-    if bound.get("date"):
-        return str(bound["date"])
-    if bound.get("dateTime"):
-        return str(bound["dateTime"])
-    return None
-
-
-def _format_preview_time(value: str | None, time_zone: str | None) -> str:
-    if not value:
-        return ""
-    if _is_all_day(value):
-        parsed = date.fromisoformat(value)
-        return parsed.strftime("%b %d, %Y").replace(" 0", " ") + " (all day)"
-    try:
-        return _format_preview_datetime(value, time_zone)
-    except (ValueError, OverflowError):
-        return value
-
-
-def _format_preview_end(value: str | None, time_zone: str | None) -> str:
-    """All-day end dates are exclusive in the API; show the inclusive day."""
-    if value and _is_all_day(value):
-        inclusive = date.fromisoformat(value) - timedelta(days=1)
-        return inclusive.strftime("%b %d, %Y").replace(" 0", " ") + " (all day)"
-    return _format_preview_time(value, time_zone)
-
-
-# ---------------------------------------------------------------------------
-# Live event helpers
-# ---------------------------------------------------------------------------
-
-
-def _event_url(params: dict) -> str:
-    calendar_path = quote(str(params.get("calendar_id") or "primary"), safe="")
-    event_path = quote(str(params["event_id"]), safe="")
-    return f"{CALENDAR_API_BASE}/calendars/{calendar_path}/events/{event_path}"
 
 
 async def _fetch_event(user: dict, params: dict) -> httpx.Response:
     async with httpx.AsyncClient(timeout=30.0) as client:
         return await make_authenticated_request(client, user, "GET", _event_url(params))
-
-
-def _snapshot_event(event: dict) -> dict:
-    """Reduce a live event resource to the fields the card and checks use."""
-    attendees = []
-    for attendee in event.get("attendees") or []:
-        if isinstance(attendee, dict) and attendee.get("email"):
-            attendees.append(str(attendee["email"]))
-    start = event.get("start") if isinstance(event.get("start"), dict) else {}
-    end = event.get("end") if isinstance(event.get("end"), dict) else {}
-    return {
-        "summary": str(event.get("summary") or ""),
-        "start": _live_time(start),
-        "end": _live_time(end),
-        "time_zone": start.get("timeZone") or end.get("timeZone"),
-        "attendees": attendees,
-        "location": str(event.get("location") or ""),
-        "description": str(event.get("description") or ""),
-        "html_link": event.get("htmlLink"),
-        "updated": event.get("updated"),
-        "status": event.get("status"),
-        # A master event carries `recurrence`; an expanded instance carries
-        # `recurringEventId`. Editing the former touches every occurrence.
-        "recurring_series": bool(event.get("recurrence")),
-        "recurring_instance": bool(event.get("recurringEventId")),
-    }
 
 
 def _changed_fields(params: dict, current: dict | None) -> list[str]:
@@ -261,22 +147,29 @@ def _changed_fields(params: dict, current: dict | None) -> list[str]:
                 )
             )
         elif field == "attendees":
-            same = sorted(e.lower() for e in new_value) == sorted(
-                e.lower() for e in (live_value or [])
-            )
+            new_emails = sorted(_attendee_email(a).lower() for a in new_value)
+            live_emails = sorted(e.lower() for e in (live_value or []))
+            if new_emails != live_emails:
+                same = False
+            else:
+                live_opt = {e.lower() for e in (current.get("optional_attendees") or [])}
+                same = True
+                for entry in new_value:
+                    explicit_opt = _attendee_explicit_optional(entry)
+                    if explicit_opt is not None:
+                        was_opt = _attendee_email(entry).lower() in live_opt
+                        if explicit_opt != was_opt:
+                            same = False
+                            break
+        elif field == "transparency":
+            same = str(new_value or "opaque") == str(live_value or "opaque")
+        elif field == "add_google_meet":
+            same = not bool(new_value) or bool(current.get("has_conference"))
         else:
             same = str(new_value or "") == str(live_value or "")
         if not same:
             changed.append(field)
     return changed
-
-
-def _reauth_or_api_error(response: httpx.Response, *, what: str) -> RuntimeError:
-    if response.status_code in (401, 403):
-        error_text = _extract_google_api_error(response).lower()
-        if "insufficient" in error_text or "permission" in error_text or "scope" in error_text:
-            return RuntimeError(_calendar_reauth_message())
-    return RuntimeError(f"Google Calendar API error ({what}): {_extract_google_api_error(response)}")
 
 
 class EditCalendarEventHandler(ActionRequestHandler):
@@ -295,9 +188,15 @@ class EditCalendarEventHandler(ActionRequestHandler):
             validated against the live event's other bound.
         time_zone (str, optional): IANA zone applied to the event's start
             and end.
-        attendees (list[str], optional): The COMPLETE replacement attendee
-            list -- omitted addresses are removed. Google emails the
-            attendees about the change after approval.
+        attendees (list[str | dict], optional): The COMPLETE replacement
+            attendee list -- omitted addresses are removed. Entries may be
+            email strings or ``{"email": "...", "optional": true|false}``.
+        transparency (str, optional): ``"opaque"`` (busy) or
+            ``"transparent"`` (free).
+        add_google_meet (bool, optional): Attach a new Google Meet link
+            when the event does not already have conferencing.
+        send_updates (str, optional): ``"all"``, ``"externalOnly"``, or
+            ``"none"``. Defaults to ``"all"`` when attendees are present.
     """
 
     @property
@@ -329,33 +228,10 @@ class EditCalendarEventHandler(ActionRequestHandler):
     def validate_params(self, params: dict) -> dict:
         reject_unknown_params(self.type_name.value, params, _ALLOWED_PARAMS)
 
-        event_id = params.get("event_id")
-        if not isinstance(event_id, str) or not event_id.strip():
-            raise ValueError("Missing required parameter: event_id")
-        event_id = event_id.strip()
-        if not _EVENT_ID_RE.match(event_id):
-            raise ValueError(
-                f"event_id does not look like a Google Calendar event id: "
-                f"'{event_id[:80]}'. Pass the `id` field from a Calendar API "
-                "event read, not the event URL."
-            )
-
-        expected_updated = params.get("expected_updated")
-        if not isinstance(expected_updated, str) or not expected_updated.strip():
-            raise ValueError(
-                "Missing required parameter: expected_updated. Read the event "
-                "first (authed_get on /calendars/{calendarId}/events/{eventId}) "
-                "and pass its `updated` timestamp, so the edit can be verified "
-                "against the live event."
-            )
-        expected_updated = expected_updated.strip()
-        try:
-            dateutil_parser.isoparse(expected_updated)
-        except (ValueError, OverflowError) as exc:
-            raise ValueError(
-                "expected_updated must be the event's `updated` RFC3339 timestamp"
-            ) from exc
-
+        event_id = _validate_event_id(params.get("event_id"))
+        expected_updated = _validate_expected_updated(
+            params.get("expected_updated"), required=True,
+        )
         calendar_id = str(params.get("calendar_id") or "primary").strip() or "primary"
 
         validated: dict = {
@@ -381,24 +257,25 @@ class EditCalendarEventHandler(ActionRequestHandler):
             _check_order(validated["start"], validated["end"])
 
         if "attendees" in params:
-            raw_attendees = params.get("attendees")
-            if not isinstance(raw_attendees, list):
-                raise ValueError("attendees must be a list of email addresses")
-            attendee_emails: list[str] = []
-            for attendee in raw_attendees:
-                email = str(attendee).strip()
-                if not email:
-                    continue
-                if not _EMAIL_RE.match(email):
-                    raise ValueError(f"attendees must contain valid email addresses: {email}")
-                if email not in attendee_emails:
-                    attendee_emails.append(email)
-            validated["attendees"] = attendee_emails
+            validated["attendees"] = _validate_attendees(
+                params.get("attendees"),
+                preserve_explicit_required=True,
+            )
 
         for optional_key in ("location", "description"):
             if optional_key in params:
                 value = params.get(optional_key)
                 validated[optional_key] = "" if value is None else str(value).strip()
+
+        if "transparency" in params and params.get("transparency") is not None:
+            validated["transparency"] = _validate_transparency(params["transparency"])
+
+        if "add_google_meet" in params and params.get("add_google_meet") is not None:
+            if _validate_add_google_meet(params["add_google_meet"]):
+                validated["add_google_meet"] = True
+
+        if "send_updates" in params and params.get("send_updates") is not None:
+            validated["send_updates"] = _validate_send_updates(params["send_updates"])
 
         if not any(field in validated for field in _EDITABLE_FIELDS):
             raise ValueError(
@@ -411,9 +288,10 @@ class EditCalendarEventHandler(ActionRequestHandler):
     async def validate_against_upstream(self, params: dict, user: dict) -> dict:
         """Verify expected_updated against the live event at proposal time.
 
-        Also rejects unknown events, no-op edits, and start/end pairs that
-        end up out of order once merged with the live event, and captures
-        the ``current_event`` snapshot for the preview card. Transient
+        Also rejects unknown events, no-op edits, adding Meet to an event
+        that already has a conference link, and start/end pairs that end
+        up out of order once merged with the live event, and captures the
+        ``current_event`` snapshot for the preview card. Transient
         failures (network, 401/403, 5xx) log a WARNING and fall through --
         execute() re-verifies at Approve time, so the safety check is
         never skipped, only deferred.
@@ -464,6 +342,14 @@ class EditCalendarEventHandler(ActionRequestHandler):
                 f"{current.get('updated')!r}). Re-read the event via authed_get "
                 f"{_event_url(params)} and pass its current `updated` value as "
                 "expected_updated."
+            )
+
+        if params.get("add_google_meet") and current.get("has_conference"):
+            existing = current.get("meet_link")
+            detail = f" ({existing})" if existing else ""
+            raise ValueError(
+                f"Event '{params['event_id']}' already has a conference link "
+                f"attached{detail}; cannot add another Google Meet link."
             )
 
         effective_start = params.get("start") or current.get("start")
@@ -552,18 +438,66 @@ class EditCalendarEventHandler(ActionRequestHandler):
                 new_set = list(new_value)
                 old_set = list(old_value or []) if current else []
                 if current is None:
-                    fields.append({"key": label, "value": ", ".join(new_set) or "(none)"})
+                    fields.append({
+                        "key": label,
+                        "value": ", ".join(_format_attendee_preview(e) for e in new_set) or "(none)",
+                    })
                 else:
-                    added = [e for e in new_set if e.lower() not in {o.lower() for o in old_set}]
-                    removed = [e for e in old_set if e.lower() not in {n.lower() for n in new_set}]
+                    old_lower = {o.lower() for o in old_set}
+                    new_lower = {_attendee_email(n).lower() for n in new_set}
+                    old_opt_lower = {
+                        o.lower() for o in (current.get("optional_attendees") or [])
+                    }
+                    added = [
+                        _format_attendee_preview(e)
+                        for e in new_set
+                        if _attendee_email(e).lower() not in old_lower
+                    ]
+                    removed = [e for e in old_set if e.lower() not in new_lower]
+                    marked_optional = [
+                        _attendee_email(e)
+                        for e in new_set
+                        if _attendee_email(e).lower() in old_lower
+                        and _attendee_explicit_optional(e) is True
+                        and _attendee_email(e).lower() not in old_opt_lower
+                    ]
+                    marked_required = [
+                        _attendee_email(e)
+                        for e in new_set
+                        if _attendee_email(e).lower() in old_lower
+                        and _attendee_explicit_optional(e) is False
+                        and _attendee_email(e).lower() in old_opt_lower
+                    ]
                     parts = []
                     if added:
                         parts.append("add " + ", ".join(added))
                     if removed:
                         parts.append("remove " + ", ".join(removed))
+                    if marked_optional:
+                        parts.append("mark optional: " + ", ".join(marked_optional))
+                    if marked_required:
+                        parts.append("mark required: " + ", ".join(marked_required))
                     fields.append({
                         "key": label,
-                        "value": "; ".join(parts) or ", ".join(new_set) or "(none)",
+                        "value": (
+                            "; ".join(parts)
+                            or ", ".join(_format_attendee_preview(e) for e in new_set)
+                            or "(none)"
+                        ),
+                    })
+            elif field == "transparency":
+                fields.append({
+                    "key": label,
+                    "value": _before_after(
+                        _format_transparency(old_value),
+                        _format_transparency(new_value),
+                    ),
+                })
+            elif field == "add_google_meet":
+                if new_value:
+                    fields.append({
+                        "key": label,
+                        "value": "Add Google Meet link",
                     })
             else:
                 fields.append({
@@ -571,14 +505,21 @@ class EditCalendarEventHandler(ActionRequestHandler):
                     "value": _before_after(str(old_value or ""), str(new_value or "")),
                 })
 
-        resulting_attendees = (
-            params["attendees"] if "attendees" in params else (current or {}).get("attendees") or []
-        )
-        if resulting_attendees:
-            fields.append({
-                "key": "Notifications",
-                "value": "Attendees will be emailed about the change",
-            })
+        if "attendees" in params:
+            has_attendees: bool | None = bool(params["attendees"])
+        elif current is not None:
+            has_attendees = bool(current.get("attendees"))
+        else:
+            has_attendees = None
+
+        fields.append({
+            "key": "Notifications",
+            "value": _format_send_updates_preview(
+                params.get("send_updates"),
+                has_attendees=has_attendees,
+                action="edit",
+            ),
+        })
         return fields
 
     # ------------------------------------------------------------------
@@ -626,6 +567,11 @@ class EditCalendarEventHandler(ActionRequestHandler):
                 "event and issue a new edit_calendar_event request with its "
                 "current `updated` value as expected_updated."
             )
+        if params.get("add_google_meet") and current.get("has_conference"):
+            raise RuntimeError(
+                f"Event '{params['event_id']}' already has a conference link "
+                "attached; refusing to overwrite it."
+            )
 
         body: dict = {}
         if "summary" in params:
@@ -634,6 +580,10 @@ class EditCalendarEventHandler(ActionRequestHandler):
             body["location"] = params["location"]
         if "description" in params:
             body["description"] = params["description"]
+        if "transparency" in params:
+            body["transparency"] = params["transparency"]
+        if params.get("add_google_meet"):
+            body["conferenceData"] = _build_meet_conference_data()
 
         if any(key in params for key in ("start", "end", "time_zone")):
             effective_start = params.get("start") or current.get("start")
@@ -658,21 +608,34 @@ class EditCalendarEventHandler(ActionRequestHandler):
 
         if "attendees" in params:
             # Preserve each kept attendee's existing record (responseStatus,
-            # optional, organizer flags) by matching on email.
+            # optional, organizer flags) by matching on email; apply explicit
+            # `optional` overrides when supplied.
             live_by_email = {
                 str(a.get("email", "")).lower(): a
                 for a in (live_event.get("attendees") or [])
                 if isinstance(a, dict) and a.get("email")
             }
-            body["attendees"] = [
-                live_by_email.get(email.lower(), {"email": email})
-                for email in params["attendees"]
-            ]
+            patched_attendees = []
+            for entry in params["attendees"]:
+                email = _attendee_email(entry)
+                record = dict(live_by_email.get(email.lower(), {"email": email}))
+                explicit_opt = _attendee_explicit_optional(entry)
+                if explicit_opt is not None:
+                    record["optional"] = explicit_opt
+                patched_attendees.append(record)
+            body["attendees"] = patched_attendees
 
         resulting_attendees = (
             params["attendees"] if "attendees" in params else current.get("attendees") or []
         )
-        request_params = {"sendUpdates": "all"} if resulting_attendees else None
+        request_params: dict[str, str] = {}
+        if "send_updates" in params:
+            request_params["sendUpdates"] = params["send_updates"]
+        elif resulting_attendees:
+            request_params["sendUpdates"] = "all"
+
+        if params.get("add_google_meet"):
+            request_params["conferenceDataVersion"] = "1"
 
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
@@ -682,7 +645,7 @@ class EditCalendarEventHandler(ActionRequestHandler):
                     "PATCH",
                     _event_url(params),
                     json=body,
-                    params=request_params,
+                    params=request_params or None,
                 )
         except Exception as exc:
             from fastapi import HTTPException
@@ -694,7 +657,7 @@ class EditCalendarEventHandler(ActionRequestHandler):
             raise _reauth_or_api_error(response, what="updating the event")
 
         payload = response.json()
-        return {
+        result: dict = {
             "success": True,
             "calendar_id": params["calendar_id"],
             "event_id": payload.get("id", params["event_id"]),
@@ -703,3 +666,7 @@ class EditCalendarEventHandler(ActionRequestHandler):
             "updated_fields": [f for f in _EDITABLE_FIELDS if f in params],
             "updated": payload.get("updated"),
         }
+        meet_link = _extract_meet_link(payload)
+        if meet_link:
+            result["meet_link"] = meet_link
+        return result

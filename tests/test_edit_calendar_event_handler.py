@@ -358,7 +358,8 @@ def test_preview_without_snapshot_shows_new_values_only():
     assert fields["Start"]["value"] == "Mar 18, 2026 (all day)"
     assert fields["End"]["value"] == "Mar 19, 2026 (all day)"  # exclusive end shown inclusive
     assert fields["Description"] == {"key": "Description", "value": "plain"}
-    assert "Scope" not in fields and "Notifications" not in fields
+    assert "Scope" not in fields
+    assert fields["Notifications"]["value"] == "Default (attendees will be emailed if present)"
 
 
 # ---------------------------------------------------------------------------
@@ -463,3 +464,111 @@ def test_execute_surfaces_api_errors(monkeypatch):
     params = handler.validate_params(_params())
     with pytest.raises(RuntimeError, match="Google Calendar API error \\(updating the event\\): boom"):
         _run(handler.execute(params, _user()))
+
+
+# ---------------------------------------------------------------------------
+# New everyday options: Google Meet, transparency, optional attendees, send_updates
+# ---------------------------------------------------------------------------
+
+
+def test_edit_add_google_meet_flow(monkeypatch):
+    captured = []
+    event = _live_event()
+
+    async def _fake_request(client, user, method, url, **kwargs):
+        captured.append({"method": method, "url": url, "kwargs": kwargs})
+        if method == "GET":
+            return _FakeResponse(event)
+        if method == "PATCH":
+            merged = dict(event)
+            merged.update(kwargs.get("json") or {})
+            merged["hangoutLink"] = "https://meet.google.com/abc-defg-hij"
+            merged["updated"] = "2026-03-11T00:00:00.000Z"
+            return _FakeResponse(merged)
+        return _FakeResponse({}, status_code=500)
+
+    monkeypatch.setattr(
+        "chat.action_request_types.edit_calendar_event.make_authenticated_request",
+        _fake_request,
+    )
+    handler = _handler()
+    params = handler.validate_params({
+        "event_id": "abc123",
+        "expected_updated": UPDATED,
+        "add_google_meet": True,
+        "send_updates": "none",
+    })
+    params = _run(handler.validate_against_upstream(params, _user()))
+    fields = _preview_map(_run(handler.render_preview(params)))
+    assert fields["Video call"]["value"] == "Add Google Meet link"
+    assert fields["Notifications"]["value"] == "None (no update emails will be sent)"
+
+    result = _run(handler.execute(params, _user()))
+    patch = [c for c in captured if c["method"] == "PATCH"][0]
+    assert patch["kwargs"]["params"] == {"sendUpdates": "none", "conferenceDataVersion": "1"}
+    create_req = patch["kwargs"]["json"]["conferenceData"]["createRequest"]
+    assert create_req["conferenceSolutionKey"] == {"type": "hangoutsMeet"}
+    assert create_req["requestId"]
+    assert result["meet_link"] == "https://meet.google.com/abc-defg-hij"
+
+
+def test_edit_add_google_meet_rejects_existing_conference(monkeypatch):
+    _fake_calendar_api(monkeypatch, event=_live_event(hangoutLink="https://meet.google.com/old"))
+    handler = _handler()
+    params = handler.validate_params({
+        "event_id": "abc123",
+        "expected_updated": UPDATED,
+        "add_google_meet": True,
+    })
+    with pytest.raises(ValueError, match="already has a conference link"):
+        _run(handler.validate_against_upstream(params, _user()))
+    with pytest.raises(RuntimeError, match="already has a conference link"):
+        _run(handler.execute(params, _user()))
+
+
+def test_edit_transparency_and_optional_attendees(monkeypatch):
+    captured = []
+    _fake_calendar_api(monkeypatch, captured=captured)
+    handler = _handler()
+    params = handler.validate_params({
+        "event_id": "abc123",
+        "expected_updated": UPDATED,
+        "transparency": "transparent",
+        "attendees": [
+            {"email": "alice@example.com", "optional": True},
+            {"email": "bob@example.com", "optional": False},
+        ],
+        "send_updates": "externalOnly",
+    })
+    params = _run(handler.validate_against_upstream(params, _user()))
+    fields = _preview_map(_run(handler.render_preview(params)))
+    assert fields["Show as"]["value"] == "Busy (opaque)  →  Free (transparent)"
+    assert "mark optional: alice@example.com" in fields["Attendees"]["value"]
+    assert "mark required: bob@example.com" in fields["Attendees"]["value"]
+    assert "External attendees only" in fields["Notifications"]["value"]
+
+    _run(handler.execute(params, _user()))
+    patch = [c for c in captured if c["method"] == "PATCH"][0]
+    assert patch["kwargs"]["params"] == {"sendUpdates": "externalOnly"}
+    assert patch["kwargs"]["json"]["transparency"] == "transparent"
+    assert patch["kwargs"]["json"]["attendees"] == [
+        {"email": "alice@example.com", "responseStatus": "accepted", "optional": True},
+        {"email": "bob@example.com", "responseStatus": "needsAction", "optional": False},
+    ]
+
+
+def test_edit_rejects_invalid_new_options():
+    handler = _handler()
+    with pytest.raises(ValueError, match="transparency"):
+        handler.validate_params(_params(transparency="busy"))
+    with pytest.raises(ValueError, match="add_google_meet must be a boolean"):
+        handler.validate_params(_params(add_google_meet="yes"))
+    with pytest.raises(ValueError, match="send_updates"):
+        handler.validate_params(_params(send_updates="everyone"))
+    with pytest.raises(ValueError, match="No changes supplied"):
+        handler.validate_params({
+            "event_id": "abc123",
+            "expected_updated": UPDATED,
+            "add_google_meet": False,
+            "send_updates": "none",
+        })

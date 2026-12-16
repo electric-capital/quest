@@ -185,10 +185,18 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
         "requires_user": True,
         "retry_on_401": True,
         "allowed_endpoints": [
-            r"^/calendar/v3/users/me/calendarList$",           # list calendars
-            r"^/calendar/v3/users/me/calendarList/[^/]+$",     # get a specific calendar
-            r"^/calendar/v3/calendars/[^/]+/events$",          # list events
-            r"^/calendar/v3/calendars/[^/]+/events/[^/]+$",    # get a specific event
+            r"^/calendar/v3/users/me/calendarList$",                       # list calendars
+            r"^/calendar/v3/users/me/calendarList/[^/]+$",                 # get a specific calendar
+            r"^/calendar/v3/users/me/settings/timezone$",                  # get user's calendar timezone
+            r"^/calendar/v3/calendars/[^/]+/events$",                      # list events
+            r"^/calendar/v3/calendars/[^/]+/events/[^/]+$",                # get a specific event
+            r"^/calendar/v3/calendars/[^/]+/events/[^/]+/instances$",      # list instances of a recurring event
+        ],
+        "allowed_post_endpoints": [
+            # Multi-person availability lookup (read-only POST; body carries
+            # timeMin, timeMax, timeZone, items=[{"id": ...}]). Reachable only
+            # via authed_post.
+            r"^/calendar/v3/freeBusy$",
         ],
     },
     "www.googleapis.com/drive/v3": {
@@ -1611,10 +1619,10 @@ async def handle_authed_post(
     This is the POST-capable sibling of ``handle_authed_get``. It is NOT a
     general POST proxy: the target host must be registered in
     ``_SERVICE_REGISTRY`` AND the path must match that host's
-    ``allowed_post_endpoints`` allow-list, which today contains only the
-    read-shaped GCP verbs ``organizations:search``, ``entries:list`` and the
-    project / billing-account ``:getIamPolicy`` reads. Write verbs are absent
-    from every POST allow-list and are therefore unreachable.
+    ``allowed_post_endpoints`` allow-list, which contains only read-shaped
+    POST endpoints (Google Calendar ``freeBusy`` and the read-shaped GCP verbs
+    ``organizations:search``, ``entries:list``, and ``:getIamPolicy``). Write
+    verbs are absent from every POST allow-list and are therefore unreachable.
 
     Args:
         url: Full upstream API URL (must be HTTPS and match a known service +
