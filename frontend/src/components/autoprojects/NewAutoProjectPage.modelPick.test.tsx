@@ -1,6 +1,6 @@
 // The New AutoProject page with the real composer: the model saved with the
 // AutoProject (POST /autoprojects) is the one the user picked and still sees,
-// whatever the "Public AutoProject" box did in between. The page's other
+// whatever the public switch did in between. The page's other
 // behaviour is covered in NewAutoProjectPage.test.tsx with a stubbed composer.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -85,7 +85,7 @@ function pickModel(id: string) {
 
 async function togglePublic() {
   await act(async () => {
-    fireEvent.click(screen.getByRole('checkbox', { name: /Public AutoProject/ }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Create public AutoProject' }));
   });
 }
 
@@ -119,7 +119,7 @@ beforeEach(async () => {
 afterEach(cleanup);
 
 describe('NewAutoProjectPage model pick', () => {
-  it('saves a pick made before the tick when it is allowed for public use', async () => {
+  it('saves a pick made before the switch when it is allowed for public use', async () => {
     pickModel(BOTH);
     await togglePublic();
     expect(menuTrigger().textContent).toContain(BOTH);

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Folder } from 'lucide-react'
-import '../NewProjectModal.css'
 import './NewAutoProjectPage.css'
 import { apiErrorCode } from '../../api/request'
 import { createAutoProject } from '../../api/autoprojectsApi'
@@ -18,6 +17,7 @@ import { UploadProgress, type UploadStatus } from '../UploadProgress'
 import { AutoProjectComposer } from './AutoProjectComposer'
 import { FolderPickerDialog } from './AutoProjectFolderDialogs'
 import { AutoProjectNotice, autoprojectNoticeState } from './AutoProjectNotice'
+import { PublicAutoProjectSwitch } from './PublicAutoProjectSwitch'
 import {
   initialUploadStatus,
   startAutoProjectRunFromComposer,
@@ -78,10 +78,10 @@ async function createAutoProjectForSubmission(
  *    start, or some attachments failed to upload, the message rides the
  *    router state to the AutoProject page's AutoProjectNotice.
  *
- * The "Public AutoProject" checkbox (the New Project modal's, with its
- * styles) is sent as `public` and cannot be changed after the create. Ticking
- * it puts the composer in its public state before anything is sent; a model
- * picked before the tick stays picked when it is allowed there.
+ * The "Create public AutoProject" switch is sent as `public` and cannot be
+ * changed after the create. Turning it on puts the composer in its public
+ * state (the warning above the input) before anything is sent; a model picked
+ * before that stays picked when it is allowed there.
  *
  * The composer is bound to AUTOPROJECT_DRAFT_KEY (AutoProjectComposer's header covers the
  * draft-key rules). Send is guarded against a double submit.
@@ -195,21 +195,7 @@ export function NewAutoProjectPage({
             </button>
           </div>
         )}
-        <label className="new-project-public-row autoproject-new-page-public">
-          <input
-            type="checkbox"
-            checked={isPublic}
-            onChange={(e) => setIsPublic(e.target.checked)}
-            disabled={submitting}
-          />
-          <span className="new-project-public-label">
-            Public AutoProject
-            <span className="new-project-public-hint">
-              Updates get internet access from the code sandbox, but no access to your internal data
-              or connected services (no email, Slack, memories, or skills). Cannot be changed later.
-            </span>
-          </span>
-        </label>
+        <PublicAutoProjectSwitch checked={isPublic} onChange={setIsPublic} disabled={submitting} />
         {error && (
           <div className="autoproject-new-page-error">
             <AutoProjectNotice message={error} onDismiss={() => setError(null)} />

@@ -1,0 +1,95 @@
+/* PublicAutoProjectSwitch: label, "i" button and switch on one centred line of
+ * the New AutoProject page. The switch itself is .svc-cred-toggle
+ * (ServiceCredentialsSection.css). */
+
+/* Positioned: the bubble is centred on the row, not on the "i", so it never
+   runs off a phone's edge. */
+.public-autoproject-switch {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 auto 1.25rem;
+  width: 100%;
+  max-width: 34rem;
+}
+
+.public-autoproject-switch-label {
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.public-autoproject-switch-info {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 0.12s;
+}
+
+.public-autoproject-switch-info:hover,
+.public-autoproject-switch-info[aria-expanded='true'] {
+  color: var(--text);
+}
+
+.public-autoproject-switch-info:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Above the row: below it, the bubble would cover the composer's warning. */
+.public-autoproject-switch-bubble:not([hidden]) {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: block;
+  box-sizing: border-box;
+  width: min(24rem, 100%);
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background-color: var(--surface-overlay);
+  box-shadow: var(--shadow-menu);
+  color: var(--text-secondary);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  text-align: left;
+}
+
+/* Keeps the bubble open while the mouse crosses the gap to it. */
+.public-autoproject-switch-bubble::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  height: 8px;
+}
+
+.public-autoproject-switch-toggle {
+  margin: 0 0 0 0.5rem;
+}
+
+@media (max-width: 768px) {
+  .public-autoproject-switch-label {
+    font-size: 1rem;
+  }
+
+  .public-autoproject-switch-info {
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+}

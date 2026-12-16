@@ -24,7 +24,7 @@
  *   default model) and marks the submission `modelPicked` (the New AutoProject page
  *   passes it to the create); the seed does neither;
  * - `isPublic` (a public AutoProject, or the New AutoProject page while its
- *   box is ticked) is the shared composer's public state: the warning
+ *   switch is on) is the shared composer's public state: the warning
  *   banner, the public model menu and last-used model, no Skill button, and
  *   no skills in the submission. Changing it keeps a pick that is allowed
  *   in the new mode and otherwise seeds the model again; a pick that is not
