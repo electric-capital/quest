@@ -89,4 +89,18 @@ describe('useSaveStatus', () => {
     act(() => { vi.advanceTimersByTime(500); });
     expect(result.current.saveStatus).toBe('idle');
   });
+
+  it('resetSaveStatus clears an error or saved status and cancels its timer', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { result } = renderHook(() => useSaveStatus());
+    await act(async () => {
+      await result.current.runSave(() => Promise.reject(new Error('boom')), 'failed:');
+    });
+    expect(result.current.saveStatus).toBe('error');
+    expect(result.current.saveError).toBe('boom');
+
+    act(() => { result.current.resetSaveStatus(); });
+    expect(result.current.saveStatus).toBe('idle');
+    expect(result.current.saveError).toBe('');
+  });
 });

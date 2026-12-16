@@ -1,0 +1,169 @@
+/* Floating bottom save/discard gutter shared by settings pages across
+   SettingsModal, ProjectSettingsModal, and RoutineSettingsModal.
+   Colours come from the design tokens in index.css so colour themes apply;
+   modals with a custom surface (ProjectSettingsModal, RoutineSettingsModal)
+   override --settings-gutter-bg to match their own panel background. */
+
+/* When a settings scroll pane renders a SettingsSaveGutter, drop the pane's
+   bottom padding so the sticky gutter sits flush with the bottom edge without
+   lifting at max scroll, and switch to a flex column so short panes still
+   anchor the gutter to the bottom. */
+.settings-content:has(.settings-save-gutter),
+.settings-modal-mobile .settings-content:has(.settings-save-gutter),
+.project-settings-content:has(.settings-save-gutter),
+.project-settings-modal-mobile .project-settings-content:has(.settings-save-gutter),
+.routine-settings-content:has(.settings-save-gutter) {
+  padding-bottom: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-section:has(> .settings-save-gutter),
+.project-doc-sources:has(> .settings-save-gutter),
+.routine-settings-content-inner:has(> .settings-save-gutter) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+}
+
+/* Fills remaining height on short pages to pin the gutter at the bottom, and
+   keeps at least 1.5rem of breathing room below scrolling content at max scroll. */
+.settings-save-gutter-spacer {
+  flex: 1 0 1.5rem;
+}
+
+.settings-save-gutter {
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  margin-left: calc(-1 * var(--settings-gutter-x, 1.5rem));
+  margin-right: calc(-1 * var(--settings-gutter-x, 1.5rem));
+  padding: 0.75rem var(--settings-gutter-x, 1.5rem);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  background-color: var(
+    --settings-gutter-bg,
+    color-mix(in srgb, var(--surface) 92%, transparent)
+  );
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.16);
+  flex-shrink: 0;
+}
+
+.settings-save-gutter.is-dirty {
+  border-top-color: var(--border-strong);
+}
+
+.settings-modal-mobile .settings-save-gutter,
+.project-settings-modal-mobile .settings-save-gutter {
+  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+}
+
+.settings-save-gutter-status {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+.settings-save-gutter-unsaved {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--text-secondary);
+}
+
+.settings-save-gutter-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.settings-save-gutter-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  flex-shrink: 0;
+}
+
+.settings-discard-button {
+  padding: 0.5rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: normal;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-family: inherit;
+  transition: color 0.15s, border-color 0.15s, background-color 0.15s, opacity 0.15s;
+}
+
+.settings-discard-button:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--text-muted);
+  background-color: var(--hover);
+}
+
+.settings-discard-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.settings-save-gutter .settings-save-button {
+  padding: 0.5rem 1.25rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: normal;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background-color: var(--accent);
+  color: var(--accent-contrast);
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 0.15s, opacity 0.15s;
+}
+
+.settings-save-gutter .settings-save-button:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+}
+
+.settings-save-gutter .settings-save-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.settings-save-gutter .settings-save-status {
+  font-size: 0.8125rem;
+}
+
+.settings-save-gutter .settings-save-status.saved {
+  color: #4caf50;
+}
+
+.settings-save-gutter .settings-save-status.error {
+  color: #ff6b6b;
+}
+
+@media (prefers-color-scheme: light) {
+  .settings-save-gutter {
+    box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.06);
+  }
+
+  .settings-save-gutter .settings-save-status.saved {
+    color: #2e7d32;
+  }
+
+  .settings-save-gutter .settings-save-status.error {
+    color: #d32f2f;
+  }
+}

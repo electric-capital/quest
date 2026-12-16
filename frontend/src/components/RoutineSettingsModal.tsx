@@ -21,6 +21,7 @@ import type { Routine, RoutineSchedule, RoutineScheduleRun, RoutineScheduleType,
 import { getSelectableModels, resolveEffectiveModel, getModelDisplayName, isRetiredModel } from '../constants/models';
 import { ModalShell } from './ModalShell';
 import { RoutineCostsSection } from './RoutineCostsSection';
+import { SettingsSaveGutter } from './settings/SettingsSaveGutter';
 import { useAnimatedHeight } from '../hooks/useAnimatedHeight';
 import { ROUTINE_PROMPT_FILES_HINT } from '../constants/routines';
 import './RoutineSettingsModal.css';
@@ -34,6 +35,30 @@ const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 function todayWeekday(): number {
   // JS getDay() is 0=Sunday; convert to 0=Monday.
   return (new Date().getDay() + 6) % 7;
+}
+
+interface ScheduleSnapshot {
+  enabled: boolean;
+  type: RoutineScheduleType;
+  dailyTimeLocal: string;
+  weeklyDays: number[];
+  hourlyMinute: number;
+  intervalMinutes: number;
+}
+
+function defaultScheduleSnapshot(): ScheduleSnapshot {
+  return {
+    enabled: false,
+    type: 'daily',
+    dailyTimeLocal: '09:00',
+    weeklyDays: [todayWeekday()],
+    hourlyMinute: 0,
+    intervalMinutes: 30,
+  };
+}
+
+function sameDays(a: number[], b: number[]): boolean {
+  return a.length === b.length && a.every((day, i) => day === b[i]);
 }
 
 const RUN_STATUS_LABELS: Record<RoutineScheduleRun['status'], string> = {
@@ -129,6 +154,7 @@ export function RoutineSettingsModal({
 
   // Schedule state
   const [editingSchedule, setEditingSchedule] = useState<RoutineSchedule | null>(null);
+  const [scheduleBaseline, setScheduleBaseline] = useState<ScheduleSnapshot>(() => defaultScheduleSnapshot());
   const [scheduleType, setScheduleType] = useState<RoutineScheduleType>('daily');
   const [dailyTimeLocal, setDailyTimeLocal] = useState('09:00');
   const [weeklyDays, setWeeklyDays] = useState<number[]>(() => [todayWeekday()]);
@@ -249,13 +275,15 @@ export function RoutineSettingsModal({
         });
 
       // Reset schedule state to defaults first
+      const defaults = defaultScheduleSnapshot();
       setEditingSchedule(null);
-      setScheduleEnabled(false);
-      setScheduleType('daily');
-      setDailyTimeLocal('09:00');
-      setWeeklyDays([todayWeekday()]);
-      setHourlyMinute(0);
-      setIntervalMinutes(30);
+      setScheduleBaseline(defaults);
+      setScheduleEnabled(defaults.enabled);
+      setScheduleType(defaults.type);
+      setDailyTimeLocal(defaults.dailyTimeLocal);
+      setWeeklyDays([...defaults.weeklyDays]);
+      setHourlyMinute(defaults.hourlyMinute);
+      setIntervalMinutes(defaults.intervalMinutes);
       scheduleTokenRef.current = null;
 
       // Load schedule
@@ -263,13 +291,29 @@ export function RoutineSettingsModal({
       fetchRoutineSchedule(projectId, routine.id)
         .then((schedule) => {
           if (schedule) {
+            const loaded: ScheduleSnapshot = {
+              enabled: schedule.is_enabled,
+              type: schedule.schedule_type,
+              dailyTimeLocal: schedule.daily_time_local || defaults.dailyTimeLocal,
+              weeklyDays:
+                schedule.weekly_days && schedule.weekly_days.length
+                  ? [...schedule.weekly_days].sort((a, b) => a - b)
+                  : [...defaults.weeklyDays],
+              hourlyMinute:
+                schedule.hourly_minute !== null ? schedule.hourly_minute : defaults.hourlyMinute,
+              intervalMinutes:
+                schedule.interval_minutes !== null
+                  ? schedule.interval_minutes
+                  : defaults.intervalMinutes,
+            };
             setEditingSchedule(schedule);
-            setScheduleEnabled(schedule.is_enabled);
-            setScheduleType(schedule.schedule_type);
-            if (schedule.daily_time_local) setDailyTimeLocal(schedule.daily_time_local);
-            if (schedule.weekly_days && schedule.weekly_days.length) setWeeklyDays(schedule.weekly_days);
-            if (schedule.hourly_minute !== null) setHourlyMinute(schedule.hourly_minute);
-            if (schedule.interval_minutes !== null) setIntervalMinutes(schedule.interval_minutes);
+            setScheduleBaseline(loaded);
+            setScheduleEnabled(loaded.enabled);
+            setScheduleType(loaded.type);
+            setDailyTimeLocal(loaded.dailyTimeLocal);
+            setWeeklyDays([...loaded.weeklyDays]);
+            setHourlyMinute(loaded.hourlyMinute);
+            setIntervalMinutes(loaded.intervalMinutes);
             scheduleTokenRef.current = schedule.updated_at ?? null;
           }
         })
@@ -372,6 +416,42 @@ export function RoutineSettingsModal({
     }
   }, [isOpen, prompt, activeSection]);
 
+  const routineBaseline = loadedRoutine ?? routine;
+  const routineBaselineModel = routineBaseline
+    ? resolveEffectiveModel(routineBaseline.model || 'gemini-3.5-flash-lite')
+    : '';
+  const routineDirty =
+    routineBaseline !== null &&
+    (name !== routineBaseline.name ||
+      prompt !== routineBaseline.prompt ||
+      model !== routineBaselineModel);
+  const scheduleDirty =
+    !scheduleLoading &&
+    (scheduleEnabled !== scheduleBaseline.enabled ||
+      scheduleType !== scheduleBaseline.type ||
+      dailyTimeLocal !== scheduleBaseline.dailyTimeLocal ||
+      !sameDays(weeklyDays, scheduleBaseline.weeklyDays) ||
+      hourlyMinute !== scheduleBaseline.hourlyMinute ||
+      intervalMinutes !== scheduleBaseline.intervalMinutes);
+  const dirty = routineDirty || scheduleDirty;
+
+  const handleDiscard = useCallback(() => {
+    const baseline = loadedRoutine ?? routine;
+    if (baseline) {
+      setName(baseline.name);
+      setPrompt(baseline.prompt);
+      setModel(resolveEffectiveModel(baseline.model || 'gemini-3.5-flash-lite'));
+    }
+    setScheduleEnabled(scheduleBaseline.enabled);
+    setScheduleType(scheduleBaseline.type);
+    setDailyTimeLocal(scheduleBaseline.dailyTimeLocal);
+    setWeeklyDays([...scheduleBaseline.weeklyDays]);
+    setHourlyMinute(scheduleBaseline.hourlyMinute);
+    setIntervalMinutes(scheduleBaseline.intervalMinutes);
+    setError(null);
+    setSaveStatus('idle');
+  }, [loadedRoutine, routine, scheduleBaseline]);
+
   const handleSave = useCallback(async () => {
     if (!projectId || !routine || isSaving) return;
 
@@ -379,10 +459,12 @@ export function RoutineSettingsModal({
     const trimmedPrompt = prompt.trim();
     if (!trimmedName || !trimmedPrompt) {
       setError('Name and prompt cannot be empty');
+      setSaveStatus('error');
       return;
     }
     if (scheduleType === 'weekly' && weeklyDays.length === 0 && (scheduleEnabled || editingSchedule)) {
       setError('Pick at least one day for a weekly schedule');
+      setSaveStatus('error');
       return;
     }
 
@@ -524,18 +606,34 @@ export function RoutineSettingsModal({
       routineTokenRef.current = current.updated_at ?? null;
     } else {
       const current = conflict.current;
+      const loaded: ScheduleSnapshot = {
+        enabled: current.is_enabled,
+        type: current.schedule_type,
+        dailyTimeLocal: current.daily_time_local || scheduleBaseline.dailyTimeLocal,
+        weeklyDays:
+          current.weekly_days && current.weekly_days.length
+            ? [...current.weekly_days].sort((a, b) => a - b)
+            : [...scheduleBaseline.weeklyDays],
+        hourlyMinute:
+          current.hourly_minute !== null ? current.hourly_minute : scheduleBaseline.hourlyMinute,
+        intervalMinutes:
+          current.interval_minutes !== null
+            ? current.interval_minutes
+            : scheduleBaseline.intervalMinutes,
+      };
       setEditingSchedule(current);
-      setScheduleEnabled(current.is_enabled);
-      setScheduleType(current.schedule_type);
-      if (current.daily_time_local) setDailyTimeLocal(current.daily_time_local);
-      if (current.weekly_days && current.weekly_days.length) setWeeklyDays(current.weekly_days);
-      if (current.hourly_minute !== null) setHourlyMinute(current.hourly_minute);
-      if (current.interval_minutes !== null) setIntervalMinutes(current.interval_minutes);
+      setScheduleBaseline(loaded);
+      setScheduleEnabled(loaded.enabled);
+      setScheduleType(loaded.type);
+      setDailyTimeLocal(loaded.dailyTimeLocal);
+      setWeeklyDays([...loaded.weeklyDays]);
+      setHourlyMinute(loaded.hourlyMinute);
+      setIntervalMinutes(loaded.intervalMinutes);
       scheduleTokenRef.current = current.updated_at ?? null;
     }
     setConflict(null);
     setSaveStatus('idle');
-  }, [conflict]);
+  }, [conflict, scheduleBaseline]);
 
   const handleConflictOverwrite = useCallback(() => {
     if (!conflict) return;
@@ -717,20 +815,6 @@ export function RoutineSettingsModal({
                   ))}
                 </select>
               </div>
-
-              {/* Error */}
-              {error && <div className="routine-settings-error">{error}</div>}
-
-              {/* Save button */}
-              <div className="routine-settings-actions">
-                <button
-                  className="routine-settings-save-button"
-                  onClick={handleSave}
-                  disabled={isSaving || !name.trim() || !prompt.trim()}
-                >
-                  {isSaving ? 'Saving...' : saveStatus === 'saved' ? 'Saved!' : 'Save Changes'}
-                </button>
-              </div>
             </>
           ) : activeSection === 'schedule' ? (
             <>
@@ -893,20 +977,6 @@ export function RoutineSettingsModal({
                   </div>
                 </>
               )}
-
-              {/* Error */}
-              {error && <div className="routine-settings-error">{error}</div>}
-
-              {/* Save button */}
-              <div className="routine-settings-actions">
-                <button
-                  className="routine-settings-save-button"
-                  onClick={handleSave}
-                  disabled={isSaving || !name.trim() || !prompt.trim()}
-                >
-                  {isSaving ? 'Saving...' : saveStatus === 'saved' ? 'Saved!' : 'Save Changes'}
-                </button>
-              </div>
             </>
           ) : activeSection === 'skills' ? (
             <div className="settings-section">
@@ -1014,6 +1084,22 @@ export function RoutineSettingsModal({
               </div>
             </>
           ) : null}
+          {(activeSection === 'prompt' || activeSection === 'schedule') && (
+            <SettingsSaveGutter
+              dirty={dirty}
+              saveStatus={isSaving ? 'saving' : saveStatus}
+              saveError={error ?? ''}
+              saveDisabled={
+                !name.trim() ||
+                !prompt.trim() ||
+                (scheduleType === 'weekly' &&
+                  weeklyDays.length === 0 &&
+                  (scheduleEnabled || editingSchedule !== null))
+              }
+              onSave={handleSave}
+              onDiscard={handleDiscard}
+            />
+          )}
           </div>
         </div>
       </div>

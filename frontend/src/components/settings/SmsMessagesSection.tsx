@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { fetchSmsTemplates, updateSmsTemplates } from '../../api/client';
 import type { SmsTemplate } from '../../api/types';
 import { useSaveStatus } from '../../hooks/useSaveStatus';
-import { SaveActions } from './SaveActions';
+import { SettingsSaveGutter } from './SettingsSaveGutter';
 import './SmsMessagesSection.css';
 
 // Mirrors backend limits in plugins/twilio/templates.py + upstream.py.
@@ -20,6 +20,7 @@ const MAX_BODY_LENGTH = 1600;
  */
 export function SmsMessagesSection() {
   const [templates, setTemplates] = useState<SmsTemplate[]>([]);
+  const [savedTemplates, setSavedTemplates] = useState<SmsTemplate[]>([]);
   const [trusted, setTrusted] = useState(false);
   const [phoneNumber, setPhoneNumber] = useState<string | null>(null);
   const [newName, setNewName] = useState('');
@@ -27,7 +28,7 @@ export function SmsMessagesSection() {
   const [inputError, setInputError] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
-  const { saveStatus, saveError, runSave } = useSaveStatus();
+  const { saveStatus, saveError, runSave, resetSaveStatus } = useSaveStatus();
 
   useEffect(() => {
     const load = async () => {
@@ -35,7 +36,9 @@ export function SmsMessagesSection() {
       setLoadError('');
       try {
         const response = await fetchSmsTemplates();
-        setTemplates(response.templates ?? []);
+        const loaded = response.templates ?? [];
+        setTemplates(loaded);
+        setSavedTemplates(loaded);
         setTrusted(response.trusted_channel === true);
         setPhoneNumber(response.phone_number ?? null);
       } catch (error) {
@@ -78,10 +81,26 @@ export function SmsMessagesSection() {
     setTemplates((prev) => prev.filter((t) => t.name !== name));
   }, []);
 
+  const dirty =
+    templates.length !== savedTemplates.length ||
+    templates.some(
+      (t, i) => t.name !== savedTemplates[i].name || t.body !== savedTemplates[i].body
+    );
+
+  const handleDiscard = useCallback(() => {
+    setTemplates(savedTemplates);
+    setNewName('');
+    setNewBody('');
+    setInputError('');
+    resetSaveStatus();
+  }, [savedTemplates, resetSaveStatus]);
+
   const handleSave = useCallback(async () => {
     await runSave(async () => {
       const response = await updateSmsTemplates(templates);
-      setTemplates(response.templates ?? []);
+      const saved = response.templates ?? [];
+      setTemplates(saved);
+      setSavedTemplates(saved);
     }, 'Failed to save SMS messages:');
   }, [templates, runSave]);
 
@@ -169,10 +188,12 @@ export function SmsMessagesSection() {
             </div>
           </div>
           {inputError && <p className="sms-templates-error">{inputError}</p>}
-          <SaveActions
+          <SettingsSaveGutter
+            dirty={dirty}
             saveStatus={saveStatus}
             saveError={saveError}
             onSave={handleSave}
+            onDiscard={handleDiscard}
           />
         </>
       )}

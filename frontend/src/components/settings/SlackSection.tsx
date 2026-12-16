@@ -4,7 +4,7 @@ import {
   getSelectableModels, getModelDisplayName, isRetiredModel, resolveEffectiveModel,
 } from '../../constants/models';
 import { useSaveStatus } from '../../hooks/useSaveStatus';
-import { SaveActions } from './SaveActions';
+import { SettingsSaveGutter } from './SettingsSaveGutter';
 import './SlackSection.css';
 
 // Mirrors MIN/MAX_INTERVAL_MINUTES in chat/slack_notifier.py.
@@ -12,14 +12,21 @@ const MIN_NOTIFY_INTERVAL_MINUTES = 5;
 const MAX_NOTIFY_INTERVAL_MINUTES = 1440;
 const DEFAULT_NOTIFY_INTERVAL_MINUTES = 60;
 
+interface SlackBaseline {
+  model: string;
+  notifyEnabled: boolean;
+  notifyInterval: string;
+}
+
 export function SlackSection() {
   const [model, setModel] = useState<string>('');
   const [notifyEnabled, setNotifyEnabled] = useState(true);
   const [notifyInterval, setNotifyInterval] = useState<string>(
     String(DEFAULT_NOTIFY_INTERVAL_MINUTES)
   );
+  const [saved, setSaved] = useState<SlackBaseline | null>(null);
   const [loading, setLoading] = useState(true);
-  const { saveStatus, saveError, runSave } = useSaveStatus();
+  const { saveStatus, saveError, runSave, resetSaveStatus } = useSaveStatus();
 
   useEffect(() => {
     const load = async () => {
@@ -27,17 +34,22 @@ export function SlackSection() {
       try {
         const response = await fetchSettings();
         const storedModel = response.settings.slack_default_model ?? '';
-        setModel(storedModel ? resolveEffectiveModel(storedModel) : '');
+        const loadedModel = storedModel ? resolveEffectiveModel(storedModel) : '';
         // Absent/null means enabled; false is the only stored off state.
-        setNotifyEnabled(
-          response.settings.slack_pending_notifications_enabled !== false
+        const loadedNotifyEnabled =
+          response.settings.slack_pending_notifications_enabled !== false;
+        const loadedNotifyInterval = String(
+          response.settings.slack_pending_notification_interval_minutes ??
+            DEFAULT_NOTIFY_INTERVAL_MINUTES
         );
-        setNotifyInterval(
-          String(
-            response.settings.slack_pending_notification_interval_minutes ??
-              DEFAULT_NOTIFY_INTERVAL_MINUTES
-          )
-        );
+        setModel(loadedModel);
+        setNotifyEnabled(loadedNotifyEnabled);
+        setNotifyInterval(loadedNotifyInterval);
+        setSaved({
+          model: loadedModel,
+          notifyEnabled: loadedNotifyEnabled,
+          notifyInterval: loadedNotifyInterval,
+        });
       } catch (error) {
         console.error('Failed to load settings:', error);
       } finally {
@@ -53,20 +65,44 @@ export function SlackSection() {
     parsedInterval >= MIN_NOTIFY_INTERVAL_MINUTES &&
     parsedInterval <= MAX_NOTIFY_INTERVAL_MINUTES;
 
+  const dirty =
+    saved !== null &&
+    (model !== saved.model ||
+      notifyEnabled !== saved.notifyEnabled ||
+      notifyInterval !== saved.notifyInterval);
+
+  const handleDiscard = useCallback(() => {
+    if (!saved) return;
+    setModel(saved.model);
+    setNotifyEnabled(saved.notifyEnabled);
+    setNotifyInterval(saved.notifyInterval);
+    resetSaveStatus();
+  }, [saved, resetSaveStatus]);
+
   const handleSave = useCallback(async () => {
     await runSave(async () => {
       // Backend treats an empty string as "clear" (stored as NULL). Sending
       // null would be silently dropped by the exclude_none filter in the
       // settings update handler. The interval uses 0 as its "clear" value;
       // the server default is sent as 0 so a later default change applies.
+      const effectiveInterval = intervalValid
+        ? parsedInterval
+        : DEFAULT_NOTIFY_INTERVAL_MINUTES;
       await updateSettings({
         slack_default_model: model,
         slack_pending_notifications_enabled: notifyEnabled,
         slack_pending_notification_interval_minutes:
-          parsedInterval === DEFAULT_NOTIFY_INTERVAL_MINUTES ? 0 : parsedInterval,
+          effectiveInterval === DEFAULT_NOTIFY_INTERVAL_MINUTES ? 0 : effectiveInterval,
+      });
+      const normalizedInterval = String(effectiveInterval);
+      setNotifyInterval(normalizedInterval);
+      setSaved({
+        model,
+        notifyEnabled,
+        notifyInterval: normalizedInterval,
       });
     }, 'Failed to save Slack settings:');
-  }, [model, notifyEnabled, parsedInterval, runSave]);
+  }, [model, notifyEnabled, intervalValid, parsedInterval, runSave]);
 
   return (
     <div className="settings-section">
@@ -138,11 +174,13 @@ export function SlackSection() {
               </p>
             )}
           </div>
-          <SaveActions
+          <SettingsSaveGutter
+            dirty={dirty}
             saveStatus={saveStatus}
             saveError={saveError}
-            disabled={notifyEnabled && !intervalValid}
+            saveDisabled={notifyEnabled && !intervalValid}
             onSave={handleSave}
+            onDiscard={handleDiscard}
           />
         </>
       )}

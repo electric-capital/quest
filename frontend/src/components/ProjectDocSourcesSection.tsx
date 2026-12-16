@@ -14,6 +14,8 @@ import {
   ApiClientError,
 } from '../api/client';
 import { useProjects } from '../contexts/ProjectsContext';
+import { useSaveStatus } from '../hooks/useSaveStatus';
+import { SettingsSaveGutter } from './settings/SettingsSaveGutter';
 
 interface ProjectDocSourcesSectionProps {
   projectId: string;
@@ -35,9 +37,8 @@ export function ProjectDocSourcesSection({
   // (e.g. the public_projects gate closed since): shown by id so the user
   // can still clear them.
   const [unknownSources, setUnknownSources] = useState<{ id: string; name: string }[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [isSaving, setIsSaving] = useState(false);
-  const [saveStatus, setSaveStatus] = useState<'idle' | 'saved'>('idle');
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const { saveStatus, saveError, runSave, resetSaveStatus } = useSaveStatus();
 
   const candidates = useMemo(
     () => projects.filter((p) => p.public && p.id !== projectId),
@@ -47,8 +48,8 @@ export function ProjectDocSourcesSection({
   useEffect(() => {
     let cancelled = false;
     setSaved(null);
-    setError(null);
-    setSaveStatus('idle');
+    setLoadError(null);
+    resetSaveStatus();
     fetchProjectDocSources(projectId)
       .then((res) => {
         if (cancelled) return;
@@ -60,7 +61,7 @@ export function ProjectDocSourcesSection({
       })
       .catch((err) => {
         if (cancelled) return;
-        setError(err instanceof ApiClientError ? err.message : 'Failed to load project access');
+        setLoadError(err instanceof ApiClientError ? err.message : 'Failed to load project access');
         setSaved([]);
       });
     return () => {
@@ -72,30 +73,30 @@ export function ProjectDocSourcesSection({
   }, [projectId]);
 
   const toggle = useCallback((id: string, checked: boolean) => {
-    setSaveStatus('idle');
+    resetSaveStatus();
     setSelected((prev) => (checked ? [...prev.filter((x) => x !== id), id] : prev.filter((x) => x !== id)));
-  }, []);
+  }, [resetSaveStatus]);
+
+  const handleDiscard = useCallback(() => {
+    if (saved === null) return;
+    setSelected(saved);
+    resetSaveStatus();
+  }, [saved, resetSaveStatus]);
 
   const handleSave = useCallback(async () => {
-    if (isSaving) return;
-    setIsSaving(true);
-    setError(null);
-    try {
+    await runSave(async () => {
       const res = await updateProjectDocSources(projectId, selected);
       const ids = res.sources.map((s) => s.id);
       setSaved(ids);
       setSelected(ids);
       const known = new Set(projects.map((p) => p.id));
       setUnknownSources(res.sources.filter((s) => !known.has(s.id)).map((s) => ({ id: s.id, name: s.name })));
-      setSaveStatus('saved');
-    } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : 'Failed to save project access');
-    } finally {
-      setIsSaving(false);
-    }
-  }, [projectId, selected, isSaving, projects]);
+    }, 'Failed to save project access:');
+  }, [projectId, selected, projects, runSave]);
 
   const dirty = saved !== null && !sameSet(saved, selected);
+  const isSaving = saveStatus === 'saving';
+  const hasChoices = candidates.length > 0 || unknownSources.length > 0;
 
   return (
     <div className="project-doc-sources">
@@ -107,10 +108,10 @@ export function ProjectDocSourcesSection({
         never change them, and public projects never see this project's docs
         or tables.
       </p>
-      {error && <div className="project-settings-error">{error}</div>}
-      {saved === null && !error ? (
+      {loadError && <div className="project-settings-error">{loadError}</div>}
+      {saved === null && !loadError ? (
         <div className="project-settings-loading">Loading project access...</div>
-      ) : candidates.length === 0 && unknownSources.length === 0 ? (
+      ) : !hasChoices ? (
         <div className="project-doc-sources-empty">
           You have no public projects. Create one to give this project access to its docs and tables.
         </div>
@@ -142,15 +143,15 @@ export function ProjectDocSourcesSection({
           ))}
         </div>
       )}
-      <div className="project-settings-actions">
-        <button
-          className="project-settings-save-button"
-          onClick={handleSave}
-          disabled={isSaving || saved === null || !dirty}
-        >
-          {isSaving ? 'Saving...' : saveStatus === 'saved' && !dirty ? 'Saved!' : 'Save Changes'}
-        </button>
-      </div>
+      {saved !== null && hasChoices && (
+        <SettingsSaveGutter
+          dirty={dirty}
+          saveStatus={saveStatus}
+          saveError={saveError}
+          onSave={handleSave}
+          onDiscard={handleDiscard}
+        />
+      )}
     </div>
   );
 }
