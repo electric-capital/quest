@@ -138,7 +138,8 @@ async def script_tool_call_endpoint(
     # conversation when the lease knows it (best-effort; analytics/ledger.py).
     record_tool_call(
         user_id=user.get("id"), tool_name="tool_call",
-        args={"tool_name": body.tool_name}, call_type="script",
+        args={"tool_name": body.tool_name, "arguments": body.arguments},
+        call_type="script",
         conversation_id=lease.conversation_id if lease is not None else None,
         project_id=lease.project_id if lease is not None else None,
     )

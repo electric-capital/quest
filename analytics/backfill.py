@@ -21,6 +21,7 @@ from analytics.ledger import (
     TOOL_CALLS_COLUMNS,
     USER_MESSAGES_COLUMNS,
     effective_tool_name,
+    effective_tool_service,
 )
 from analytics.store import AnalyticsStore, get_store, utcnow
 
@@ -28,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 SKILL_READS_BACKFILL = "skill_reads"
 TOOL_CALLS_BACKFILL = "tool_calls_transcripts"
+TOOL_CALLS_AUTHED_SERVICE_BACKFILL = "tool_calls_authed_service"
 USER_MESSAGES_BACKFILL = "user_messages_transcripts"
 
 
@@ -136,12 +138,13 @@ def backfill_tool_calls(
                 if cutoff is not None and stamp >= cutoff:
                     continue
                 name, dynamic = effective_tool_name(call["tool_name"], call.get("tool_input"))
+                service = effective_tool_service(call["tool_name"], call.get("tool_input"))
                 rows.append((
                     stamp, conv["id"], int(conv["user_id"]), name, dynamic,
                     call["call_type"], "backfill", call.get("tool_id"),
                     call.get("agent_name"), call.get("sub_agent_level"),
                     call.get("parent_tool_id"), conv.get("project_id"),
-                    conv.get("routine_id"),
+                    conv.get("routine_id"), service,
                 ))
         placeholders = ", ".join("?" for _ in TOOL_CALLS_COLUMNS)
         cur.execute("BEGIN TRANSACTION")
@@ -163,12 +166,99 @@ def backfill_tool_calls(
         return len(rows)
 
 
+def backfill_tool_calls_authed_service(
+    store: AnalyticsStore,
+    read_calls: Callable[[str], list[dict]],
+) -> Optional[int]:
+    """Populate ``tool_calls.service`` on pre-existing ``authed_get`` and
+    ``authed_post`` rows from surviving transcripts.
+
+    Only scans conversations that actually have unattributed ``authed_get`` /
+    ``authed_post`` rows (``service IS NULL``). Matches transcript calls back
+    to ledger rows by ``(conversation_id, tool_id)`` -- emitting both the
+    persisted ``sub_<id>`` and raw ``<id>`` for sub-agent events so both
+    backfilled and live pre-migration rows match. Writes all updates and the
+    ``_backfills`` marker in one transaction. Returns the rows updated, or
+    None when the marker says it already ran.
+    """
+    with store.cursor() as cur:
+        if is_backfill_done(cur, TOOL_CALLS_AUTHED_SERVICE_BACKFILL):
+            return None
+        conv_ids = [
+            row[0]
+            for row in cur.execute(
+                "SELECT DISTINCT conversation_id FROM tool_calls "
+                "WHERE tool_name IN ('authed_get', 'authed_post') "
+                "  AND service IS NULL "
+                "  AND conversation_id IS NOT NULL"
+            ).fetchall()
+        ]
+        mappings: list[tuple[str, str, str]] = []
+        for cid in conv_ids:
+            for call in read_calls(cid):
+                service = effective_tool_service(
+                    call["tool_name"], call.get("tool_input"),
+                )
+                if not service:
+                    continue
+                tid = call.get("tool_id")
+                if not isinstance(tid, str) or not tid:
+                    continue
+                mappings.append((cid, tid, service))
+                if (
+                    call.get("call_type") == "sub_agent"
+                    and tid.startswith("sub_")
+                    and len(tid) > 4
+                ):
+                    mappings.append((cid, tid[4:], service))
+
+        cur.execute("BEGIN TRANSACTION")
+        try:
+            updated = 0
+            if mappings:
+                cur.execute(
+                    "CREATE TEMP TABLE _authed_service_map ("
+                    "conversation_id VARCHAR, tool_id VARCHAR, service VARCHAR)"
+                )
+                cur.executemany(
+                    "INSERT INTO _authed_service_map VALUES (?, ?, ?)",
+                    mappings,
+                )
+                updated_row = cur.execute(
+                    """
+                    UPDATE tool_calls AS tc
+                    SET service = m.service
+                    FROM (
+                        SELECT conversation_id, tool_id, ANY_VALUE(service) AS service
+                        FROM _authed_service_map
+                        GROUP BY conversation_id, tool_id
+                    ) AS m
+                    WHERE tc.conversation_id = m.conversation_id
+                      AND tc.tool_id = m.tool_id
+                      AND tc.tool_name IN ('authed_get', 'authed_post')
+                      AND tc.service IS NULL
+                    """
+                ).fetchone()
+                updated = int(updated_row[0]) if updated_row else 0
+                cur.execute("DROP TABLE _authed_service_map")
+            cur.execute(
+                "INSERT INTO _backfills (name, completed_at, row_count) VALUES (?, ?, ?)",
+                [TOOL_CALLS_AUTHED_SERVICE_BACKFILL, utcnow(), updated],
+            )
+            cur.execute("COMMIT")
+        except Exception:
+            cur.execute("ROLLBACK")
+            raise
+        return updated
+
+
 async def run_backfills() -> None:
     """Lifespan task: run every pending one-shot import, in order, each
     guarded so one failure does not block the next (see module doc)."""
     cutoff = utcnow()
     await run_skill_reads_backfill()
     await run_tool_calls_backfill(cutoff)
+    await run_tool_calls_authed_service_backfill()
     await run_user_messages_backfill(cutoff)
 
 
@@ -292,6 +382,31 @@ async def run_tool_calls_backfill(cutoff: Optional[datetime] = None) -> None:
             )
     except Exception:
         logger.exception("tool_calls backfill failed; will retry next boot")
+
+
+async def run_tool_calls_authed_service_backfill() -> None:
+    """Lifespan task: attribute pre-migration authed_get/authed_post rows once."""
+    store = get_store()
+    if store is None:
+        return
+    from chat.storage import ChatStorage
+
+    try:
+        with store.cursor() as cur:
+            if is_backfill_done(cur, TOOL_CALLS_AUTHED_SERVICE_BACKFILL):
+                return
+        updated = await asyncio.to_thread(
+            backfill_tool_calls_authed_service,
+            store,
+            ChatStorage.list_transcript_tool_calls,
+        )
+        if updated is not None:
+            logger.info(
+                "Backfilled tool_calls.service from chat_history.json: %d row(s) updated",
+                updated,
+            )
+    except Exception:
+        logger.exception("tool_calls authed_service backfill failed; will retry next boot")
 
 
 async def run_skill_reads_backfill() -> None:

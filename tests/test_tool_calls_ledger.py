@@ -10,8 +10,10 @@ import pytest
 
 from analytics import ledger as ledger_mod
 from analytics.backfill import (
+    TOOL_CALLS_AUTHED_SERVICE_BACKFILL,
     TOOL_CALLS_BACKFILL,
     backfill_tool_calls,
+    backfill_tool_calls_authed_service,
     is_backfill_done,
 )
 from analytics.ledger import (
@@ -19,6 +21,7 @@ from analytics.ledger import (
     TOOL_CALL_TYPES,
     Ledger,
     effective_tool_name,
+    effective_tool_service,
     record_tool_call,
 )
 from analytics.store import AnalyticsStore
@@ -374,3 +377,270 @@ def test_run_backfills_reads_real_transcripts(isolated_db, mem_store, conv_dirs,
     # Idempotent across boots.
     asyncio.run(run_backfills())
     assert len(_rows(mem_store)) == 5
+
+
+# ---------------------------------------------------------------------------
+# authed_get / authed_post service attribution & historical backfill
+# ---------------------------------------------------------------------------
+
+@pytest.fixture()
+def loaded_plugins():
+    from config import plugins as plugins_mod
+
+    before = {p.id for p in plugins_mod.get_loaded_plugins()}
+    plugins_mod.load_plugins()
+    added = [p for p in plugins_mod.get_loaded_plugins() if p.id not in before]
+    try:
+        yield
+    finally:
+        for p in reversed(added):
+            plugins_mod.unregister_plugin(p)
+
+
+def test_every_registered_service_has_an_owner(loaded_plugins):
+    from chat.gemini_api.authed_get import _SERVICE_REGISTRY
+
+    for key, entry in _SERVICE_REGISTRY.items():
+        owner = entry.get("owner")
+        assert isinstance(owner, str) and owner, f"service {key!r} is missing an owner"
+
+
+def test_resolve_authed_request_owner_matches_core_and_plugin_patterns(loaded_plugins):
+    from chat.gemini_api.authed_get import resolve_authed_request_owner
+
+    # Core GET services
+    assert resolve_authed_request_owner(
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages?q=test"
+    ) == "gmail"
+    assert resolve_authed_request_owner(
+        "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+    ) == "calendar"
+    assert resolve_authed_request_owner(
+        "https://www.googleapis.com/drive/v3/files"
+    ) == "drive"
+    assert resolve_authed_request_owner(
+        "https://docs.googleapis.com/v1/documents/doc-123"
+    ) == "docs"
+    assert resolve_authed_request_owner(
+        "https://sheets.googleapis.com/v4/spreadsheets/sheet-123"
+    ) == "sheets"
+    assert resolve_authed_request_owner(
+        "https://slides.googleapis.com/v1/presentations/pres-123"
+    ) == "slides"
+    assert resolve_authed_request_owner(
+        "https://tasks.googleapis.com/tasks/v1/users/@me/lists"
+    ) == "tasks"
+    assert resolve_authed_request_owner(
+        "https://compute.googleapis.com/compute/v1/projects/p1/zones"
+    ) == "gcp"
+    assert resolve_authed_request_owner(
+        "https://container.googleapis.com/v1/projects/p1/locations/-/clusters"
+    ) == "gcp"
+    assert resolve_authed_request_owner(
+        "https://cloudbilling.googleapis.com/v1/billingAccounts"
+    ) == "gcp"
+    assert resolve_authed_request_owner(
+        "https://api.airtable.com/v0/meta/bases"
+    ) == "airtable"
+    assert resolve_authed_request_owner(
+        "https://www.federalregister.gov/api/v1/documents.json"
+    ) == "federal_register"
+    assert resolve_authed_request_owner(
+        "https://api.ramp.com/developer/v1/transactions"
+    ) == "ramp"
+    assert resolve_authed_request_owner(
+        "https://pro-api.coingecko.com/api/v3/simple/price?ids=bitcoin"
+    ) == "coingecko"
+
+    # Core POST services (verb-scoped)
+    assert resolve_authed_request_owner(
+        "https://www.googleapis.com/calendar/v3/freeBusy", method="POST"
+    ) == "calendar"
+    assert resolve_authed_request_owner(
+        "https://www.googleapis.com/calendar/v3/freeBusy", method="GET"
+    ) is None
+    assert resolve_authed_request_owner(
+        "https://logging.googleapis.com/v2/entries:list", method="POST"
+    ) == "gcp"
+    assert resolve_authed_request_owner(
+        "https://logging.googleapis.com/v2/entries:list", method="GET"
+    ) is None
+
+    # Plugin-registered services (owner stamped from plugin.id)
+    assert resolve_authed_request_owner(
+        "https://api.github.com/repos/electric-capital/quest/pulls"
+    ) == "github"
+    assert resolve_authed_request_owner(
+        "https://admin.googleapis.com/admin/directory/v1/users"
+    ) == "google_admin"
+    assert resolve_authed_request_owner(
+        "https://admin.googleapis.com/admin/reports/v1/usage/dates/2026-01-01"
+    ) == "google_admin"
+    assert resolve_authed_request_owner(
+        "https://graph.microsoft.com/v1.0/me/messages"
+    ) == "m365"
+    assert resolve_authed_request_owner(
+        "https://data.sec.gov/submissions/CIK0000320193.json"
+    ) == "sec_edgar"
+    assert resolve_authed_request_owner(
+        "https://www.sec.gov/files/company_tickers.json"
+    ) == "sec_edgar"
+    assert resolve_authed_request_owner(
+        "https://api.tailscale.com/api/v2/tailnet/-/devices"
+    ) == "tailscale"
+    assert resolve_authed_request_owner(
+        "https://api.twitter.com/2/users/me"
+    ) == "twitter"
+
+    # Disallowed paths, unknown hosts, invalid URLs -> None
+    assert resolve_authed_request_owner(
+        "https://api.github.com/repos/org/repo/not-allowed-endpoint"
+    ) is None
+    assert resolve_authed_request_owner("https://example.com/anything") is None
+    assert resolve_authed_request_owner("http://api.github.com/user") is None
+    assert resolve_authed_request_owner("not-a-url") is None
+    assert resolve_authed_request_owner(None) is None
+
+
+def test_effective_tool_service_and_live_recording(installed_ledger, mem_store, loaded_plugins):
+    assert effective_tool_service(
+        "tool_call",
+        {"tool_name": "authed_get", "arguments": {"url": "https://api.github.com/user"}},
+    ) == "github"
+    assert effective_tool_service(
+        "authed_get",
+        {"url": "https://gmail.googleapis.com/gmail/v1/users/me/labels"},
+    ) == "gmail"
+    assert effective_tool_service(
+        "tool_call",
+        {"tool_name": "authed_post", "arguments": {"url": "https://logging.googleapis.com/v2/entries:list"}},
+    ) == "gcp"
+    assert effective_tool_service(
+        "tool_call",
+        {"tool_name": "get_gmail_messages", "arguments": {"url": "https://api.github.com/user"}},
+    ) is None
+    assert effective_tool_service("tool_call", {"tool_name": "authed_get", "arguments": "bad"}) is None
+
+    record_tool_call(
+        user_id=1, tool_name="tool_call",
+        args={"tool_name": "authed_get", "arguments": {"url": "https://api.github.com/user"}},
+        call_type="top_level", conversation_id="c1", tool_id="t1",
+    )
+    record_tool_call(
+        user_id=1, tool_name="tool_call",
+        args={"tool_name": "authed_get", "arguments": {"url": "https://example.com/nope"}},
+        call_type="top_level", conversation_id="c1", tool_id="t2",
+    )
+    record_tool_call(
+        user_id=1, tool_name="memory_search", args={"query": "q"},
+        call_type="top_level", conversation_id="c1", tool_id="t3",
+    )
+    installed_ledger.flush()
+    assert _rows(mem_store, "tool_name, service, tool_id", "tool_id") == [
+        ("authed_get", "github", "t1"),
+        ("authed_get", None, "t2"),
+        ("memory_search", None, "t3"),
+    ]
+
+
+def test_backfill_tool_calls_sets_service_during_import(mem_store, loaded_plugins):
+    transcripts = {
+        "c1": [
+            _call("top_level", "tool_call", "t1", "2026-03-01T10:00:00Z",
+                  {"tool_name": "authed_get", "arguments": {"url": "https://api.github.com/user"}}),
+            _call("top_level", "tool_call", "t2", "2026-03-01T10:01:00Z",
+                  {"tool_name": "authed_post", "arguments": {"url": "https://www.googleapis.com/calendar/v3/freeBusy"}}),
+            _call("top_level", "tool_call", "t3", "2026-03-01T10:02:00Z",
+                  {"tool_name": "authed_get", "arguments": {"url": "https://example.com/bad"}}),
+        ],
+    }
+    convs = [_conv("c1", 1, datetime(2026, 3, 1, 9, 0))]
+    written = backfill_tool_calls(mem_store, convs, lambda cid: transcripts.get(cid, []))
+    assert written == 3
+    assert _rows(mem_store, "tool_name, service, tool_id", "tool_id") == [
+        ("authed_get", "github", "t1"),
+        ("authed_post", "calendar", "t2"),
+        ("authed_get", None, "t3"),
+    ]
+
+
+def test_backfill_authed_service_updates_pre_existing_rows_once(mem_store, loaded_plugins):
+    ledger = Ledger(mem_store)
+    # Pre-migration rows: service is NULL across top_level, backfilled sub_agent,
+    # and live sub_agent (whose tool_id omits the "sub_" transcript prefix).
+    ledger.record_tool_call(
+        user_id=1, tool_name="authed_get", dynamic=True, call_type="top_level",
+        conversation_id="c1", tool_id="t1", source="backfill",
+    )
+    ledger.record_tool_call(
+        user_id=1, tool_name="authed_get", dynamic=True, call_type="sub_agent",
+        conversation_id="c1", tool_id="sub_t2", source="backfill",
+    )
+    ledger.record_tool_call(
+        user_id=1, tool_name="authed_get", dynamic=True, call_type="sub_agent",
+        conversation_id="c1", tool_id="t3", source="live",
+    )
+    ledger.record_tool_call(
+        user_id=1, tool_name="authed_post", dynamic=True, call_type="top_level",
+        conversation_id="c1", tool_id="t4", source="live",
+    )
+    # Unmatched URL stays NULL; already-attributed row is untouched; non-authed untouched.
+    ledger.record_tool_call(
+        user_id=1, tool_name="authed_get", dynamic=True, call_type="top_level",
+        conversation_id="c1", tool_id="t5", source="live",
+    )
+    ledger.record_tool_call(
+        user_id=1, tool_name="authed_get", dynamic=True, call_type="top_level",
+        conversation_id="c1", tool_id="t6", source="live", service="drive",
+    )
+    ledger.record_tool_call(
+        user_id=1, tool_name="memory_search", dynamic=False, call_type="top_level",
+        conversation_id="c2", tool_id="t7", source="live",
+    )
+    ledger.flush()
+
+    scanned: list[str] = []
+    transcripts = {
+        "c1": [
+            _call("top_level", "tool_call", "t1", "2026-03-01T10:00:00Z",
+                  {"tool_name": "authed_get", "arguments": {"url": "https://gmail.googleapis.com/gmail/v1/users/me/messages"}}),
+            _call("sub_agent", "tool_call", "sub_t2", "2026-03-01T10:01:00Z",
+                  {"tool_name": "authed_get", "arguments": {"url": "https://api.github.com/user"}}),
+            _call("sub_agent", "tool_call", "sub_t3", "2026-03-01T10:02:00Z",
+                  {"tool_name": "authed_get", "arguments": {"url": "https://data.sec.gov/submissions/CIK0000320193.json"}}),
+            _call("top_level", "tool_call", "t4", "2026-03-01T10:03:00Z",
+                  {"tool_name": "authed_post", "arguments": {"url": "https://logging.googleapis.com/v2/entries:list"}}),
+            _call("top_level", "tool_call", "t5", "2026-03-01T10:04:00Z",
+                  {"tool_name": "authed_get", "arguments": {"url": "https://example.com/unregistered"}}),
+            _call("top_level", "tool_call", "t6", "2026-03-01T10:05:00Z",
+                  {"tool_name": "authed_get", "arguments": {"url": "https://api.github.com/user"}}),
+        ],
+    }
+
+    def reader(cid):
+        scanned.append(cid)
+        return transcripts.get(cid, [])
+
+    updated = backfill_tool_calls_authed_service(mem_store, reader)
+    assert updated == 4
+    # c2 has no unattributed authed_get/authed_post rows, so its transcript is skipped.
+    assert scanned == ["c1"]
+    assert _rows(mem_store, "tool_id, tool_name, service", "tool_id") == [
+        ("sub_t2", "authed_get", "github"),
+        ("t1", "authed_get", "gmail"),
+        ("t3", "authed_get", "sec_edgar"),
+        ("t4", "authed_post", "gcp"),
+        ("t5", "authed_get", None),
+        ("t6", "authed_get", "drive"),
+        ("t7", "memory_search", None),
+    ]
+    with mem_store.cursor() as cur:
+        assert is_backfill_done(cur, TOOL_CALLS_AUTHED_SERVICE_BACKFILL)
+        assert cur.execute(
+            "SELECT row_count FROM _backfills WHERE name = ?",
+            [TOOL_CALLS_AUTHED_SERVICE_BACKFILL],
+        ).fetchone() == (4,)
+
+    # Idempotent on second run.
+    assert backfill_tool_calls_authed_service(mem_store, reader) is None
+    assert scanned == ["c1"]

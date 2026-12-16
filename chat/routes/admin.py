@@ -1153,7 +1153,9 @@ async def admin_tool_calls_report(
     ledger.
 
     One row per effective tool (a call through the ``tool_call`` meta-tool
-    counts under the tool it routed to) with at least one call inside the
+    counts under the tool it routed to, and ``authed_get`` / ``authed_post``
+    calls are broken out by the plugin or module that registered the matching
+    endpoint pattern) with at least one call inside the
     range: calls with their routine, sub-agent, script, dynamic and
     imported splits, distinct conversations and users, newest call. Names
     and counts only -- arguments and outputs are never stored, let alone

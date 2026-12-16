@@ -94,9 +94,9 @@ def test_query_groups_per_tool_conversation_user_and_clips_window(mem_store):
 # build_tool_calls_report
 # ---------------------------------------------------------------------------
 
-def _usage(tool, conv, user, calls=1, routine_id=None, last=datetime(2026, 10, 1), **split):
+def _usage(tool, conv, user, calls=1, routine_id=None, last=datetime(2026, 10, 1), service=None, **split):
     row = {
-        "tool_name": tool, "conversation_id": conv, "user_id": user,
+        "tool_name": tool, "service": service, "conversation_id": conv, "user_id": user,
         "call_count": calls, "sub_agent_count": 0, "script_count": 0,
         "dynamic_count": 0, "backfill_count": 0, "routine_id": routine_id,
         "last_called_at": last,
@@ -149,6 +149,33 @@ def test_build_report_folds_splits_and_attributes_routines():
 def test_build_report_empty():
     report = build_tool_calls_report([], set(), None)
     assert report == {"tools": [], "call_count": 0, "conversation_count": 0, "backfill": None}
+
+
+def test_query_and_report_break_out_authed_get_by_service(mem_store):
+    ledger = Ledger(mem_store)
+    t = lambda d, h=12: datetime(2026, 10, d, h)  # noqa: E731
+    _call(ledger, "c1", 1, "authed_get", t(1), dynamic=True, service="gmail")
+    _call(ledger, "c1", 1, "authed_get", t(2), dynamic=True, service="gmail")
+    _call(ledger, "c1", 1, "authed_get", t(3), dynamic=True, service="github")
+    _call(ledger, "c2", 2, "authed_get", t(4), dynamic=True, service="github")
+    _call(ledger, "c1", 1, "authed_get", t(5), dynamic=True, service=None)
+    _call(ledger, "c2", 2, "authed_post", t(6), dynamic=True, service="gcp")
+    ledger.flush()
+
+    with mem_store.cursor() as cur:
+        usage = query_tool_calls(cur)
+
+    report = build_tool_calls_report(usage, routine_conversations=set())
+    # Distinct conversations across all rows is 2 (c1 and c2), not summed across buckets.
+    assert report["call_count"] == 6
+    assert report["conversation_count"] == 2
+    assert [(r["tool"], r["service"], r["call_count"], r["conversation_count"], r["user_count"])
+            for r in report["tools"]] == [
+        ("authed_get", "github", 2, 2, 2),
+        ("authed_get", "gmail", 2, 1, 1),
+        ("authed_get", None, 1, 1, 1),
+        ("authed_post", "gcp", 1, 1, 1),
+    ]
 
 
 # ---------------------------------------------------------------------------

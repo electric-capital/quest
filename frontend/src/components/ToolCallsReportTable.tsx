@@ -2,13 +2,14 @@
  * ToolCallsReportTable - System Reports "Tool Calls" section.
  *
  * Fetches /admin/system-monitor/tool-calls-report for a selected date range
- * and renders one row per tool called in range, from the tool_calls ledger
- * (a call routed through the tool_call meta-tool counts under the tool it
- * routed to): calls with their sub-agent / script / dynamic / imported
- * splits, the share made in routine conversations, distinct conversations
- * and users, and the newest call. Arguments and outputs are never recorded,
- * so nothing here can show them. Frame, fetch cycle and cell helpers come
- * from FeatureUsageReport.tsx.
+ * and renders one row per tool bucket called in range, from the tool_calls
+ * ledger (a call routed through the tool_call meta-tool counts under the tool
+ * it routed to, and authed_get / authed_post calls are broken out by the
+ * plugin or module that registered the matching endpoint pattern): calls with
+ * their sub-agent / script / dynamic / imported splits, the share made in
+ * routine conversations, distinct conversations and users, and the newest
+ * call. Arguments and outputs are never recorded, so nothing here can show
+ * them. Frame, fetch cycle and cell helpers come from FeatureUsageReport.tsx.
  */
 
 import { useMemo } from 'react';
@@ -66,7 +67,12 @@ export function ToolCallsReportTable() {
       <table className="feature-report-compact">
         <thead>
           <tr>
-            <th className="col-owner col-w32">Tool</th>
+            <th
+              className="col-owner col-w32"
+              title="Effective tool name; authed_get and authed_post are broken out by the plugin or module that registered the matching endpoint pattern"
+            >
+              Tool
+            </th>
             <th
               className="col-w14"
               title="Calls in range, counted when the call was dispatched: top-level turns, sub-agents and sandbox scripts alike; the sub-line splits out sub-agent and script calls, calls issued through the tool_call meta-tool, and rows imported from pre-ledger transcripts"
@@ -93,10 +99,24 @@ export function ToolCallsReportTable() {
               data && data.call_count > 0
                 ? `${Math.round((row.call_count / data.call_count) * 100)}% of calls`
                 : null;
+            const isAuthedBucket = row.tool === 'authed_get' || row.tool === 'authed_post';
+            const rowKey = row.service ? `${row.tool}:${row.service}` : row.tool;
+            const rowTitle = row.service
+              ? `${row.tool} · ${row.service}`
+              : isAuthedBucket
+                ? `${row.tool} · other (unmatched URL or pre-backfill call without transcript)`
+                : row.tool;
             return (
-              <tr key={row.tool}>
-                <td className="col-owner col-w32" title={row.tool}>
-                  <span className="owner-cell-name name-cell-code">{row.tool}</span>
+              <tr key={rowKey}>
+                <td className="col-owner col-w32" title={rowTitle}>
+                  <span className="owner-cell-name name-cell-code">
+                    {row.tool}
+                    {row.service ? (
+                      <span className="tool-service-badge">{row.service}</span>
+                    ) : isAuthedBucket ? (
+                      <span className="tool-service-badge tool-service-other">other</span>
+                    ) : null}
+                  </span>
                   <SubLine parts={[share]} />
                 </td>
                 <td className="col-w14">

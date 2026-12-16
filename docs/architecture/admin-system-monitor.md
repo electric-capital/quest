@@ -158,9 +158,9 @@ Columns (`AdminSkillsReportRow`): **Skill** (kind badge, name, creator), **Conve
 
 ## Tool Calls Section
 
-"Which tools does the model call, how often, by whom", answered from the `tool_calls` ledger of the [Analytics Store](analytics.md#tool_calls): one row per effective tool called in the selected range (a `tool_call` meta-tool call counts under the tool it routed to), on the shared frame. `query_tool_calls()` groups per tool, conversation and user; `build_tool_calls_report()` attributes routine calls like the Skills fold and sorts by calls, then conversations, then name.
+"Which tools does the model call, how often, by whom", answered from the `tool_calls` ledger of the [Analytics Store](analytics.md#tool_calls): one row per `(tool, service)` bucket called in the selected range (a `tool_call` meta-tool call counts under the tool it routed to, and `authed_get` / `authed_post` calls break out by the plugin or module that registered the matching endpoint pattern), on the shared frame. `query_tool_calls()` groups per tool, service, conversation and user; `build_tool_calls_report()` attributes routine calls like the Skills fold and sorts by calls, then conversations, then name.
 
-Columns (`AdminToolCallsReportRow`): **Tool** (name and share of all calls), **Calls** (every call in range, whoever issued it; the sub-line splits out sub-agent, sandbox-script, `tool_call`-routed and backfill-imported calls), **Routine calls**, **Conversations** and **Users** (distinct; a script call without a launching conversation counts for its user only), **Last call**. Arguments and outputs are never recorded. The header summary carries the backfill status.
+Columns (`AdminToolCallsReportRow`): **Tool** (name, service badge on `authed_get` / `authed_post` rows, and share of all calls), **Calls** (every call in range, whoever issued it; the sub-line splits out sub-agent, sandbox-script, `tool_call`-routed and backfill-imported calls), **Routine calls**, **Conversations** and **Users** (distinct; a script call without a launching conversation counts for its user only), **Last call**. Arguments and outputs are never recorded. The header summary carries the backfill status.
 
 ## Last-Model Caveat
 
