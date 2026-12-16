@@ -23,6 +23,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { ProjectSkillsSection } from './ProjectSkillsSection';
 import { ProjectDocSourcesSection } from './ProjectDocSourcesSection';
 import { MemoriesSection } from './settings/MemoriesSection';
+import { SettingsSaveGutter } from './settings/SettingsSaveGutter';
 import { ModalShell } from './ModalShell';
 import './ProjectSettingsModal.css';
 
@@ -133,12 +134,23 @@ export function ProjectSettingsModal({
     };
   }, []);
 
+  const dirty = project !== null && (name !== project.name || guide !== project.guide);
+
+  const handleDiscard = useCallback(() => {
+    if (!project) return;
+    setName(project.name);
+    setGuide(project.guide);
+    setError(null);
+    setSaveStatus('idle');
+  }, [project]);
+
   const handleSave = useCallback(async () => {
     if (!projectId || isSaving) return;
 
     const trimmedName = name.trim();
     if (!trimmedName) {
       setError('Project name cannot be empty');
+      setSaveStatus('error');
       return;
     }
 
@@ -266,17 +278,18 @@ export function ProjectSettingsModal({
               </div>
             </div>
 
-            {error && <div className="project-settings-error">{error}</div>}
+            {!project && error && <div className="project-settings-error">{error}</div>}
 
-            <div className="project-settings-actions">
-              <button
-                className="project-settings-save-button"
-                onClick={handleSave}
-                disabled={isSaving || !name.trim()}
-              >
-                {isSaving ? 'Saving...' : saveStatus === 'saved' ? 'Saved!' : 'Save Changes'}
-              </button>
-            </div>
+            {project && (
+              <SettingsSaveGutter
+                dirty={dirty}
+                saveStatus={isSaving ? 'saving' : saveStatus}
+                saveError={error ?? ''}
+                saveDisabled={!name.trim()}
+                onSave={handleSave}
+                onDiscard={handleDiscard}
+              />
+            )}
           </>
         );
 

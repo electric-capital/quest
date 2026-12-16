@@ -210,4 +210,25 @@ describe('ModelSelectionSection retirement', () => {
     fireEvent.click(restoreBtn);
     expect(within(retiredSection).queryByText('Claude Opus 4.8')).toBeNull();
   });
+
+  it('discards unsaved changes from the floating gutter', async () => {
+    mocks.fetchModelSelection.mockResolvedValue(baseResponse());
+    render(<ModelSelectionSection />);
+    await waitFor(() => expect(screen.getByText('Gemini 4 Neon')).toBeTruthy());
+
+    const discard = screen.getByRole('button', { name: 'Discard' }) as HTMLButtonElement;
+    const save = screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+    expect(discard.disabled).toBe(true);
+    expect(save.disabled).toBe(true);
+
+    const input = screen.getByLabelText('Descriptor for Gemini 4 Neon') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'Balanced' } });
+    expect(discard.disabled).toBe(false);
+    expect(save.disabled).toBe(false);
+
+    fireEvent.click(discard);
+    expect(input.value).toBe('');
+    expect(discard.disabled).toBe(true);
+    expect(save.disabled).toBe(true);
+  });
 });

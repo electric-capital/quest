@@ -10,7 +10,7 @@ import type {
 import { formatThinkingEffort } from '../../constants/models';
 import type { ModelVisibility } from '../../constants/models';
 import { useAppConfig } from '../../contexts/AppConfigContext';
-import { SaveActions } from './SaveActions';
+import { SettingsSaveGutter } from './SettingsSaveGutter';
 import type { SaveStatus } from './SaveActions';
 import './ServiceCredentialsSection.css';
 import './ModelSelectionSection.css';
@@ -660,19 +660,6 @@ export function ModelSelectionSection() {
                 </table>
               </div>
             )}
-            <div className="model-selection-actions">
-              <SaveActions
-                saveStatus={saveStatus}
-                saveError={saveError}
-                disabled={!dirty}
-                onSave={handleSave}
-              />
-              {dirty && saveStatus !== 'saving' && (
-                <button type="button" className="model-selection-discard-btn" onClick={handleDiscard}>
-                  Discard changes
-                </button>
-              )}
-            </div>
           </div>
           <aside className="model-selection-side">
             <ModelMenuPreview
@@ -689,6 +676,15 @@ export function ModelSelectionSection() {
             />
           </aside>
         </div>
+      )}
+      {!loadError && data !== null && (
+        <SettingsSaveGutter
+          dirty={dirty}
+          saveStatus={saveStatus}
+          saveError={saveError}
+          onSave={handleSave}
+          onDiscard={handleDiscard}
+        />
       )}
     </div>
   );

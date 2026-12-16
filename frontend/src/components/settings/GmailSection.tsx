@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { fetchSettings, updateSettings } from '../../api/client';
 import { useSaveStatus } from '../../hooks/useSaveStatus';
-import { SaveActions } from './SaveActions';
+import { SettingsSaveGutter } from './SettingsSaveGutter';
 import './GmailSection.css';
 
 // Mirrors backend limits in api/gmail/quest_labels.py.
@@ -10,17 +10,20 @@ const MAX_LABEL_NAME_LENGTH = 80;
 
 export function GmailSection() {
   const [labels, setLabels] = useState<string[]>([]);
+  const [savedLabels, setSavedLabels] = useState<string[]>([]);
   const [newLabel, setNewLabel] = useState('');
   const [inputError, setInputError] = useState('');
   const [loading, setLoading] = useState(true);
-  const { saveStatus, saveError, runSave } = useSaveStatus();
+  const { saveStatus, saveError, runSave, resetSaveStatus } = useSaveStatus();
 
   useEffect(() => {
     const load = async () => {
       setLoading(true);
       try {
         const response = await fetchSettings();
-        setLabels(response.settings.gmail_labels ?? []);
+        const loaded = response.settings.gmail_labels ?? [];
+        setLabels(loaded);
+        setSavedLabels(loaded);
       } catch (error) {
         console.error('Failed to load settings:', error);
       } finally {
@@ -58,9 +61,21 @@ export function GmailSection() {
     setLabels((prev) => prev.filter((l) => l !== name));
   }, []);
 
+  const dirty =
+    labels.length !== savedLabels.length ||
+    labels.some((label, i) => label !== savedLabels[i]);
+
+  const handleDiscard = useCallback(() => {
+    setLabels(savedLabels);
+    setNewLabel('');
+    setInputError('');
+    resetSaveStatus();
+  }, [savedLabels, resetSaveStatus]);
+
   const handleSave = useCallback(async () => {
     await runSave(async () => {
       await updateSettings({ gmail_labels: labels });
+      setSavedLabels(labels);
     }, 'Failed to save Gmail settings:');
   }, [labels, runSave]);
 
@@ -128,10 +143,12 @@ export function GmailSection() {
             </button>
           </div>
           {inputError && <p className="gmail-label-input-error">{inputError}</p>}
-          <SaveActions
+          <SettingsSaveGutter
+            dirty={dirty}
             saveStatus={saveStatus}
             saveError={saveError}
             onSave={handleSave}
+            onDiscard={handleDiscard}
           />
         </>
       )}

@@ -41,5 +41,14 @@ export function useSaveStatus() {
     }
   }, []);
 
-  return { saveStatus, saveError, runSave };
+  const resetSaveStatus = useCallback(() => {
+    if (timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+    setSaveStatus('idle');
+    setSaveError('');
+  }, []);
+
+  return { saveStatus, saveError, runSave, resetSaveStatus };
 }

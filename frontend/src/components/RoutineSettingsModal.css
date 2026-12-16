@@ -22,6 +22,7 @@
   max-height: 85vh;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
   animation: slideUp 0.15s ease-out;
 }
@@ -131,6 +132,8 @@
 
 /* Scrollable content area */
 .routine-settings-content {
+  --settings-gutter-x: 1.5rem;
+  --settings-gutter-bg: rgba(42, 42, 42, 0.94);
   flex: 1;
   overflow-y: auto;
   padding: 1.5rem;
@@ -451,34 +454,6 @@
   cursor: not-allowed;
 }
 
-/* Actions */
-.routine-settings-actions {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: 1.5rem;
-}
-
-.routine-settings-save-button {
-  padding: 0.5rem 1.25rem;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background-color: var(--accent);
-  color: var(--accent-contrast);
-  font-size: 0.875rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 0.15s;
-}
-
-.routine-settings-save-button:hover:not(:disabled) {
-  background-color: var(--accent-hover);
-}
-
-.routine-settings-save-button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 /* Danger zone (no border-top -- danger zone is in its own nav section) */
 .routine-settings-danger-zone {
 }
@@ -568,6 +543,10 @@
   .routine-settings-modal {
     background-color: #ffffff;
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.15);
+  }
+
+  .routine-settings-content {
+    --settings-gutter-bg: rgba(255, 255, 255, 0.94);
   }
 
   .routine-settings-header {

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { fetchAdminLimits, updateAdminLimits } from '../../api/client';
 import type { AdminLimits } from '../../api/types';
 import { useAppConfig } from '../../contexts/AppConfigContext';
+import { useSaveStatus } from '../../hooks/useSaveStatus';
+import { SettingsSaveGutter } from './SettingsSaveGutter';
 import './ServiceCredentialsSection.css';
 import './LimitsSection.css';
 
@@ -17,8 +19,7 @@ export function LimitsSection() {
   const [limits, setLimits] = useState<AdminLimits | null>(null);
   const [loadError, setLoadError] = useState('');
   const [draft, setDraft] = useState('');
-  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
-  const [saveError, setSaveError] = useState('');
+  const { saveStatus, saveError, runSave, resetSaveStatus } = useSaveStatus();
 
   useEffect(() => {
     fetchAdminLimits()
@@ -36,23 +37,23 @@ export function LimitsSection() {
     Number.isInteger(parsed) &&
     parsed >= limits.max_upload_mb_min &&
     parsed <= limits.max_upload_mb_max;
-  const dirty = limits !== null && valid && parsed !== limits.max_upload_mb;
+  const dirty = limits !== null && draft !== String(limits.max_upload_mb);
+
+  const handleDiscard = useCallback(() => {
+    if (!limits) return;
+    setDraft(String(limits.max_upload_mb));
+    resetSaveStatus();
+  }, [limits, resetSaveStatus]);
 
   const handleSave = useCallback(async () => {
-    if (!dirty) return;
-    setSaveStatus('saving');
-    setSaveError('');
-    try {
+    if (!dirty || !valid) return;
+    await runSave(async () => {
       const result = await updateAdminLimits({ max_upload_mb: parsed });
       setLimits(result);
       setDraft(String(result.max_upload_mb));
-      setSaveStatus('saved');
       void refreshAppConfig();
-    } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Failed to save');
-      setSaveStatus('error');
-    }
-  }, [dirty, parsed, refreshAppConfig]);
+    }, 'Failed to save limits:');
+  }, [dirty, valid, parsed, refreshAppConfig, runSave]);
 
   if (loadError) {
     return (
@@ -96,7 +97,7 @@ export function LimitsSection() {
             value={draft}
             onChange={(e) => {
               setDraft(e.target.value);
-              setSaveStatus('idle');
+              resetSaveStatus();
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
@@ -116,20 +117,15 @@ export function LimitsSection() {
             Enter a whole number from {limits.max_upload_mb_min} to {limits.max_upload_mb_max}.
           </p>
         )}
-        <div className="settings-actions">
-          <button
-            className="settings-save-button"
-            onClick={() => void handleSave()}
-            disabled={!dirty || saveStatus === 'saving'}
-          >
-            {saveStatus === 'saving' ? 'Saving...' : 'Save'}
-          </button>
-          {saveStatus === 'saved' && <span className="settings-save-status saved">Saved</span>}
-          {saveStatus === 'error' && (
-            <span className="settings-save-status error">{saveError || 'Failed to save'}</span>
-          )}
-        </div>
       </div>
+      <SettingsSaveGutter
+        dirty={dirty}
+        saveStatus={saveStatus}
+        saveError={saveError}
+        saveDisabled={!valid}
+        onSave={() => void handleSave()}
+        onDiscard={handleDiscard}
+      />
     </div>
   );
 }

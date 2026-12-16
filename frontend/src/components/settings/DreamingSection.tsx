@@ -3,6 +3,8 @@ import { LoaderCircle, Moon } from 'lucide-react';
 import { fetchDreamingSettings, runDreamNow, updateDreamingSettings } from '../../api/client';
 import type { DreamingAdminResponse, DreamingModelRow, DreamNowResponse, DreamRun } from '../../api/types';
 import { formatRelativeTimestamp } from '../../utils/formatters';
+import { useSaveStatus } from '../../hooks/useSaveStatus';
+import { SettingsSaveGutter } from './SettingsSaveGutter';
 import './ServiceCredentialsSection.css';
 import './DreamingSection.css';
 
@@ -43,8 +45,7 @@ export function DreamingSection() {
   const [loadError, setLoadError] = useState('');
   const [model, setModel] = useState<string>('');
   const [effort, setEffort] = useState<string>('');
-  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
-  const [saveError, setSaveError] = useState('');
+  const { saveStatus, saveError, runSave, resetSaveStatus } = useSaveStatus();
   const [running, setRunning] = useState(false);
   const [runResult, setRunResult] = useState<DreamNowResponse | null>(null);
   const [runError, setRunError] = useState('');
@@ -74,21 +75,22 @@ export function DreamingSection() {
     (data.settings.model ?? '') !== model || (data.settings.thinking_effort ?? '') !== effort
   );
 
+  const handleDiscard = useCallback(() => {
+    if (!data) return;
+    setModel(data.settings.model ?? '');
+    setEffort(data.settings.thinking_effort ?? '');
+    resetSaveStatus();
+  }, [data, resetSaveStatus]);
+
   const handleSave = useCallback(async () => {
     if (!dirty) return;
-    setSaveStatus('saving');
-    setSaveError('');
-    try {
+    await runSave(async () => {
       applyResponse(await updateDreamingSettings({
         model: model || null,
         thinking_effort: effort || null,
       }));
-      setSaveStatus('saved');
-    } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Failed to save');
-      setSaveStatus('error');
-    }
-  }, [dirty, model, effort, applyResponse]);
+    }, 'Failed to save dreaming settings:');
+  }, [dirty, model, effort, applyResponse, runSave]);
 
   const handleRunNow = useCallback(async () => {
     setRunning(true);
@@ -158,7 +160,7 @@ export function DreamingSection() {
             onChange={(e) => {
               setModel(e.target.value);
               setEffort('');
-              setSaveStatus('idle');
+              resetSaveStatus();
             }}
           >
             <option value="">
@@ -182,7 +184,7 @@ export function DreamingSection() {
             disabled={efforts.length === 0}
             onChange={(e) => {
               setEffort(e.target.value);
-              setSaveStatus('idle');
+              resetSaveStatus();
             }}
           >
             <option value="">
@@ -198,19 +200,6 @@ export function DreamingSection() {
         {data.unavailable_reason && (
           <p className="dreaming-warning" role="note">{data.unavailable_reason}</p>
         )}
-        <div className="settings-actions">
-          <button
-            className="settings-save-button"
-            onClick={() => void handleSave()}
-            disabled={!dirty || saveStatus === 'saving'}
-          >
-            {saveStatus === 'saving' ? 'Saving...' : 'Save'}
-          </button>
-          {saveStatus === 'saved' && <span className="settings-save-status saved">Saved</span>}
-          {saveStatus === 'error' && (
-            <span className="settings-save-status error">{saveError || 'Failed to save'}</span>
-          )}
-        </div>
       </div>
 
       <div className="svc-cred-card">
@@ -292,6 +281,14 @@ export function DreamingSection() {
           </table>
         )}
       </div>
+
+      <SettingsSaveGutter
+        dirty={dirty}
+        saveStatus={saveStatus}
+        saveError={saveError}
+        onSave={() => void handleSave()}
+        onDiscard={handleDiscard}
+      />
     </div>
   );
 }
