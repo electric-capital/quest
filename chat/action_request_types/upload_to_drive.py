@@ -4,10 +4,8 @@ The model issues a
 ``create_action_request(request_type="upload_to_drive",
 params={"files": [{"path": "...", ...}, ...], ...}, reasoning="...")``
 call which appends an inline approval card to the chat. On Approve, the
-handler reads each named workspace file off disk and uploads its raw
-bytes to the user's Google Drive via the same multipart upload mechanism
-the "Save to Drive" file-browser feature uses
-(``chat/file_routes.py:save_file_to_drive``). On Deny/Revise nothing is
+handler reads each named workspace file off disk and uploads its bytes to
+the user's Google Drive via multipart upload. On Deny/Revise nothing is
 uploaded.
 
 One request carries up to ``_MAX_FILES_PER_REQUEST`` files bound for a
@@ -17,12 +15,12 @@ shape (top-level ``path`` / ``filename``) is still accepted for
 backward compatibility with pending pre-deploy rows and older sub-agent
 proposals; ``execute()`` normalizes both shapes into one entry list.
 
-Unlike Save-to-Drive (which is markdown-only and sets
-``mimeType: application/vnd.google-apps.document`` so Drive *converts* the
-file into a native Google Doc), this handler uploads each file **as-is**:
-the content-type is guessed from the filename and the bytes are stored
-verbatim. The result URLs are therefore the generic Drive file links
-rather than the Docs editor URL.
+By default each file is uploaded **as-is** (raw bytes stored verbatim,
+returning a generic Drive view URL). Setting per-entry ``convert_to`` to
+``"google_doc"``, ``"google_sheet"``, or ``"google_slides"`` sets the
+target Google Workspace ``mimeType`` in the multipart upload metadata so
+Drive natively converts the uploaded file into a Google Doc, Sheet, or
+Slides presentation and returns the corresponding Workspace editor URL.
 """
 
 from __future__ import annotations
@@ -44,15 +42,18 @@ from chat.action_request_types import _drive
 from chat.action_request_types._drive import (
     DRIVE_UPLOAD_BASE,
     DRIVE_WRITE_SCOPES as _DRIVE_WRITE_SCOPES,
+    _DOC_MIME_TYPE,
+    _SHEET_MIME_TYPE,
+    _SLIDES_MIME_TYPE,
     _drive_reauth_message,
     _resolve_folder_name,
+    drive_item_url,
 )
 from chat.action_request_types._google import _extract_google_api_error, require_google_scope
 from chat.action_request_types.base import ActionRequestHandler
 from chat.action_request_types._io_attachments import (
     read_resolved_file_bytes,
     resolve_workspace_file,
-    validate_attachments_param,
 )
 from chat.action_request_types._param_validation import reject_unknown_params
 from db.models import ActionRequestType
@@ -76,6 +77,65 @@ _MAX_FILES_PER_REQUEST = 10
 _ALLOWED_PARAMS = frozenset(
     {"files", "path", "filename", "folder_id", "new_folder_name", "new_folder_parent_id"}
 )
+
+_UPLOAD_ENTRY_ALLOWED = frozenset({"path", "filename", "convert_to"})
+
+# Conversion targets supported via Drive multipart import (metadata mimeType
+# triggers server-side conversion into native Google Workspace formats without
+# needing Docs/Sheets/Slides write scopes).
+_CONVERT_TARGETS: dict[str, dict] = {
+    "google_doc": {
+        "mime_type": _DOC_MIME_TYPE,
+        "label": "Google Doc",
+        "extensions": frozenset({".md", ".docx", ".html", ".htm", ".txt", ".rtf", ".odt"}),
+    },
+    "google_sheet": {
+        "mime_type": _SHEET_MIME_TYPE,
+        "label": "Google Sheet",
+        "extensions": frozenset({".csv", ".tsv", ".xlsx", ".ods"}),
+    },
+    "google_slides": {
+        "mime_type": _SLIDES_MIME_TYPE,
+        "label": "Google Slides",
+        "extensions": frozenset({".pptx", ".odp"}),
+    },
+}
+
+# Explicit media-part Content-Types for convert-on-upload sources so Drive
+# always receives the exact import format regardless of host /etc/mime.types.
+_CONVERT_SOURCE_MIME_TYPES: dict[str, str] = {
+    ".md": "text/markdown; charset=UTF-8",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".html": "text/html; charset=UTF-8",
+    ".htm": "text/html; charset=UTF-8",
+    ".txt": "text/plain; charset=UTF-8",
+    ".rtf": "application/rtf",
+    ".odt": "application/vnd.oasis.opendocument.text",
+    ".csv": "text/csv; charset=UTF-8",
+    ".tsv": "text/tab-separated-values; charset=UTF-8",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".odp": "application/vnd.oasis.opendocument.presentation",
+}
+
+
+def _effective_drive_name(path: str, filename: str | None, convert_to: str | None) -> str:
+    """Resolve the Drive display name for an entry.
+
+    Explicit ``filename`` always wins. Otherwise, raw uploads keep the
+    basename (including extension), while converted uploads strip the source
+    extension so e.g. ``q1-summary.md`` becomes a Google Doc named
+    ``q1-summary``.
+    """
+    if filename:
+        return filename
+    basename = os.path.basename(path)
+    if convert_to:
+        stem, _ext = os.path.splitext(basename)
+        if stem:
+            return stem
+    return basename
 
 
 def _validate_entry_path(path: str, *, label: str) -> None:
@@ -154,10 +214,17 @@ class UploadToDriveHandler(ActionRequestHandler):
         files = params.get("files")
         if isinstance(files, list) and files:
             first = files[0] if isinstance(files[0], dict) else {}
-            name = str(first.get("filename") or "") \
-                or str(first.get("path") or "").split("/")[-1]
+            convert_to = first.get("convert_to")
+            name = _effective_drive_name(
+                str(first.get("path") or ""),
+                str(first.get("filename") or "") or None,
+                str(convert_to) if convert_to else None,
+            )
             if len(files) > 1:
                 return f"{len(files)} files: {name}, ..."
+            target = _CONVERT_TARGETS.get(str(convert_to or ""))
+            if target:
+                return f"{name} ({target['label']})"
             return name
         # Legacy single {path, filename?} shape from old chat history.
         path = str(params.get("path") or "")
@@ -199,24 +266,39 @@ class UploadToDriveHandler(ActionRequestHandler):
 
         if len(entries) == 1:
             path = entries[0].get("path", "")
-            filename = entries[0].get("filename") or os.path.basename(path)
-            return [
-                {"key": "File", "value": str(filename)},
+            convert_to = entries[0].get("convert_to")
+            filename = _effective_drive_name(
+                path, entries[0].get("filename"), convert_to,
+            )
+            fields = [{"key": "File", "value": str(filename)}]
+            target = _CONVERT_TARGETS.get(str(convert_to or ""))
+            if target:
+                fields.append({"key": "Convert to", "value": target["label"]})
+            fields.extend([
                 {"key": "Source", "value": str(path)},
                 {"key": "Destination", "value": str(folder_value)},
-            ]
+            ])
+            return fields
 
         fields: list[dict] = [
             {"key": "Files", "value": f"{len(entries)} files"},
         ]
         for i, entry in enumerate(entries):
             path = entry.get("path", "")
+            convert_to = entry.get("convert_to")
             filename = entry.get("filename")
-            # Show the rename inline only when it changes the Drive name.
+            effective = _effective_drive_name(path, filename, convert_to)
+            # Show the rename inline only when an explicit filename changes
+            # the Drive name (or when conversion strips the extension).
             if filename and filename != os.path.basename(path):
                 value = f"{path} → {filename}"
+            elif convert_to and effective != os.path.basename(path):
+                value = f"{path} → {effective}"
             else:
                 value = str(path)
+            target = _CONVERT_TARGETS.get(str(convert_to or ""))
+            if target:
+                value = f"{value} (as {target['label']})"
             fields.append({"key": f"File {i + 1}", "value": value})
         fields.append({"key": "Destination", "value": str(folder_value)})
         return fields
@@ -234,36 +316,86 @@ class UploadToDriveHandler(ActionRequestHandler):
                     "files and path/filename are mutually exclusive: put every "
                     "upload (including a single one) in the files list."
                 )
-            entries = validate_attachments_param(params, "files")
-            if not entries:
+            raw_files = params["files"]
+            if not isinstance(raw_files, list) or not raw_files:
                 raise ValueError(
-                    "files must be a non-empty list of {path, filename?} objects"
+                    "files must be a non-empty list of "
+                    "{path, filename?, convert_to?} objects"
                 )
-            if len(entries) > _MAX_FILES_PER_REQUEST:
+            if len(raw_files) > _MAX_FILES_PER_REQUEST:
                 raise ValueError(
                     f"files supports at most {_MAX_FILES_PER_REQUEST} entries per "
                     "request; split larger batches into multiple requests."
                 )
             seen_paths: set[str] = set()
             normalized_entries: list[dict] = []
-            for idx, entry in enumerate(entries):
-                path = entry["path"]
-                _validate_entry_path(path, label=f"files[{idx}].path")
+            for idx, entry in enumerate(raw_files):
+                label = f"files[{idx}]"
+                if not isinstance(entry, dict):
+                    raise ValueError(
+                        f"{label} must be an object with a `path` field"
+                    )
+                reject_unknown_params(
+                    "files",
+                    entry,
+                    _UPLOAD_ENTRY_ALLOWED,
+                    path=label,
+                )
+                path_raw = entry.get("path")
+                if path_raw is None or not isinstance(path_raw, str):
+                    raise ValueError(
+                        f"{label} is missing required string field `path`"
+                    )
+                path = path_raw.strip()
+                if not path:
+                    raise ValueError(f"{label}.path must be a non-empty string")
+                _validate_entry_path(path, label=f"{label}.path")
                 if path in seen_paths:
                     raise ValueError(
-                        f"files[{idx}].path duplicates an earlier entry "
+                        f"{label}.path duplicates an earlier entry "
                         f"({path!r}); list each file once per request."
                     )
                 seen_paths.add(path)
                 normalized: dict = {"path": path}
-                filename = entry.get("filename")
-                if filename:
+
+                filename_raw = entry.get("filename")
+                if filename_raw is not None:
+                    if not isinstance(filename_raw, str):
+                        raise ValueError(
+                            f"{label}.filename must be a string if provided"
+                        )
                     # Strip path separators / leading dots so we never write
                     # a hidden Drive name; if it sanitizes to empty, drop it
                     # and fall back to the basename at execute() time.
-                    cleaned = _sanitize_workspace_filename(filename)
+                    cleaned = _sanitize_workspace_filename(filename_raw.strip())
                     if cleaned:
                         normalized["filename"] = cleaned
+
+                convert_raw = entry.get("convert_to")
+                if convert_raw is not None:
+                    if not isinstance(convert_raw, str) or not convert_raw.strip():
+                        allowed_targets = ", ".join(sorted(_CONVERT_TARGETS))
+                        raise ValueError(
+                            f"{label}.convert_to must be one of: {allowed_targets}"
+                        )
+                    convert_to = convert_raw.strip()
+                    target_spec = _CONVERT_TARGETS.get(convert_to)
+                    if target_spec is None:
+                        allowed_targets = ", ".join(sorted(_CONVERT_TARGETS))
+                        raise ValueError(
+                            f"{label}.convert_to={convert_to!r} is not supported; "
+                            f"must be one of: {allowed_targets}"
+                        )
+                    ext = os.path.splitext(path)[1].lower()
+                    if ext not in target_spec["extensions"]:
+                        allowed_exts = ", ".join(sorted(target_spec["extensions"]))
+                        raise ValueError(
+                            f"{label}.convert_to={convert_to!r} is not compatible "
+                            f"with source extension {ext or '(none)'!r}; "
+                            f"supported extensions for {convert_to}: {allowed_exts}"
+                        )
+                    normalized["convert_to"] = convert_to
+
                 normalized_entries.append(normalized)
             validated["files"] = normalized_entries
         else:
@@ -337,14 +469,19 @@ class UploadToDriveHandler(ActionRequestHandler):
         file_bytes: bytes,
         content_type: str,
         parent_folder_id: str | None,
+        *,
+        target_mime_type: str | None = None,
     ) -> dict:
         """POST one file's bytes to the Drive multipart upload endpoint and
         return the parsed response payload. Raises RuntimeError on API
         errors / reauth conditions."""
-        # Build the Drive metadata. Do NOT set
-        # application/vnd.google-apps.document (that triggers conversion and
-        # is a Save-to-Drive, markdown-only behavior) -- we upload raw bytes.
-        metadata: dict = {"name": drive_name, "mimeType": content_type}
+        # When target_mime_type is set (e.g. application/vnd.google-apps.document),
+        # Google Drive natively converts the uploaded source bytes (tagged with
+        # content_type in the media part) into that Google Workspace format.
+        metadata: dict = {
+            "name": drive_name,
+            "mimeType": target_mime_type or content_type,
+        }
         if parent_folder_id:
             metadata["parents"] = [parent_folder_id]
 
@@ -447,19 +584,45 @@ class UploadToDriveHandler(ActionRequestHandler):
                 basename, file_bytes, guessed_type = read_resolved_file_bytes(
                     file_path, entry["path"],
                 )
-                drive_name = entry.get("filename") or basename
-                content_type = guessed_type or (
-                    mimetypes.guess_type(drive_name)[0] or "application/octet-stream"
+                convert_to = entry.get("convert_to")
+                target_spec = _CONVERT_TARGETS.get(str(convert_to or ""))
+                drive_name = _effective_drive_name(
+                    basename, entry.get("filename"), convert_to,
                 )
+                if target_spec:
+                    ext = os.path.splitext(entry["path"])[1].lower()
+                    content_type = _CONVERT_SOURCE_MIME_TYPES.get(
+                        ext, guessed_type or "application/octet-stream",
+                    )
+                    target_mime_type = target_spec["mime_type"]
+                else:
+                    content_type = guessed_type or (
+                        mimetypes.guess_type(drive_name)[0] or "application/octet-stream"
+                    )
+                    target_mime_type = None
                 payload = await self._upload_one(
-                    user, drive_name, file_bytes, content_type, parent_folder_id,
+                    user,
+                    drive_name,
+                    file_bytes,
+                    content_type,
+                    parent_folder_id,
+                    target_mime_type=target_mime_type,
                 )
                 file_id = payload.get("id", "")
-                uploaded.append({
-                    "file_id": file_id,
-                    "name": payload.get("name", drive_name),
-                    "url": f"https://drive.google.com/file/d/{file_id}/view",
-                })
+                if target_mime_type:
+                    item_result = {
+                        "file_id": file_id,
+                        "name": payload.get("name", drive_name),
+                        "url": drive_item_url(file_id, target_mime_type),
+                        "converted_to": convert_to,
+                    }
+                else:
+                    item_result = {
+                        "file_id": file_id,
+                        "name": payload.get("name", drive_name),
+                        "url": f"https://drive.google.com/file/d/{file_id}/view",
+                    }
+                uploaded.append(item_result)
         except Exception as exc:
             # A re-approve of this still-open request would re-upload the
             # files that already succeeded (and, when a folder was created,

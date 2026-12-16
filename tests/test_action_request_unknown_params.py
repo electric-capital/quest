@@ -186,6 +186,40 @@ def test_update_drive_sharing_rejects_unknown_field():
         })
 
 
+def test_copy_drive_file_rejects_unknown_field():
+    from chat.action_request_types.copy_drive_file import CopyDriveFileHandler
+
+    handler = CopyDriveFileHandler()
+    with pytest.raises(ValueError, match="Unknown parameter for copy_drive_file"):
+        handler.validate_params({
+            "file_id": "F1",
+            "copy_context": {"source_name": "Template"},  # server-injected
+        })
+
+
+def test_organize_drive_files_rejects_unknown_field():
+    from chat.action_request_types.organize_drive_files import OrganizeDriveFilesHandler
+
+    handler = OrganizeDriveFilesHandler()
+    with pytest.raises(ValueError, match="Unknown parameter for organize_drive_files"):
+        handler.validate_params({
+            "operations": [{"file_id": "F1", "name": "New"}],
+            "organize_context": {},  # server-injected
+        })
+
+
+def test_comment_on_drive_file_rejects_unknown_field():
+    from chat.action_request_types.comment_on_drive_file import CommentOnDriveFileHandler
+
+    handler = CommentOnDriveFileHandler()
+    with pytest.raises(ValueError, match="Unknown parameter for comment_on_drive_file"):
+        handler.validate_params({
+            "file_id": "F1",
+            "content": "Hi",
+            "comment_context": {"file_name": "Spec"},  # server-injected
+        })
+
+
 def test_forward_gmail_message_rejects_unknown_field():
     from chat.action_request_types.forward_gmail_message import ForwardGmailMessageHandler
 

@@ -863,7 +863,7 @@ catalog** — exact `request_type` names and their required / optional
 - Twitter/X DMs → `system:twitter`
 - Google Calendar invites → `system:calendar`
 - Gmail sends, replies, draft sends, and forwards (`send_gmail_message`, `forward_gmail_message`) → `system:gmail`
-- Google Drive uploads, folder creation, and sharing/permissions (`upload_to_drive`, `create_drive_folder`, `update_drive_sharing`) → `system:drive`
+- Google Drive writes: uploads/conversions (`upload_to_drive`), folders (`create_drive_folder`), copies (`copy_drive_file`), rename/move/trash (`organize_drive_files`), comments (`comment_on_drive_file`), and sharing (`update_drive_sharing`) → `system:drive`
 - Google Sheets cell edits (`edit_google_spreadsheet`) → `system:sheets`
 - GCP VM hard resets (`reset_gcp_instance`) → `system:gcp`
 - Memory writes (`create_memory`, `archive_memory`) → `system:memory`
@@ -2109,8 +2109,8 @@ _register(SystemSkill(
 _register(SystemSkill(
     id="system:drive",
     name="Google Drive",
-    description="Drive files/access/comments/changes, downloads/exports; upload_to_drive, create_drive_folder, update_drive_sharing.",
-    when_to_load="Load when the user asks about Drive files, who has access to a file, changing sharing/permissions on a Drive file/Doc/Sheet/Slides, a file's version history or comments, or what changed in Drive.",
+    description="Drive files/comments/changes, downloads/exports; upload/convert, folders, copy, organize, comment, sharing requests.",
+    when_to_load="Load when the user asks about Drive files, uploading or converting files to Google Docs/Sheets/Slides, copying templates, renaming/moving/trashing files, commenting/replying on Drive files, changing sharing/permissions, version history, or what changed in Drive.",
     requires="google_services",
     content_builder=lambda base_url, _api_key: drive_api.get_instructions(base_url),
 ))

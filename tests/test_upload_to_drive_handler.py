@@ -977,3 +977,185 @@ def test_execute_mid_batch_failure_mentions_created_folder(tmp_path, monkeypatch
     assert "a.pdf (FILE-A)" in message
     assert "NEWFOLDER1" in message
     assert "folder_id=NEWFOLDER1" in message
+
+
+# ---------------------------------------------------------------------------
+# convert_to -- validation, preview, summary, and execute
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path,convert_to", [
+    ("memo.md", "google_doc"),
+    ("draft.docx", "google_doc"),
+    ("page.html", "google_doc"),
+    ("page.htm", "google_doc"),
+    ("notes.txt", "google_doc"),
+    ("letter.rtf", "google_doc"),
+    ("doc.odt", "google_doc"),
+    ("data.csv", "google_sheet"),
+    ("data.tsv", "google_sheet"),
+    ("model.xlsx", "google_sheet"),
+    ("budget.ods", "google_sheet"),
+    ("deck.pptx", "google_slides"),
+    ("deck.odp", "google_slides"),
+])
+def test_validate_params_convert_to_accepts_supported_pairs(path, convert_to):
+    handler = _handler()
+    out = handler.validate_params({
+        "files": [{"path": path, "convert_to": convert_to}],
+    })
+    assert out == {"files": [{"path": path, "convert_to": convert_to}]}
+
+
+def test_validate_params_convert_to_rejects_unknown_target():
+    handler = _handler()
+    with pytest.raises(ValueError, match="not supported"):
+        handler.validate_params({
+            "files": [{"path": "memo.md", "convert_to": "pdf"}],
+        })
+
+
+def test_validate_params_convert_to_rejects_non_string():
+    handler = _handler()
+    with pytest.raises(ValueError, match="convert_to"):
+        handler.validate_params({
+            "files": [{"path": "memo.md", "convert_to": True}],
+        })
+
+
+@pytest.mark.parametrize("path,convert_to", [
+    ("report.pdf", "google_doc"),
+    ("memo.md", "google_sheet"),
+    ("model.xlsx", "google_doc"),
+    ("data.csv", "google_slides"),
+    ("README", "google_doc"),
+])
+def test_validate_params_convert_to_rejects_incompatible_extension(path, convert_to):
+    handler = _handler()
+    with pytest.raises(ValueError, match="not compatible"):
+        handler.validate_params({
+            "files": [{"path": path, "convert_to": convert_to}],
+        })
+
+
+def test_render_preview_single_converted_file():
+    handler = _handler()
+    out = _run(handler.render_preview({
+        "files": [{"path": "reports/q1-memo.md", "convert_to": "google_doc"}],
+        "folder_id": "F1",
+        "folder_name": "Q1",
+    }))
+    assert {"key": "File", "value": "q1-memo"} in out
+    assert {"key": "Convert to", "value": "Google Doc"} in out
+    assert {"key": "Source", "value": "reports/q1-memo.md"} in out
+    assert {"key": "Destination", "value": "Q1"} in out
+
+
+def test_render_preview_multi_file_mixed_converted_and_raw():
+    handler = _handler()
+    out = _run(handler.render_preview({
+        "files": [
+            {"path": "reports/memo.md", "filename": "Executive Memo", "convert_to": "google_doc"},
+            {"path": "reports/budget.xlsx", "convert_to": "google_sheet"},
+            {"path": "charts/chart.png"},
+        ],
+    }))
+    assert {"key": "Files", "value": "3 files"} in out
+    assert {"key": "File 1", "value": "reports/memo.md → Executive Memo (as Google Doc)"} in out
+    assert {"key": "File 2", "value": "reports/budget.xlsx → budget (as Google Sheet)"} in out
+    assert {"key": "File 3", "value": "charts/chart.png"} in out
+
+
+def test_execute_converts_doc_sheet_and_slides(tmp_path, monkeypatch):
+    handler = _handler()
+
+    workspace_dir = tmp_path / "workspace"
+    workspace_dir.mkdir()
+    (workspace_dir / "memo.md").write_bytes(b"# Q1 Memo\nHello")
+    (workspace_dir / "model.xlsx").write_bytes(b"PK\x03\x04fake-xlsx")
+    (workspace_dir / "deck.pptx").write_bytes(b"PK\x03\x04fake-pptx")
+
+    async def _fake_workspace_dir(conversation_id, project_id=None):
+        return workspace_dir
+
+    monkeypatch.setattr(
+        "chat.gemini_api.tool_handlers.conversation_workspace_dir",
+        _fake_workspace_dir,
+    )
+
+    captured_bodies: list[bytes] = []
+
+    class _FakeResponse:
+        status_code = 200
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    async def _fake_request(client, user, method, url, **kwargs):
+        idx = len(captured_bodies)
+        captured_bodies.append(kwargs["content"])
+        return _FakeResponse({"id": f"ID{idx}", "name": f"Uploaded{idx}"})
+
+    monkeypatch.setattr(
+        "chat.action_request_types.upload_to_drive.make_authenticated_request",
+        _fake_request,
+    )
+
+    result = _run(handler.execute(
+        {
+            "files": [
+                {"path": "memo.md", "filename": "Q1 Executive Memo", "convert_to": "google_doc"},
+                {"path": "model.xlsx", "convert_to": "google_sheet"},
+                {"path": "deck.pptx", "convert_to": "google_slides"},
+            ],
+            "folder_id": "FOLDER1",
+        },
+        _user_with_drive_scope(),
+        conversation_id="c1",
+    ))
+
+    assert result["success"] is True
+    assert result["count"] == 3
+    assert result["files"] == [
+        {
+            "file_id": "ID0",
+            "name": "Uploaded0",
+            "url": "https://docs.google.com/document/d/ID0/edit",
+            "converted_to": "google_doc",
+        },
+        {
+            "file_id": "ID1",
+            "name": "Uploaded1",
+            "url": "https://docs.google.com/spreadsheets/d/ID1/edit",
+            "converted_to": "google_sheet",
+        },
+        {
+            "file_id": "ID2",
+            "name": "Uploaded2",
+            "url": "https://docs.google.com/presentation/d/ID2/edit",
+            "converted_to": "google_slides",
+        },
+    ]
+
+    # Metadata part sets target Google Workspace mimeType; media part keeps source mimeType.
+    assert b'"name": "Q1 Executive Memo"' in captured_bodies[0]
+    assert b'"mimeType": "application/vnd.google-apps.document"' in captured_bodies[0]
+    assert b"Content-Type: text/markdown; charset=UTF-8" in captured_bodies[0]
+
+    # Extension stripped automatically when filename omitted on converted file.
+    assert b'"name": "model"' in captured_bodies[1]
+    assert b'"mimeType": "application/vnd.google-apps.spreadsheet"' in captured_bodies[1]
+    assert (
+        b"Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        in captured_bodies[1]
+    )
+
+    assert b'"name": "deck"' in captured_bodies[2]
+    assert b'"mimeType": "application/vnd.google-apps.presentation"' in captured_bodies[2]
+    assert (
+        b"Content-Type: application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        in captured_bodies[2]
+    )

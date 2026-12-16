@@ -26,6 +26,9 @@ PER_SERVICE_TYPE_NAMES = [
     "upload_to_drive",
     "create_drive_folder",
     "update_drive_sharing",
+    "copy_drive_file",
+    "organize_drive_files",
+    "comment_on_drive_file",
     "send_gmail_message",
     "forward_gmail_message",
     "create_skill",
@@ -172,6 +175,19 @@ def test_system_drive_documents_update_sharing():
     assert "update_drive_sharing" in content
     for sibling in ("system:docs", "system:sheets", "system:slides"):
         assert "update_drive_sharing" in _skill_content(sibling)
+
+
+def test_system_drive_documents_convert_copy_organize_and_comment():
+    content = _skill_content("system:drive")
+    assert "convert_to" in content
+    assert "copy_drive_file" in content
+    assert "organize_drive_files" in content
+    assert "comment_on_drive_file" in content
+    for sibling in ("system:docs", "system:sheets", "system:slides"):
+        sibling_content = _skill_content(sibling)
+        assert "copy_drive_file" in sibling_content
+        assert "organize_drive_files" in sibling_content
+        assert "comment_on_drive_file" in sibling_content
 
 
 def test_system_skill_management_documents_create_and_edit():
