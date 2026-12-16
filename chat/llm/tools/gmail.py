@@ -61,24 +61,32 @@ GMAIL_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         spec={
             "name": "archive_gmail_message",
             "description": (
-                "Archive a Gmail message. This removes the message from the inbox by "
-                "removing the INBOX label and applies a '[Quest]/archived' label so the "
-                "user can find archived messages in Gmail under the [Quest] label group. "
-                "The message is NOT deleted -- it remains accessible in Gmail under "
-                "All Mail and the [Quest]/archived label. "
-                "Optionally applies labels from the user's configured list (see "
-                "list_gmail_quest_labels) in the same call via add_labels, so "
-                "archive-and-label doesn't need a separate modify_gmail_labels call. "
+                "Archive 1-100 Gmail messages in a single batch call. Removes the "
+                "INBOX label and applies '[Quest]/archived' so archived messages "
+                "stay easy to find under the [Quest] label group. Messages are "
+                "NOT deleted -- they remain in All Mail and '[Quest]/archived'. "
+                "Optionally applies configured Quest labels (see "
+                "list_gmail_quest_labels) in the same call via add_labels. "
+                "Pass message_ids (1-100) or single message_id. "
                 "Requires Google Services to be connected."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "message_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "Gmail message IDs to archive (1-100 per call). "
+                            "Preferred over single message_id."
+                        ),
+                    },
                     "message_id": {
                         "type": "string",
                         "description": (
-                            "The Gmail message ID to archive. Found in message list "
-                            "results or from the Gmail Simple/Raw API."
+                            "Single Gmail message ID to archive (convenience "
+                            "alias when archiving one message; do not combine "
+                            "with message_ids)."
                         ),
                     },
                     "add_labels": {
@@ -95,14 +103,108 @@ GMAIL_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                         "type": "string",
                         "description": (
                             "A brief, user-friendly summary of your intent "
-                            "(max 50 characters). Example: 'Archive newsletter email'."
+                            "(max 50 characters). Example: 'Archive 5 newsletter emails'."
                         ),
                     },
                 },
-                "required": ["message_id"],
+                "required": [],
             },
         },
         handler="chat.gemini_api.tool_dispatch:_tool_archive_gmail_message",
+        skill="system:gmail",
+        mutating=True,
+        script_allowed=True,
+    ),
+    ToolDefinition(
+        name="unarchive_gmail_message",
+        spec={
+            "name": "unarchive_gmail_message",
+            "description": (
+                "Move 1-100 archived Gmail messages back to the inbox in a "
+                "single batch call. Restores the INBOX label and removes "
+                "'[Quest]/archived' if present. Pass message_ids (1-100) or "
+                "single message_id. Requires Google Services to be connected."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "message_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "Gmail message IDs to unarchive (1-100 per call)."
+                        ),
+                    },
+                    "message_id": {
+                        "type": "string",
+                        "description": (
+                            "Single Gmail message ID to unarchive (do not "
+                            "combine with message_ids)."
+                        ),
+                    },
+                    "intent_message": {
+                        "type": "string",
+                        "description": (
+                            "A brief, user-friendly summary of your intent "
+                            "(max 50 characters). Example: 'Move email back to inbox'."
+                        ),
+                    },
+                },
+                "required": [],
+            },
+        },
+        handler="chat.gemini_api.tool_dispatch:_tool_unarchive_gmail_message",
+        skill="system:gmail",
+        mutating=True,
+        script_allowed=True,
+    ),
+    ToolDefinition(
+        name="triage_gmail_messages",
+        spec={
+            "name": "triage_gmail_messages",
+            "description": (
+                "Mark 1-100 Gmail messages as read/unread and/or starred/unstarred "
+                "in a single batch call (toggles Gmail's UNREAD and STARRED "
+                "system labels only). Provide at least one of 'read' or 'starred'. "
+                "Does not archive, delete, or change custom labels. Requires "
+                "Google Services to be connected."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "message_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "Gmail message IDs to update (1-100 per call)."
+                        ),
+                    },
+                    "read": {
+                        "type": "boolean",
+                        "description": (
+                            "Set to true to mark read (removes UNREAD) or false "
+                            "to mark unread (adds UNREAD)."
+                        ),
+                    },
+                    "starred": {
+                        "type": "boolean",
+                        "description": (
+                            "Set to true to star (adds STARRED) or false to "
+                            "unstar (removes STARRED)."
+                        ),
+                    },
+                    "intent_message": {
+                        "type": "string",
+                        "description": (
+                            "A brief, user-friendly summary of your intent "
+                            "(max 50 characters). Example: 'Mark 4 emails read'."
+                        ),
+                    },
+                },
+                "required": ["message_ids"],
+            },
+        },
+        handler="chat.gemini_api.tool_dispatch:_tool_triage_gmail_messages",
         skill="system:gmail",
         mutating=True,
         script_allowed=True,
@@ -425,6 +527,179 @@ GMAIL_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         skill="system:gmail",
         mutating=True,
         script_allowed=True,
+    ),
+    ToolDefinition(
+        name="update_gmail_draft",
+        spec={
+            "name": "update_gmail_draft",
+            "description": (
+                "Update (replace) an existing unsent Gmail draft in place so "
+                "revisions do not create duplicate drafts. Does NOT send the "
+                "draft. Pass the draft_id (from create_gmail_draft or authed_get "
+                "on /gmail/v1/users/me/drafts) plus the full updated fields "
+                "(same schema as create_gmail_draft: to, subject, body_md/body, "
+                "optional cc/bcc/threading/attachments). Requires Google "
+                "Services to be connected."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "draft_id": {
+                        "type": "string",
+                        "description": (
+                            "The Gmail draft ID to update (e.g. from "
+                            "create_gmail_draft or authed_get on users/me/drafts)."
+                        ),
+                    },
+                    "to": {
+                        "type": "string",
+                        "description": "Recipient email address(es), comma-separated.",
+                    },
+                    "subject": {
+                        "type": "string",
+                        "description": "Email subject line.",
+                    },
+                    "body_md": {
+                        "type": "string",
+                        "description": (
+                            "Markdown-formatted email body, rendered to HTML. "
+                            "Use this by default."
+                        ),
+                    },
+                    "body": {
+                        "type": "string",
+                        "description": (
+                            "Plain text email body (only use instead of body_md "
+                            "when plain text was requested)."
+                        ),
+                    },
+                    "cc": {
+                        "type": "string",
+                        "description": "CC recipients, comma-separated.",
+                    },
+                    "bcc": {
+                        "type": "string",
+                        "description": "BCC recipients, comma-separated.",
+                    },
+                    "in_reply_to_message_id": {
+                        "type": "string",
+                        "description": "Message-ID header of the message being replied to.",
+                    },
+                    "references": {
+                        "type": "string",
+                        "description": "References header value for threading.",
+                    },
+                    "thread_id": {
+                        "type": "string",
+                        "description": "Gmail thread ID to keep the draft in an existing thread.",
+                    },
+                    "attachments": _GMAIL_ATTACHMENTS_SCHEMA,
+                    "intent_message": {
+                        "type": "string",
+                        "description": (
+                            "A brief, user-friendly summary of your intent "
+                            "(max 50 characters). Example: 'Update draft to Alice'."
+                        ),
+                    },
+                },
+                "required": ["draft_id", "to", "subject"],
+            },
+        },
+        handler="chat.gemini_api.tool_dispatch:_tool_update_gmail_draft",
+        skill="system:gmail",
+        mutating=True,
+        script_allowed=True,
+    ),
+    ToolDefinition(
+        name="delete_gmail_draft",
+        spec={
+            "name": "delete_gmail_draft",
+            "description": (
+                "Delete an unsent Gmail draft by draft_id. Only deletes unsent "
+                "drafts -- never deletes sent or received messages. Requires "
+                "Google Services to be connected."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "draft_id": {
+                        "type": "string",
+                        "description": (
+                            "The Gmail draft ID to delete (from "
+                            "create_gmail_draft or authed_get on users/me/drafts)."
+                        ),
+                    },
+                    "intent_message": {
+                        "type": "string",
+                        "description": (
+                            "A brief, user-friendly summary of your intent "
+                            "(max 50 characters). Example: 'Delete obsolete draft'."
+                        ),
+                    },
+                },
+                "required": ["draft_id"],
+            },
+        },
+        handler="chat.gemini_api.tool_dispatch:_tool_delete_gmail_draft",
+        skill="system:gmail",
+        mutating=True,
+        script_allowed=True,
+    ),
+    ToolDefinition(
+        name="save_gmail_attachment",
+        spec={
+            "name": "save_gmail_attachment",
+            "description": (
+                "Download a Gmail message attachment into this conversation's "
+                "workspace (default folder 'gmail-attachments/'; override with "
+                "'path'). Use this when you need to analyze an attachment with "
+                "run_python / run_script (e.g. CSV, Excel, JSON, ZIP), upload it "
+                "to Drive, or split an oversized PDF. Get attachment_id from the "
+                "'## Attachments' section of get_gmail_messages. 50MB cap. "
+                "Requires Google Services to be connected."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "message_id": {
+                        "type": "string",
+                        "description": "The Gmail message ID containing the attachment.",
+                    },
+                    "attachment_id": {
+                        "type": "string",
+                        "description": "The attachmentId from the message's attachments list.",
+                    },
+                    "filename": {
+                        "type": "string",
+                        "description": (
+                            "Optional attachment filename (used as default name "
+                            "when path is omitted or is a directory). If omitted, "
+                            "auto-discovered from message metadata."
+                        ),
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": (
+                            "Optional destination relative to this conversation's "
+                            "workspace. A trailing '/' (or existing directory) "
+                            "places the filename inside that directory; otherwise "
+                            "the value is the full relative file path. Defaults "
+                            "to 'gmail-attachments/<filename>'."
+                        ),
+                    },
+                    "intent_message": {
+                        "type": "string",
+                        "description": (
+                            "A brief, user-friendly summary of your intent "
+                            "(max 50 characters). Example: 'Save CSV attachment'."
+                        ),
+                    },
+                },
+                "required": ["message_id", "attachment_id"],
+            },
+        },
+        handler="chat.gemini_api.tool_dispatch:_tool_save_gmail_attachment",
+        skill="system:gmail",
     ),
     ToolDefinition(
         name="send_gmail_to_self",

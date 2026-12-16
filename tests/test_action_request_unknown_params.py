@@ -198,6 +198,19 @@ def test_forward_gmail_message_rejects_unknown_field():
         })
 
 
+def test_send_gmail_message_rejects_unknown_field():
+    from chat.action_request_types.send_gmail_message import SendGmailMessageHandler
+
+    handler = SendGmailMessageHandler()
+    with pytest.raises(ValueError, match="Unknown parameter for send_gmail_message"):
+        handler.validate_params({
+            "to": "alice@example.com",
+            "subject": "Hi",
+            "body_md": "Hello",
+            "draft_to": "spoof@example.com",  # server-injected; model must not supply
+        })
+
+
 # ---------------------------------------------------------------------------
 # Multi-unknown-field deterministic listing.
 # ---------------------------------------------------------------------------

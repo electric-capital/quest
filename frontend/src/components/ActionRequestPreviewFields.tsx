@@ -9,6 +9,7 @@ export function selectableChanges(previewFields?: PreviewField[]): number {
 }
 import { DocEditGroupPreview, type DocEditSelection } from './DocEditGroupPreview';
 import { DocImagePreview } from './DocImagePreview';
+import { EmailBodyPreview } from './EmailBodyPreview';
 import { SpreadsheetDiffPreview } from './SpreadsheetDiffPreview';
 import { SkillContentDiffPreview } from './SkillContentDiffPreview';
 import { SubagentReturnFilesPreview } from './SubagentReturnFilesPreview';
@@ -120,6 +121,11 @@ export function ActionRequestPreviewFields({
               // without appending the markdown line.
               placed={params.placement !== 'none'}
             />
+          </div>
+        ) : field.type === 'markdown' ? (
+          <div key={i} className={`${classPrefix}-field markdown-preview-field`}>
+            <span className={`${classPrefix}-key`}>{field.key}:</span>
+            <EmailBodyPreview markdown={field.value} />
           </div>
         ) : (
           <div key={i} className={`${classPrefix}-field`}>

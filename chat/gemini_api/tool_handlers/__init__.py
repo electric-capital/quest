@@ -58,6 +58,8 @@ from chat.gemini_api.tool_handlers.drive import (
 )
 from chat.gemini_api.tool_handlers.gmail_labels import (
     _handle_archive_gmail_message,
+    _handle_unarchive_gmail_message,
+    _handle_triage_gmail_messages,
     _handle_list_gmail_quest_labels,
     _handle_modify_gmail_labels,
 )
@@ -67,6 +69,9 @@ from chat.gemini_api.tool_handlers.gmail_simple import (
     _handle_list_gmail_labels,
     _handle_get_gmail_message_urls,
     _handle_create_gmail_draft,
+    _handle_update_gmail_draft,
+    _handle_delete_gmail_draft,
+    _handle_save_gmail_attachment,
     _handle_send_gmail_to_self,
 )
 from chat.gemini_api.tool_handlers.memory import (
@@ -148,6 +153,8 @@ __all__ = [
     "_handle_google_export_sheet",
     "_handle_google_export_slides",
     "_handle_archive_gmail_message",
+    "_handle_unarchive_gmail_message",
+    "_handle_triage_gmail_messages",
     "_handle_list_gmail_quest_labels",
     "_handle_modify_gmail_labels",
     "_run_gmail_simple_endpoint",
@@ -155,6 +162,9 @@ __all__ = [
     "_handle_list_gmail_labels",
     "_handle_get_gmail_message_urls",
     "_handle_create_gmail_draft",
+    "_handle_update_gmail_draft",
+    "_handle_delete_gmail_draft",
+    "_handle_save_gmail_attachment",
     "_handle_send_gmail_to_self",
     "_handle_memory_search",
     "_handle_memory_list",

@@ -389,8 +389,8 @@ export interface PreviewField {
   value: string;
   // Discriminator for structured (non key/value) preview fields:
   // 'spreadsheet_diff', 'skill_content_diff', 'subagent_return_files',
-  // 'doc_image' and 'doc_edit_group' exist today; unknown types fall back
-  // to the plain value string.
+  // 'doc_image', 'doc_edit_group' and 'markdown' exist today; unknown types
+  // fall back to the plain value string.
   type?: string;
   grid?: SpreadsheetDiffGrid;
   diff?: SkillContentDiff;

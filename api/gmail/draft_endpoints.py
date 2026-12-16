@@ -2,9 +2,11 @@
 
 import base64
 import mimetypes
+import re
 from email.message import EmailMessage as PythonEmailMessage
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 import httpx
 from fastapi import HTTPException, Depends
@@ -13,7 +15,12 @@ from auth.session import get_current_user
 from auth.google_credentials import get_valid_service_credentials, make_authenticated_request
 from chat.conversation_access import require_owned_conversation
 
-from .constants import DRIVE_API_BASE, _MAX_TOTAL_ATTACHMENT_SIZE, _QUEST_SUBJECT_PREFIX
+from .constants import (
+    DRIVE_API_BASE,
+    GMAIL_API_BASE,
+    _MAX_TOTAL_ATTACHMENT_SIZE,
+    _QUEST_SUBJECT_PREFIX,
+)
 from .helpers import (
     attachment_content_id,
     convert_markdown_to_html,
@@ -21,6 +28,12 @@ from .helpers import (
     is_inline_image_mime,
 )
 from .models import CreateDraftRequest, SendEmailToSelfRequest
+
+# Timeout for async Gmail draft / attachment HTTP calls.
+_GMAIL_DRAFT_HTTP_TIMEOUT = 60.0
+
+# Gmail draft IDs (e.g. "r-1234567890123456789" or "r12345").
+_DRAFT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
 async def _resolve_drive_attachment(
@@ -215,7 +228,7 @@ async def _resolve_gmail_attachment(
     filename: str,
     mime_type: str = "application/octet-stream",
 ) -> dict:
-    """Fetch an attachment from a Gmail message.
+    """Fetch an attachment from a Gmail message asynchronously via httpx.
 
     Args:
         user: Authenticated user dict (for API credentials).
@@ -237,12 +250,27 @@ async def _resolve_gmail_attachment(
             "message": "Google services authorization required."
         })
 
-    service = get_gmail_service(credentials)
-    attachment = service.users().messages().attachments().get(
-        userId='me', messageId=message_id, id=attachment_id
-    ).execute()
+    url = (
+        f"{GMAIL_API_BASE}/users/me/messages/{quote(message_id, safe='')}"
+        f"/attachments/{quote(attachment_id, safe='')}"
+    )
+    async with httpx.AsyncClient(timeout=_GMAIL_DRAFT_HTTP_TIMEOUT) as client:
+        response = await make_authenticated_request(client, user, "GET", url)
 
-    data = base64.urlsafe_b64decode(attachment['data'])
+    if not response.is_success:
+        raise HTTPException(
+            status_code=response.status_code,
+            detail=f"Failed to fetch Gmail attachment '{attachment_id}': {response.text}",
+        )
+
+    attachment = response.json()
+    raw_b64 = attachment.get("data")
+    if not raw_b64:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Gmail returned no attachment data for '{attachment_id}'.",
+        )
+    data = base64.urlsafe_b64decode(raw_b64)
 
     return {
         "data": data,
@@ -377,6 +405,61 @@ def _add_attachments_to_message(
     return attachment_summaries
 
 
+def build_composed_email_message(
+    *,
+    to: str,
+    subject: str,
+    body: Optional[str] = None,
+    body_md: Optional[str] = None,
+    cc: Optional[str] = None,
+    bcc: Optional[str] = None,
+    from_email: Optional[str] = None,
+    in_reply_to_message_id: Optional[str] = None,
+    references: Optional[str] = None,
+    resolved_attachments: Optional[list] = None,
+) -> tuple[PythonEmailMessage, list]:
+    """Build a MIME message for composed drafts and approval-gated sends.
+
+    When ``body_md`` is provided, renders markdown to sanitized HTML via
+    ``convert_markdown_to_html()`` (no remote images; ``cid:`` inline images
+    allowed) and builds ``multipart/alternative`` with ``body`` (or raw
+    ``body_md``) as the plain-text part. Attaches any resolved attachments
+    with ``Content-ID`` headers derived from their filenames.
+
+    Returns:
+        ``(mime_message, attachment_summaries)`` tuple.
+    """
+    mime_message = PythonEmailMessage()
+
+    if body_md is not None:
+        html_body = convert_markdown_to_html(body_md)
+        plain_text = body if body is not None else body_md
+        mime_message.set_content(plain_text)
+        mime_message.make_alternative()
+        mime_message.add_alternative(html_body, subtype="html")
+    else:
+        mime_message.set_content(body)
+
+    if from_email:
+        mime_message["From"] = from_email
+    mime_message["To"] = to
+    mime_message["Subject"] = subject
+
+    if cc:
+        mime_message["Cc"] = cc
+    if bcc:
+        mime_message["Bcc"] = bcc
+    if in_reply_to_message_id:
+        mime_message["In-Reply-To"] = in_reply_to_message_id
+    if references:
+        mime_message["References"] = references
+
+    attachment_summaries = _add_attachments_to_message(
+        mime_message, resolved_attachments or [],
+    )
+    return mime_message, attachment_summaries
+
+
 async def create_draft(
     draft_request: CreateDraftRequest,
     user: dict = Depends(get_current_user),
@@ -403,36 +486,16 @@ async def create_draft(
         )
 
         # --- 2. Build MIME message ---
-        mime_message = PythonEmailMessage()
-
-        if draft_request.body_md is not None:
-            # Markdown body: render to HTML and build multipart/alternative.
-            # When both body and body_md are provided, body is used as the
-            # plain text part; otherwise the raw markdown is the plain text.
-            html_body = convert_markdown_to_html(draft_request.body_md)
-            plain_text = draft_request.body if draft_request.body is not None else draft_request.body_md
-            mime_message.set_content(plain_text)
-            mime_message.make_alternative()
-            mime_message.add_alternative(html_body, subtype="html")
-        else:
-            # Plain text body only (existing behavior)
-            mime_message.set_content(draft_request.body)
-
-        mime_message["To"] = draft_request.to
-        mime_message["Subject"] = draft_request.subject
-
-        if draft_request.cc:
-            mime_message["Cc"] = draft_request.cc
-        if draft_request.bcc:
-            mime_message["Bcc"] = draft_request.bcc
-        if draft_request.in_reply_to_message_id:
-            mime_message["In-Reply-To"] = draft_request.in_reply_to_message_id
-        if draft_request.references:
-            mime_message["References"] = draft_request.references
-
-        # Add attachments (see _add_attachments_to_message for the cid: scheme).
-        attachment_summaries = _add_attachments_to_message(
-            mime_message, resolved_attachments,
+        mime_message, attachment_summaries = build_composed_email_message(
+            to=draft_request.to,
+            subject=draft_request.subject,
+            body=draft_request.body,
+            body_md=draft_request.body_md,
+            cc=draft_request.cc,
+            bcc=draft_request.bcc,
+            in_reply_to_message_id=draft_request.in_reply_to_message_id,
+            references=draft_request.references,
+            resolved_attachments=resolved_attachments,
         )
 
         # --- 3. Encode and create draft via Gmail API ---
@@ -466,6 +529,146 @@ async def create_draft(
                 "message": "Gmail compose permission not granted. Please re-authenticate at /auth/?force=1 to grant draft creation permission."
             })
         raise HTTPException(status_code=500, detail=str(e))
+
+
+async def update_draft(
+    draft_id: str,
+    draft_request: CreateDraftRequest,
+    user: dict = Depends(get_current_user),
+):
+    """Replace an existing Gmail draft in place (does NOT send).
+
+    Uses Gmail's ``drafts.update`` (PUT) via async httpx so revising a draft
+    updates it in place instead of creating a duplicate.
+    """
+    draft_id = (draft_id or "").strip()
+    if not draft_id or not _DRAFT_ID_RE.match(draft_id):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "invalid_draft_id",
+                "message": f"Invalid Gmail draft ID: {draft_id!r}.",
+            },
+        )
+
+    credentials = await get_valid_service_credentials(user)
+    if not credentials:
+        raise HTTPException(status_code=401, detail={
+            "error": "google_services_auth_required",
+            "message": "Google services authorization required. Please connect Google Services via Settings > Data Connections.",
+        })
+
+    if draft_request.body is None and draft_request.body_md is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Either `body` (plain text) or `body_md` (markdown) is required.",
+        )
+
+    resolved_attachments = await _resolve_request_attachments(
+        user, draft_request.attachments, draft_request.conversation_id,
+    )
+
+    mime_message, attachment_summaries = build_composed_email_message(
+        to=draft_request.to,
+        subject=draft_request.subject,
+        body=draft_request.body,
+        body_md=draft_request.body_md,
+        cc=draft_request.cc,
+        bcc=draft_request.bcc,
+        in_reply_to_message_id=draft_request.in_reply_to_message_id,
+        references=draft_request.references,
+        resolved_attachments=resolved_attachments,
+    )
+
+    encoded_message = base64.urlsafe_b64encode(
+        mime_message.as_bytes()
+    ).decode("utf-8")
+
+    draft_body: dict = {"id": draft_id, "message": {"raw": encoded_message}}
+    if draft_request.thread_id:
+        draft_body["message"]["threadId"] = draft_request.thread_id
+
+    url = f"{GMAIL_API_BASE}/users/me/drafts/{quote(draft_id, safe='')}"
+    async with httpx.AsyncClient(timeout=_GMAIL_DRAFT_HTTP_TIMEOUT) as client:
+        response = await make_authenticated_request(
+            client, user, "PUT", url, json=draft_body,
+        )
+
+    if response.status_code == 403:
+        raise HTTPException(status_code=403, detail={
+            "error": "insufficient_scope",
+            "message": "Gmail compose permission not granted. Please reconnect Google Services via Settings > Data Connections.",
+        })
+    if response.status_code == 404:
+        raise HTTPException(status_code=404, detail={
+            "error": "draft_not_found",
+            "message": f"Gmail draft '{draft_id}' was not found. It may have been sent or deleted.",
+        })
+    if not response.is_success:
+        raise HTTPException(
+            status_code=response.status_code,
+            detail=f"Failed to update Gmail draft '{draft_id}': {response.text}",
+        )
+
+    draft = response.json()
+    return {
+        "id": draft.get("id", draft_id),
+        "message": {
+            "id": draft.get("message", {}).get("id"),
+            "threadId": draft.get("message", {}).get("threadId"),
+            "labelIds": draft.get("message", {}).get("labelIds", []),
+        },
+        "attachments": attachment_summaries,
+    }
+
+
+async def delete_draft(
+    draft_id: str,
+    user: dict = Depends(get_current_user),
+):
+    """Delete an existing unsent Gmail draft via async httpx."""
+    draft_id = (draft_id or "").strip()
+    if not draft_id or not _DRAFT_ID_RE.match(draft_id):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "invalid_draft_id",
+                "message": f"Invalid Gmail draft ID: {draft_id!r}.",
+            },
+        )
+
+    credentials = await get_valid_service_credentials(user)
+    if not credentials:
+        raise HTTPException(status_code=401, detail={
+            "error": "google_services_auth_required",
+            "message": "Google services authorization required. Please connect Google Services via Settings > Data Connections.",
+        })
+
+    url = f"{GMAIL_API_BASE}/users/me/drafts/{quote(draft_id, safe='')}"
+    async with httpx.AsyncClient(timeout=_GMAIL_DRAFT_HTTP_TIMEOUT) as client:
+        response = await make_authenticated_request(client, user, "DELETE", url)
+
+    if response.status_code == 403:
+        raise HTTPException(status_code=403, detail={
+            "error": "insufficient_scope",
+            "message": "Gmail compose permission not granted. Please reconnect Google Services via Settings > Data Connections.",
+        })
+    if response.status_code == 404:
+        raise HTTPException(status_code=404, detail={
+            "error": "draft_not_found",
+            "message": f"Gmail draft '{draft_id}' was not found. It may have already been sent or deleted.",
+        })
+    if not response.is_success:
+        raise HTTPException(
+            status_code=response.status_code,
+            detail=f"Failed to delete Gmail draft '{draft_id}': {response.text}",
+        )
+
+    return {
+        "status": "success",
+        "deleted_draft_id": draft_id,
+        "message": f"Gmail draft '{draft_id}' has been deleted.",
+    }
 
 
 async def send_email_to_self(

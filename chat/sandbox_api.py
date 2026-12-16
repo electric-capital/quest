@@ -81,8 +81,10 @@ def register_sandbox_api_routes(app: FastAPI) -> None:
     app.get("/api/gmail-simple/urls/{message_id}/{identifiers}")(gmail.get_urls_by_identifiers)
     app.get("/api/gmail-simple/urls/{message_id}")(gmail.get_urls_for_message)
 
-    # Gmail Simple API - Draft creation
+    # Gmail Simple API - Draft lifecycle
     app.post("/api/gmail-simple/drafts")(gmail.create_draft)
+    app.put("/api/gmail-simple/drafts/{draft_id}")(gmail.update_draft)
+    app.delete("/api/gmail-simple/drafts/{draft_id}")(gmail.delete_draft)
 
     # Gmail Simple API - Send email to self
     app.post("/api/gmail-simple/send-self")(gmail.send_email_to_self)

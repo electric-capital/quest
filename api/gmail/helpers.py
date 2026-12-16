@@ -844,6 +844,8 @@ ALLOWED_BATCH_PATHS = [
     r"^users/me/threads/[^/]+$",
     r"^users/me/labels$",
     r"^users/me/labels/[^/]+$",
+    r"^users/me/drafts$",
+    r"^users/me/drafts/[^/]+$",
 ]
 
 

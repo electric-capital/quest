@@ -46,12 +46,17 @@ from chat.gemini_api.tool_handlers import (
     _handle_google_export_sheet,
     _handle_google_export_slides,
     _handle_archive_gmail_message,
+    _handle_unarchive_gmail_message,
+    _handle_triage_gmail_messages,
     _handle_list_gmail_quest_labels,
     _handle_modify_gmail_labels,
     _handle_get_gmail_messages,
     _handle_list_gmail_labels,
     _handle_get_gmail_message_urls,
     _handle_create_gmail_draft,
+    _handle_update_gmail_draft,
+    _handle_delete_gmail_draft,
+    _handle_save_gmail_attachment,
     _handle_send_gmail_to_self,
     _handle_set_conversation_name,
     _handle_memory_search,
@@ -520,8 +525,27 @@ async def _tool_get_response_content(ctx: ToolContext, args: dict) -> str:
 
 async def _tool_archive_gmail_message(ctx: ToolContext, args: dict) -> str:
     return await _handle_archive_gmail_message(
-        ctx.user, args.get("message_id", ""),
+        ctx.user,
+        message_id=args.get("message_id"),
         add_labels=args.get("add_labels") or [],
+        message_ids=args.get("message_ids"),
+    )
+
+
+async def _tool_unarchive_gmail_message(ctx: ToolContext, args: dict) -> str:
+    return await _handle_unarchive_gmail_message(
+        ctx.user,
+        message_ids=args.get("message_ids"),
+        message_id=args.get("message_id"),
+    )
+
+
+async def _tool_triage_gmail_messages(ctx: ToolContext, args: dict) -> str:
+    return await _handle_triage_gmail_messages(
+        ctx.user,
+        args.get("message_ids") or [],
+        read=args.get("read"),
+        starred=args.get("starred"),
     )
 
 
@@ -559,6 +583,26 @@ async def _tool_get_gmail_message_urls(ctx: ToolContext, args: dict) -> str:
 
 async def _tool_create_gmail_draft(ctx: ToolContext, args: dict) -> str:
     return await _handle_create_gmail_draft(ctx.user, ctx.conversation_id, args)
+
+
+async def _tool_update_gmail_draft(ctx: ToolContext, args: dict) -> str:
+    return await _handle_update_gmail_draft(ctx.user, ctx.conversation_id, args)
+
+
+async def _tool_delete_gmail_draft(ctx: ToolContext, args: dict) -> str:
+    return await _handle_delete_gmail_draft(ctx.user, args.get("draft_id", ""))
+
+
+async def _tool_save_gmail_attachment(ctx: ToolContext, args: dict) -> str:
+    return await _handle_save_gmail_attachment(
+        ctx.user,
+        ctx.conversation_id,
+        args.get("message_id", ""),
+        args.get("attachment_id", ""),
+        filename=args.get("filename"),
+        path=args.get("path"),
+        project_id=ctx.project_id,
+    )
 
 
 async def _tool_send_gmail_to_self(ctx: ToolContext, args: dict) -> str:

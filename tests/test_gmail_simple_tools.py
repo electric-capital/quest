@@ -359,7 +359,15 @@ class TestRegistryWiring:
             "list_gmail_labels",
             "get_gmail_message_urls",
             "create_gmail_draft",
+            "update_gmail_draft",
+            "delete_gmail_draft",
             "send_gmail_to_self",
+            "save_gmail_attachment",
+            "archive_gmail_message",
+            "unarchive_gmail_message",
+            "triage_gmail_messages",
+            "list_gmail_quest_labels",
+            "modify_gmail_labels",
         ):
             assert name in TOOL_CALL_REGISTRY
             assert TOOL_CALL_REGISTRY[name]["name"] == name

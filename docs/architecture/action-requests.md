@@ -21,7 +21,7 @@ Approved requests are executed server-side by a registry of `ActionRequestHandle
 - Twitter DMs in `system:twitter`
 - GitHub writes (`github_trigger_workflow`, `github_comment_on_issue`, `github_set_issue_state`) in `system:github`
 - calendar invites in `system:calendar`
-- Gmail forwards (`forward_gmail_message`) in `system:gmail`
+- Gmail sends and forwards (`send_gmail_message`, `forward_gmail_message`) in `system:gmail`
 - Drive uploads, folder creation, and sharing (`upload_to_drive`, `create_drive_folder`, `update_drive_sharing`) in `system:drive`
 - Sheets cell edits (`edit_google_spreadsheet`) in `system:sheets`
 - the GCP VM hard reset (`reset_gcp_instance`) in `system:gcp`
@@ -70,6 +70,7 @@ The registry in `chat/action_request_types/registry.py` (core handlers, plus wha
   - `render_preview()` trims all-blank context rows/cols from the window edges (never into the target rectangle) via `_trim_blank_context()`, then returns Spreadsheet / Tab / Range rows plus a structured `{"key": "Changes", "type": "spreadsheet_diff", "grid": {...}}` field carrying the context window, the replacement values, and a server-computed per-cell `changed` matrix; the frontend renders it as a spreadsheet-style diff table (see [Frontend Rendering](#frontend-rendering)).
   - On approval the handler runs a write-scope pre-check against `SPREADSHEETS_WRITE_SCOPE` (reauth error on legacy connections; the scope is part of `GOOGLE_SERVICE_SCOPES` in `auth/config.py` alongside the read-only one), re-verifies, and PUTs to the Sheets v4 `values.update` endpoint with `valueInputOption=USER_ENTERED`; the result dict (incl. the API's `updatedRange` and a URL carrying `#gid=` when the sheet id was captured) is built at the end of `execute()`.
   - The `summary_snippet` is `title -- tab!range`. The model-facing parameter spec lives in `api/sheets.py` (`get_instructions()`, "Google Sheets Write Operations" section), surfaced via the `system:sheets` skill.
+- **`send_gmail_message`** (`chat/action_request_types/send_gmail_message.py`): sends a composed email, reply, or existing draft after approval; markdown bodies render via `EmailBodyPreview`. See [Gmail API -- Send or Reply to a Message](../api/gmail-api.md#send-or-reply-to-a-message).
 - **`forward_gmail_message`** (`chat/action_request_types/forward_gmail_message.py`): forwards an existing Gmail message unchanged; the model never supplies the body. See [Gmail API -- Forward a Message](../api/gmail-api.md#forward-a-message).
 - **`create_memory`** (`CreateMemoryHandler`): Saves a new user memory after approval, the path for explicit "remember that ..." requests. `params` carries `content` (stripped, non-empty, capped at `MAX_MEMORY_SIZE` in `db/memory_store.py`); the result is the new memory id. Unprompted proposals use the non-blocking `suggest_memory` tool instead -- see [Memory Suggestions](memory-suggestions.md).
 - **`archive_memory`** (`ArchiveMemoryHandler` in `chat/action_request_types/archive_memory.py`): Archives one personal or project memory and records the reason on it. See [Memory Suggestions -- Archiving a Memory by Request](memory-suggestions.md#archiving-a-memory-by-request).

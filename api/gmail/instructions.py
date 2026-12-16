@@ -13,9 +13,15 @@ Read and work with Gmail through dedicated dynamic tools invoked via `tool_call`
 | `list_gmail_labels` | List all labels in simplified form; pass `label_id` to fetch a single label |
 | `get_gmail_message_urls` | Look up full URLs for the numeric `(#N#)` identifiers substituted into message bodies |
 | `create_gmail_draft` | Create a draft email (does NOT send). Body is markdown (`body_md`, rendered to HTML; plain-text `body` only on explicit request), with reply/forward threading and attachments |
+| `update_gmail_draft` | Replace an existing unsent draft in place by `draft_id` (does NOT send; avoids creating duplicate drafts) |
+| `delete_gmail_draft` | Delete an unsent draft by `draft_id` |
 | `send_gmail_to_self` | Send an email to yourself immediately (subject auto-prefixed with [Quest], `body_md` markdown rendered to HTML, same attachments + inline `cid:` images as drafts) |
+| `archive_gmail_message` | Archive 1-100 messages (`message_ids` or `message_id`): removes `INBOX`, applies `[Quest]/archived`, optional configured `add_labels` |
+| `unarchive_gmail_message` | Unarchive 1-100 messages (`message_ids` or `message_id`): restores `INBOX` and removes `[Quest]/archived` |
+| `triage_gmail_messages` | Mark 1-100 messages read/unread (`read`) and/or starred/unstarred (`starred`) in one batch call |
+| `save_gmail_attachment` | Download a Gmail attachment into this conversation's workspace (default `gmail-attachments/<filename>`) for Python analysis or Drive upload |
 
-Forwarding an existing message to someone else is an approval-gated action request, not a tool: `create_action_request(request_type="forward_gmail_message", ...)` -- see [Forward a Message](#forward-a-message-forward_gmail_message) below.
+Sending an email or reply to someone else (`send_gmail_message`) and forwarding an existing message verbatim (`forward_gmail_message`) are approval-gated action requests, not direct tools: `create_action_request(request_type="send_gmail_message", ...)` and `create_action_request(request_type="forward_gmail_message", ...)` -- see below.
 
 **Important:**
 - These tools do NOT support search queries. To search emails, use the Gmail Raw API via authed_get: `tool_call(tool_name="authed_get", arguments={"url": "https://gmail.googleapis.com/gmail/v1/users/me/messages?q=SEARCH_QUERY"})`, then fetch the returned message IDs with `get_gmail_messages`.
@@ -236,6 +242,63 @@ tool_call(tool_name="create_gmail_draft", arguments={"to": "recipient@example.co
 tool_call(tool_name="create_gmail_draft", arguments={"to": "recipient@example.com", "subject": "Fwd: Original Subject", "body": "FYI see below.\\n\\n---------- Forwarded message ---------\\nFrom: sender@example.com\\nDate: Mon, 27 Jan 2025 10:00:00 -0800\\nSubject: Original Subject\\nTo: me@example.com\\n\\nOriginal message body here.", "thread_id": "THREAD_ID", "attachments": [{"type": "gmail", "message_id": "ORIGINAL_MSG_ID", "attachment_id": "ATT_ID_1", "filename": "report.pdf"}]})
 ```
 
+### Update & Delete Drafts (`update_gmail_draft` / `delete_gmail_draft`)
+
+To list or inspect existing drafts, use `authed_get` on `https://gmail.googleapis.com/gmail/v1/users/me/drafts` or `/drafts/{draft_id}`.
+
+When revising an existing draft, use `update_gmail_draft` (takes `draft_id` plus the full updated `to`, `subject`, `body_md`/`body`, optional `cc`/`bcc`/threading/`attachments`) so the draft is replaced in place rather than creating duplicates. Use `delete_gmail_draft(draft_id="...")` to remove an obsolete unsent draft.
+
+```
+# Revise an existing draft in place
+tool_call(tool_name="update_gmail_draft", arguments={"draft_id": "r-12345", "to": "recipient@example.com", "subject": "Updated Subject", "body_md": "Revised body here."})
+
+# Delete an unsent draft
+tool_call(tool_name="delete_gmail_draft", arguments={"draft_id": "r-12345"})
+```
+
+### Send Email or Reply (`send_gmail_message`)
+
+To send a composed email, reply in a thread, or send an existing draft to someone else with explicit user approval, propose a `send_gmail_message` action request. The inline card shows recipients, subject, reply threading, attachments, and the rendered email body; nothing is sent until the user clicks **Send**.
+
+```
+# Compose and send (or reply)
+create_action_request(
+    request_type="send_gmail_message",
+    params={
+        "to": "alice@example.com",
+        "subject": "Re: Q3 Budget",
+        "body_md": "Hi Alice,\n\nLooks great -- let's finalize on Thursday.\n\nBest,\nAlex",
+        "in_reply_to_message_id": "<original-msg-id@mail.gmail.com>",
+        "thread_id": "THREAD_ID",
+    },
+    reasoning="The user asked me to reply to Alice confirming Thursday.",
+)
+
+# Send an existing draft by draft_id (mutually exclusive with compose fields)
+create_action_request(
+    request_type="send_gmail_message",
+    params={"draft_id": "r-12345"},
+    reasoning="The user reviewed the draft and asked me to send it.",
+)
+```
+
+**Compose / Reply Params:**
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `to` | Yes* | Recipient email address or list of addresses (max 20) |
+| `subject` | Yes* | Email subject line |
+| `body_md` | Conditional* | Markdown email body, rendered to sanitized HTML (recommended; no remote images, `cid:` inline images supported) |
+| `body` | Conditional* | Plain-text body (use instead of `body_md` only when plain text was requested, or alongside `body_md` as a custom plain-text part) |
+| `cc`, `bcc` | No | Extra recipients (string or list, max 20 each) |
+| `in_reply_to_message_id` | No | `Message-ID` header of the message being replied to |
+| `references` | No | `References` header value for threading |
+| `thread_id` | No | Gmail thread ID to attach the reply to |
+| `attachments` | No | Same attachment objects as `create_gmail_draft` (`workspace`, `drive`, `gmail`; 25MB total) |
+| `draft_id` | Yes* | Existing Gmail draft ID to send (mutually exclusive with all compose fields above) |
+
+*Provide either `draft_id` alone OR `to` + `subject` + (`body_md` and/or `body`).
+
 ### Forward a Message (forward_gmail_message)
 
 To forward an existing Gmail message to someone else exactly as it arrived -- the original HTML with its styling, inline images and every attachment, byte for byte -- propose a `forward_gmail_message` action request. This is the right tool for receipts, invoices and newsletters that a downstream system or person must see unaltered (for example forwarding receipt emails to an expense-system intake address). You never compose the body: on approval the server fetches the original as raw MIME, prepends a standard `---------- Forwarded message ---------` attribution block (plus your optional note) to its text and HTML parts, and sends it from the user's account. Nothing is sent until the user approves the card.
@@ -296,20 +359,29 @@ tool_call(tool_name="send_gmail_to_self", arguments={"subject": "Weekly chart", 
 - The recipient is always the authenticated user's email address
 - Requires Google Services connection via Settings > Data Connections
 
-### Archive Message
+### Archive, Unarchive & Inbox Triage
 
-To archive a Gmail message (remove from inbox and apply a `[Quest]/archived` label), use the `archive_gmail_message` dynamic tool via `tool_call`:
-
-```
-tool_call(tool_name="archive_gmail_message", arguments={"message_id": "MESSAGE_ID"})
-```
-
-This removes the INBOX label and applies a `[Quest]/archived` label so the user can find archived messages under the [Quest] label group in Gmail. The message is not deleted.
-
-To also apply Quest-managed labels while archiving (avoiding a separate `modify_gmail_labels` call), pass `add_labels` with short configured names:
+- **Archive 1-100 messages** (`archive_gmail_message`): removes `INBOX` and applies `[Quest]/archived` in one `batchModify` call (messages are never deleted). Pass `message_ids` (1-100) or single `message_id`, plus optional configured Quest `add_labels`.
+- **Unarchive 1-100 messages** (`unarchive_gmail_message`): restores `INBOX` and removes `[Quest]/archived`.
+- **Read/unread & star/unstar** (`triage_gmail_messages`): marks 1-100 messages read/unread (`read: true|false`, toggles `UNREAD`) and/or starred/unstarred (`starred: true|false`, toggles `STARRED`) in one batch call.
 
 ```
-tool_call(tool_name="archive_gmail_message", arguments={"message_id": "MESSAGE_ID", "add_labels": ["receipts"]})
+# Batch archive with an optional Quest label
+tool_call(tool_name="archive_gmail_message", arguments={"message_ids": ["ID1", "ID2"], "add_labels": ["receipts"]})
+
+# Unarchive back to inbox
+tool_call(tool_name="unarchive_gmail_message", arguments={"message_ids": ["ID1"]})
+
+# Mark read and star
+tool_call(tool_name="triage_gmail_messages", arguments={"message_ids": ["ID1", "ID2"], "read": true, "starred": true})
+```
+
+### Save Attachment to Workspace (`save_gmail_attachment`)
+
+Use `save_gmail_attachment` to download a Gmail attachment into this conversation's workspace (default `gmail-attachments/<filename>`, override with `path`) so you can analyze it with `run_python`/`run_script`, upload it to Drive, or split a large PDF. (Use `load_gmail_attachment` when you only need to inspect a supported image/PDF directly in model context.)
+
+```
+tool_call(tool_name="save_gmail_attachment", arguments={"message_id": "MESSAGE_ID", "attachment_id": "ATTACHMENT_ID", "filename": "data.csv"})
 ```
 
 ### Quest-Managed Labels
@@ -341,6 +413,8 @@ Code running in the script sandbox cannot use `tool_call`, but the same operatio
 | GET | `/api/gmail-simple/labels` | `list_gmail_labels` |
 | GET | `/api/gmail-simple/labels/{id}` | `list_gmail_labels` with `label_id` |
 | POST | `/api/gmail-simple/drafts` | `create_gmail_draft` (JSON body with the same fields) |
+| PUT | `/api/gmail-simple/drafts/{id}` | `update_gmail_draft` (JSON body with the same fields) |
+| DELETE | `/api/gmail-simple/drafts/{id}` | `delete_gmail_draft` |
 | POST | `/api/gmail-simple/send-self` | `send_gmail_to_self` (JSON body with the same fields) |
 
 ```python
@@ -375,6 +449,8 @@ Access raw Gmail API responses directly using the `authed_get` tool with `https:
 | `https://gmail.googleapis.com/gmail/v1/users/me/threads/{id}` | Get a specific thread | `format`, `metadataHeaders` |
 | `https://gmail.googleapis.com/gmail/v1/users/me/labels` | List all labels (raw format) | (none) |
 | `https://gmail.googleapis.com/gmail/v1/users/me/labels/{id}` | Get a specific label (raw format) | (none) |
+| `https://gmail.googleapis.com/gmail/v1/users/me/drafts` | List drafts | `q`, `maxResults`, `pageToken` |
+| `https://gmail.googleapis.com/gmail/v1/users/me/drafts/{id}` | Get a specific draft | `format` |
 
 **Example requests:**
 

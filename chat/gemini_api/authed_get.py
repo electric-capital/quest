@@ -275,6 +275,8 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
             r"^/gmail/v1/users/me/threads/[^/]+$",                     # get a specific thread
             r"^/gmail/v1/users/me/labels$",                            # list all labels
             r"^/gmail/v1/users/me/labels/[^/]+$",                      # get a specific label
+            r"^/gmail/v1/users/me/drafts$",                            # list drafts
+            r"^/gmail/v1/users/me/drafts/[^/]+$",                      # get a specific draft
         ],
     },
     "tasks.googleapis.com": {

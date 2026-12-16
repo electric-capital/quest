@@ -5,7 +5,7 @@ This document describes the Gmail API endpoints provided by Quest for accessing 
 ## Overview
 
 Quest provides two Gmail APIs:
-- **Gmail Simple API** - LLM-friendly operations. The LLM calls these through five dedicated dynamic tools dispatched via the `tool_call` meta tool (`get_gmail_messages`, `list_gmail_labels`, `get_gmail_message_urls`, `create_gmail_draft`, `send_gmail_to_self` -- see [Gmail Simple Tools](#gmail-simple-tools)); the HTTP endpoints (`/api/gmail-simple/*`) stay registered so sandboxed scripts (`run_script` / `run_python`) can call the same operations over the local proxy with `QUEST_PORT` / `QUEST_API_KEY`. The message-fetch operations return a plain markdown document; label operations return JSON
+- **Gmail Simple API** - LLM-friendly operations exposed as dedicated dynamic tools dispatched via the `tool_call` meta tool (defined in `chat/llm/tools/gmail.py` -- see [Gmail Simple Tools](#gmail-simple-tools)); the HTTP endpoints (`/api/gmail-simple/*`) stay registered so sandboxed scripts (`run_script` / `run_python`) can call the same operations over the local proxy with `QUEST_PORT` / `QUEST_API_KEY`. The message-fetch operations return a plain markdown document; label, draft, and triage operations return JSON
 - **Gmail Raw API** - Direct access to the Gmail API (`https://gmail.googleapis.com/gmail/v1/...`) via the `authed_get` tool for GET reads, plus a batch POST proxy endpoint at `/api/gmail-raw/v1/batch`
 
 This document covers both the Simple API and the Raw API.
@@ -21,14 +21,11 @@ This document covers both the Simple API and the Raw API.
 | `api/gmail/raw_endpoints.py` | Batch POST proxy endpoint (`batch_request`). `parse_and_validate_batch()` in `helpers.py` requires `multipart/mixed` with a declared boundary and splits the body on that same caller-declared boundary (the exact Content-Type forwarded to Gmail), so every part Gmail would execute is checked for GET + allow-listed path; a fixed `--batch_*` split would let a custom boundary hide a write. Plain GET reads go through `authed_get` instead |
 | `chat/gemini_api/authed_get.py` | `handle_authed_get()` handler with `gmail.googleapis.com` entry in `_SERVICE_REGISTRY` for authenticated Gmail Raw API GET requests, including `allowed_endpoints` regex validation |
 | `api/gmail/simple_endpoints.py` | 6 LLM-friendly read endpoints: `get_message_simple`, `get_messages_batch`, `list_labels_simple`, `get_label_simple`, `get_urls_by_identifiers`, `get_urls_for_message`. The message/batch/label fetches are fully async via `make_authenticated_request()` (httpx); see [Async Read Endpoints](#async-read-endpoints). `_classify_status()` maps non-2xx HTTP status to the `(error_code, message)` pair used in batch error sections |
-| `api/gmail/draft_endpoints.py` | Draft creation (`create_draft`), send-to-self (`send_email_to_self`), attachment resolvers (`_resolve_drive_attachment`, `_resolve_workspace_attachment`, `_resolve_gmail_attachment`) |
+| `api/gmail/draft_endpoints.py` | Draft lifecycle (`create_draft`, `update_draft`, `delete_draft`), send-to-self (`send_email_to_self`), shared MIME builder (`build_composed_email_message`), and attachment resolvers (`_resolve_drive_attachment`, `_resolve_workspace_attachment`, `_resolve_gmail_attachment`) |
+| `chat/action_request_types/send_gmail_message.py` | `SendGmailMessageHandler` (the `send_gmail_message` action request -- see [Send or Reply to a Message](#send-or-reply-to-a-message)) |
 | `chat/action_request_types/forward_gmail_message.py` | `ForwardGmailMessageHandler` (the `forward_gmail_message` action request) and `build_forward_message()`, the MIME graft (see [Forward a Message](#forward-a-message)) |
-| `api/gmail/instructions.py` | `get_instructions()` for system prompt documentation (draft field docs, attachment schema, forward draft instructions, send-self documentation, URL replacement docs, and examples) |
-| `tests/test_email_cleanup.py` | Test suite (30 test cases) for `clean_email_markdown()` covering invisible Unicode stripping, trailing whitespace removal, newline collapsing, empty/whitespace-only inputs, and preservation of visible content |
-| `tests/test_email_html_sanitizer.py` | Test suite for `sanitize_email_html()` / `convert_markdown_to_html()`: remote-image removal (markdown and raw `<img>`, `data:`/protocol-relative/`srcset`), `cid:` images kept, `style`/`<style>`/`<script>`/`<iframe>`/`<svg>`/conditional-comment removal, link scheme allow-list, formatting preservation, an end-to-end `/api/gmail-simple/send-self` MIME check, and an end-to-end `/api/gmail-simple/drafts` check that an attached image gets a `Content-ID` + inline disposition and the `cid:` reference survives in the HTML |
-| `tests/test_url_replacement.py` | Test suite for `replace_urls_with_identifiers()` covering simple links, images, linked images, bare URLs, threshold behavior, deduplication, edge cases, realistic newsletter conversion output, and a full-pipeline integration test through the three helpers |
-| `tests/test_gmail_draft_workspace_attachment.py` | Test suite for `_resolve_workspace_attachment()` covering the standalone and project-conversation cases (both read the conversation workspace), path-traversal and symlink-escape rejection, missing/non-regular files, MIME sniffing, and the `filename` override sanitization + basename fallback |
-| `tests/test_syntax.py` | Syntax validation test that runs as part of the pytest suite |
+| `api/gmail/instructions.py` | `get_instructions()` for system prompt documentation (`system:gmail` skill) |
+| `tests/` | Gmail and email unit/integration tests live in `tests/test_*gmail*.py` and `tests/test_email_*.py` |
 | `auth/session.py` | `get_current_user` auth dependency (imported by `api/gmail/`) |
 | `auth/google_credentials.py` | `get_valid_service_credentials()` (service credential resolution using `google_services_oauth` exclusively), `make_authenticated_request()` |
 | `auth/config.py` | `GOOGLE_SERVICE_SCOPES` constant |
@@ -36,11 +33,10 @@ This document covers both the Simple API and the Raw API.
 | `chat/gemini_api/tool_dispatch.py` | Passes `conversation_id` to `execute_tool_call()` so route dispatch can inject it into request bodies |
 | `chat/storage.py` | `ChatStorage.get_conversation_workspace_root()` used by `_resolve_workspace_attachment()` to locate workspace files (the conversation workspace, also for project conversations; never the project workspace) |
 | `chat/gemini_api/tool_handlers/workspace.py` | `_handle_load_gmail_attachment()` -- local model tool that fetches a Gmail attachment and makes it available for in-context analysis (Gemini: File Upload API; Anthropic: base64-encoded inline content for images/PDFs) |
-| `chat/gemini_api/tool_handlers/gmail_labels.py` | `_handle_archive_gmail_message()` -- archives a Gmail message by applying `[Quest]/archived` label and removing INBOX, with `_ensure_quest_archived_label()` and `_find_or_create_label()` helpers and a per-user label ID cache (`_quest_archived_label_cache`) -- plus the Quest-managed label tools `_handle_list_gmail_quest_labels()` and `_handle_modify_gmail_labels()` (see [Quest-Managed Label Tools](#local-model-tools-quest-managed-labels)) |
-| `chat/gemini_api/tool_handlers/gmail_simple.py` | The five Gmail Simple tool handlers, wrapping the `api/gmail` endpoint functions via `_run_gmail_simple_endpoint()` (see [Gmail Simple Tools](#gmail-simple-tools)) |
+| `chat/gemini_api/tool_handlers/gmail_labels.py` | Async `httpx` Gmail label and inbox triage handlers: `_handle_archive_gmail_message()`, `_handle_unarchive_gmail_message()`, `_handle_triage_gmail_messages()`, `_handle_list_gmail_quest_labels()`, and `_handle_modify_gmail_labels()` |
+| `chat/gemini_api/tool_handlers/gmail_simple.py` | Gmail Simple dynamic tool handlers (`_run_gmail_simple_endpoint()`, message/label/URL/draft lifecycle handlers, `send_gmail_to_self`, and `_handle_save_gmail_attachment()`) |
 | `api/gmail/quest_labels.py` | Quest-managed label configuration helpers shared by the settings API and tool handlers: `validate_gmail_label_names()` (normalization + validation for the `gmail_labels` user setting), `get_configured_gmail_labels()`, `full_quest_label_name()` (`[Quest]/<name>` mapping), and the `MAX_GMAIL_LABELS` / `MAX_GMAIL_LABEL_NAME_LENGTH` limits |
-| `chat/llm/tool_schemas.py` | `load_gmail_attachment` tool definition in `BASE_TOOLS` (with `provider_descriptions` for provider-specific description overrides); `archive_gmail_message`, `list_gmail_quest_labels`, `modify_gmail_labels`, `get_gmail_messages`, `list_gmail_labels`, `get_gmail_message_urls`, `create_gmail_draft`, and `send_gmail_to_self` tool definitions in `TOOL_CALL_REGISTRY` |
-| `tests/test_gmail_simple_tools.py` | Test suite for the Gmail Simple tool handlers: result/error conversion in `_run_gmail_simple_endpoint()`, single-vs-batch routing and bool coercion in `get_gmail_messages`, `conversation_id` injection (and model-supplied spoof rejection) in `create_gmail_draft`, and registry wiring |
+| `chat/llm/tools/gmail.py` | Dynamic Gmail tool definitions registered into `TOOL_CALL_REGISTRY` |
 | `chat/sandbox_api.py` | Registers the `/api/gmail-simple/*` routes (`register_sandbox_api_routes`), on both the main app and the loopback sandbox API server |
 | `quest.py` | Registers the raw Gmail batch route on the main app |
 
@@ -64,7 +60,7 @@ These scopes are part of `GOOGLE_SERVICE_SCOPES` in `auth/config.py`, authorized
 
 ## Gmail Simple Tools
 
-The Gmail Simple operations are exposed to the LLM as five dedicated dynamic tools dispatched via the `tool_call` meta tool (definitions in `TOOL_CALL_REGISTRY` in `chat/llm/tool_schemas.py`, dispatch branches in `chat/gemini_api/tool_dispatch.py`). Each handler in `chat/gemini_api/tool_handlers/gmail_simple.py` calls the corresponding endpoint function in `api/gmail/` directly and converts the result via `_run_gmail_simple_endpoint()` -- `PlainTextResponse` bodies become the raw markdown string, dicts become JSON, and `HTTPException` (the endpoints' error channel) becomes the structured `{"error": ...}` JSON the other dynamic tools return.
+The Gmail Simple operations are exposed to the LLM as dedicated dynamic tools dispatched via the `tool_call` meta tool (definitions in `chat/llm/tools/gmail.py`, dispatch branches in `chat/gemini_api/tool_dispatch.py`). Each handler in `chat/gemini_api/tool_handlers/gmail_simple.py` calls the corresponding endpoint function in `api/gmail/` directly and converts the result via `_run_gmail_simple_endpoint()` -- `PlainTextResponse` bodies become the raw markdown string, dicts become JSON, and `HTTPException` (the endpoints' error channel) becomes the structured `{"error": ...}` JSON the other dynamic tools return.
 
 | Tool | Handler | Wraps |
 |------|---------|-------|
@@ -72,7 +68,10 @@ The Gmail Simple operations are exposed to the LLM as five dedicated dynamic too
 | `list_gmail_labels` | `_handle_list_gmail_labels()` | `list_labels_simple()`, or `get_label_simple()` when `label_id` is passed |
 | `get_gmail_message_urls` | `_handle_get_gmail_message_urls()` | `get_urls_by_identifiers()` when `identifiers` is passed, else `get_urls_for_message()` |
 | `create_gmail_draft` | `_handle_create_gmail_draft()` | `create_draft()`; builds `CreateDraftRequest` from the tool arguments with `conversation_id` supplied from dispatch context (a model-supplied value is ignored), rejects unknown parameter names |
+| `update_gmail_draft` | `_handle_update_gmail_draft()` | `update_draft()` (`PUT /api/gmail-simple/drafts/{draft_id}`); replaces an existing unsent draft in place via async `httpx`, with `conversation_id` supplied from dispatch context |
+| `delete_gmail_draft` | `_handle_delete_gmail_draft()` | `delete_draft()` (`DELETE /api/gmail-simple/drafts/{draft_id}`); deletes an unsent draft via async `httpx` |
 | `send_gmail_to_self` | `_handle_send_gmail_to_self()` | `send_email_to_self()` via `SendEmailToSelfRequest`; `conversation_id` supplied from dispatch context (a model-supplied value is ignored) so workspace attachments resolve against the right workspace |
+| `save_gmail_attachment` | `_handle_save_gmail_attachment()` | Downloads a Gmail attachment into the conversation workspace (default `gmail-attachments/<filename>`, optional `path` override, 50 MB cap, traversal guards, publishes `file_list_changed`) |
 
 The Gmail Simple tools do **not** support search queries (no `q` parameter). Search must go through the Gmail Raw API via `authed_get`, then message IDs can be fetched via `get_gmail_messages`.
 
@@ -159,13 +158,13 @@ Subject: Second message
 
 The `## Batch errors` section is omitted entirely when there are no errors. Successful per-message sections use the same format as the single-message output and are joined by `===` dividers (distinct from the `---` dividers used within a single message). Entries appear in the order the IDs were requested.
 
-### Create Draft
+### Draft Lifecycle (`create_gmail_draft`, `update_gmail_draft`, `delete_gmail_draft`)
 
-**Tool:** `create_gmail_draft` / **Endpoint:** POST `/api/gmail-simple/drafts`
+**Tools:** `create_gmail_draft`, `update_gmail_draft`, `delete_gmail_draft` / **Endpoints:** `POST /api/gmail-simple/drafts`, `PUT /api/gmail-simple/drafts/{draft_id}`, `DELETE /api/gmail-simple/drafts/{draft_id}`
 
-**Implementation:** `create_draft()` in `api/gmail/draft_endpoints.py`
+**Implementation:** `create_draft()`, `update_draft()`, and `delete_draft()` in `api/gmail/draft_endpoints.py` (sharing `build_composed_email_message()`). Existing drafts are listed and read via `authed_get` against `/gmail/v1/users/me/drafts` and `/gmail/v1/users/me/drafts/{id}`.
 
-Creates a draft email in the user's Gmail account. Does **not** send the email. Supports plain text (`body`) or markdown (`body_md`) email bodies, and optional file attachments from Google Drive, the conversation workspace, or existing Gmail messages (for forwarding).
+Creates, updates in place, or deletes an unsent draft in the user's Gmail account without sending. Supports plain text (`body`) or markdown (`body_md`) email bodies, reply threading, and optional file attachments from Google Drive, the conversation workspace, or existing Gmail messages.
 
 **Request body model:** `CreateDraftRequest` (Pydantic) in `api/gmail/models.py`. See that model for field definitions. `conversation_id` is supplied by the tool handler from dispatch context (or auto-injected by route dispatch on the legacy curl path).
 
@@ -200,6 +199,14 @@ Optional `attachments` take the same `DraftAttachment` list as drafts and go thr
 Workspace attachments need the dispatch-injected `conversation_id` (ownership-checked via `require_owned_conversation()`), so they are tool-only -- a sandbox-script call to the HTTP route without one gets a 400 before anything is sent.
 
 See `SendEmailToSelfRequest` in `api/gmail/models.py` for request fields. Exercised by `test_send_self_attached_image_renders_inline_via_cid` / `test_send_self_workspace_attachment_requires_conversation_id` in `tests/test_email_html_sanitizer.py`.
+
+### Send or Reply to a Message
+
+**Action request:** `send_gmail_message` (`SendGmailMessageHandler` in `chat/action_request_types/send_gmail_message.py`; the approval mechanics are in [Action Requests](../architecture/action-requests.md))
+
+Sends a composed email, threaded reply, or existing Gmail draft to arbitrary recipients only after explicit user approval on an inline card. Supports two mutually exclusive modes: compose/reply (`to`, `subject`, `body_md`/`body`, optional `cc`/`bcc`, reply threading `in_reply_to_message_id`/`references`/`thread_id`, and `attachments` reusing `_resolve_request_attachments()` and `build_composed_email_message()`), or send-from-draft (`draft_id`, sent via Gmail `drafts.send`).
+
+`validate_against_upstream()` and `precard_check()` reject missing Google connections, missing drafts/threads/Drive files/workspace files, native Google Drive MIME types, and oversized attachments same-turn before opening a card, while enriching the card with attachment names/sizes and draft contents. On the card, markdown bodies render via `EmailBodyPreview` (`frontend/src/components/EmailBodyPreview.tsx`), which blocks remote `<img>` fetches and displays `cid:` inline images as badges, matching `sanitize_email_html()`.
 
 ### Forward a Message
 
@@ -273,21 +280,17 @@ Accepts a `multipart/mixed` batch request containing multiple Gmail API GET requ
 - Requires Google Services to be connected (`google_services_oauth` on the user record)
 - Follows the same provider-agnostic upload pattern as `get_workspace_file`, including the pre-flight size check against the per-model attachment cap from `chat/llm/file_limits.py` -- Gmail attachments can reach ~25MB raw, above some backend caps -- which returns a structured tool error with a `suggestion` instead of failing the provider request (see [Gemini API Integration](../architecture/gemini-api.md))
 
-## Local Model Tool: archive_gmail_message
+## Local Model Tools: Archive, Unarchive, and Triage
 
-`archive_gmail_message` is a dynamic tool dispatched via the `tool_call` meta tool. It executes inline in the conversation loop via `_handle_archive_gmail_message()` in `chat/gemini_api/tool_handlers/gmail_labels.py`.
+`archive_gmail_message`, `unarchive_gmail_message`, and `triage_gmail_messages` are dynamic tools dispatched via `tool_call` and implemented in `chat/gemini_api/tool_handlers/gmail_labels.py` (definitions in `chat/llm/tools/gmail.py`). All calls in `gmail_labels.py` use async `httpx` (`make_authenticated_request()`) against Gmail's REST API (`messages.batchModify`, `labels.list`, `labels.create`) so they do not block the uvicorn event loop.
 
-**Purpose:** Archive a Gmail message by removing it from the inbox and applying a `[Quest]/archived` label. The message remains accessible in Gmail under All Mail and the `[Quest]/archived` label.
-
-**Tool definition:** `chat/llm/tool_schemas.py` (in `TOOL_CALL_REGISTRY`). See that file for parameter definitions.
-
-**Labeling behavior:** The handler ensures `[Quest]` and `[Quest]/archived` labels exist (creating them if needed via `_ensure_quest_archived_label()` and `_find_or_create_label()`), then modifies the message to add `[Quest]/archived` and remove `INBOX`. Label IDs are cached per-user in `_quest_archived_label_cache`. Stale cache entries (label deleted externally) trigger eviction and one retry.
-
-**Optional `add_labels`:** the tool accepts an optional `add_labels` list of short configured names from the user's `gmail_labels` setting (see [Quest-Managed Label Tools](#local-model-tools-quest-managed-labels)), applied in the same `messages.modify` call as the archive -- so archive-and-label needs no separate `modify_gmail_labels` round trip. Validation is all-or-nothing: an unknown name rejects the call without archiving. Extra labels are resolved fresh (created on demand, no cache) inside the retry loop.
+- **`archive_gmail_message`**: archives 1-100 messages (`message_ids` or single `message_id`) in one `messages.batchModify` call by removing `INBOX` and applying `[Quest]/archived`, with optional configured Quest `add_labels`. Label IDs for `[Quest]/archived` are cached per-user in `_quest_archived_label_cache`, with cache eviction and one retry on HTTP 400.
+- **`unarchive_gmail_message`**: moves 1-100 messages back to the inbox in one `messages.batchModify` call (adds `INBOX`, removes `[Quest]/archived` when present without creating it).
+- **`triage_gmail_messages`**: toggles `UNREAD` (`read: true|false`) and/or `STARRED` (`starred: true|false`) system labels on 1-100 messages in one `messages.batchModify` call, keeping `modify_gmail_labels`'s `[Quest]/*` guardrails separate and untouched.
 
 **Constraints:**
-- Requires the `gmail.modify` scope (`GOOGLE_SERVICE_SCOPES` in `auth/config.py`). Users who connected Google Services before this scope was added must reconnect.
-- Race condition on label creation is handled (409/already-exists caught and re-fetched).
+- Requires the `gmail.modify` scope (`GOOGLE_SERVICE_SCOPES` in `auth/config.py`).
+- Race conditions on label creation (HTTP 409) are handled by re-listing labels.
 
 ## Local Model Tools: Quest-Managed Labels
 
@@ -344,8 +347,8 @@ When fetching multiple messages, some may be deleted or inaccessible. Returning 
 **Why markdown conversion for HTML emails?**
 Markdown is more readable and easier for LLMs to process than HTML. The `include_html=true` option provides raw HTML when markdown conversion loses important formatting.
 
-**Why draft creation for arbitrary recipients but direct send only to self?**
-The `gmail.compose` scope allows sending to anyone, but Quest restricts direct sending to a single `send-self` endpoint where the recipient is always the authenticated user. Emails to other people go through draft creation, letting users review before sending. This prevents accidental or erroneous emails from being sent to third parties by the LLM while still allowing convenient self-delivery of reports, summaries, and other output.
+**Why draft creation / approval-gated send for arbitrary recipients, with direct send only to self?**
+The `gmail.compose` scope allows sending to anyone, but Quest restricts unapproved direct sending to `send_gmail_to_self` where the recipient is always the authenticated user. Emails to other people either create/update an unsent draft or go through the `send_gmail_message` / `forward_gmail_message` approval cards, ensuring the user reviews recipients and content before any message leaves their mailbox.
 
 **Why markdown body support for drafts and send-self?**
 Both draft creation and send-self support a `body_md` field that accepts markdown, rendered to HTML via `convert_markdown_to_html()` in `api/gmail/helpers.py` (using the `markdown` library with `tables`, `fenced_code`, `nl2br`, and `sane_lists` extensions). The email is sent as `multipart/alternative` with both a plain text part and the rendered HTML. This lets the LLM produce richly formatted emails (headings, lists, tables, code blocks) that display well in email clients. For drafts, the `body` field can optionally provide a custom plain text part; otherwise the raw markdown serves as the plain text fallback.
@@ -391,6 +394,6 @@ The LLM does not inherently know its own conversation ID. Rather than exposing t
 - The Gmail Simple tools do **not** support search queries. Search must go through the Gmail Raw API via `authed_get`, then message IDs can be fetched via `get_gmail_messages`
 - Batch hard limit: 50 IDs per `get_gmail_messages` call (enforced by the batch endpoint)
 - Gmail scopes (`gmail.readonly`, `gmail.compose`, `gmail.modify`) must be granted via the Google Services OAuth flow at `/auth/google-services`. No fallback to `google_oauth` login tokens
-- Draft creation and send-self use the Google API Client Library (`googleapiclient`) directly via `get_gmail_service()` in `api/gmail/helpers.py`, not the async `httpx` (`make_authenticated_request`) path used by the message/batch/label read endpoints
-- Direct sending is restricted to the authenticated user only (`send-self`). Emails to other recipients must go through draft creation
+- Draft creation (`create_draft`) and send-self (`send_email_to_self`) use `get_gmail_service()` in `api/gmail/helpers.py`; message/batch/label reads, draft update/delete, attachment downloads, label/triage handlers, and Gmail action requests use async `httpx` (`make_authenticated_request`)
+- Unapproved direct sending is restricted to the authenticated user only (`send-self`). Sending to other recipients requires explicit user approval via `send_gmail_message` or `forward_gmail_message` (or saving an unsent draft)
 - URL replacement threshold and constants are in `api/gmail/constants.py`. Mappings cached per-conversation via `sqlitedict` at `data/chats/{conversation_id}/url_mappings.sqlite`
