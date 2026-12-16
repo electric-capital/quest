@@ -37,6 +37,9 @@ def _snippet(type_name: str, params: dict) -> str:
     ("delete_calendar_event", "Deleted"),
     ("create_drive_folder", "Created"),
     ("update_drive_sharing", "Updated"),
+    ("copy_drive_file", "Copied"),
+    ("organize_drive_files", "Organized"),
+    ("comment_on_drive_file", "Commented"),
     ("create_skill", "Created"),
     ("edit_skill", "Saved"),
     ("edit_google_spreadsheet", "Saved"),
@@ -90,6 +93,26 @@ def test_drive_snippets_cover_multi_and_legacy_shapes():
         "add": [{"type": "user", "email": "alice@example.com", "role": "writer"}],
         "current_sharing": {"file_name": "Q3 Budget"},
     }) == "Q3 Budget -- alice@example.com (Editor)"
+    assert _snippet("upload_to_drive", {
+        "files": [{"path": "out/memo.md", "convert_to": "google_doc"}],
+    }) == "memo (Google Doc)"
+    assert _snippet("copy_drive_file", {
+        "file_id": "T1",
+        "name": "Q3 Proposal",
+        "copy_context": {"source_name": "Proposal Template"},
+    }) == "Proposal Template → Q3 Proposal"
+    assert _snippet("organize_drive_files", {
+        "operations": [{"file_id": "F1", "move_to_folder_id": "D1"}],
+        "organize_context": {
+            "files": {"F1": {"name": "Notes.pdf"}},
+            "folders": {"D1": "Archive"},
+        },
+    }) == "Move Notes.pdf → Archive"
+    assert _snippet("comment_on_drive_file", {
+        "file_id": "F1",
+        "content": "Looks good!",
+        "comment_context": {"file_name": "Contract"},
+    }) == "Contract: Looks good!"
     assert _snippet("send_gmail_message", {
         "to": ["alice@example.com"],
         "subject": "Weekly Update",

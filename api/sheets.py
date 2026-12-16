@@ -141,7 +141,7 @@ The result carries `filename`, `size_bytes`, `format`, `export_mime_type`, and `
 - Range notation uses A1 notation (e.g., 'Sheet1!A1:D10', 'A1:B5', 'Sheet1')
 - To list Google Spreadsheets, you MUST include `mimeType='application/vnd.google-apps.spreadsheet'` in the `q` parameter of the Drive API query. Use URL encoding for query strings (spaces become %20, quotes become %27).
 - Use the `fields` parameter to request only the data you need, which reduces response size and saves tokens.
-- **Sharing & permissions:** Google Sheets sharing is managed through Google Drive -- load `system:drive` to read permissions (`authed_get` on `/drive/v3/files/SPREADSHEET_ID/permissions`) or change sharing settings (`update_drive_sharing` action request).
+- **Creating, copying, organizing, commenting, and sharing:** Load `system:drive` to create a native Google Sheet from a workspace `.xlsx`/`.csv`/`.tsv`/`.ods` file (`upload_to_drive` with `convert_to="google_sheet"`), duplicate a template Sheet (`copy_drive_file`), rename/move/trash (`organize_drive_files`), leave or reply to comments (`comment_on_drive_file`), or read/update sharing permissions (`authed_get` on `/drive/v3/files/SPREADSHEET_ID/permissions` and `update_drive_sharing`).
 
 ---
 

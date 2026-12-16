@@ -1,6 +1,6 @@
 # Drive API Documentation
 
-This document describes how Quest accesses Google Drive data for reads (file metadata, permissions, revisions, comments, changes, quota, shared drives), file downloads and Google Workspace exports, and writes (Save to Drive plus the agent-driven `upload_to_drive`, `create_drive_folder`, and `update_drive_sharing` action requests).
+This document describes how Quest accesses Google Drive data for reads (file metadata, permissions, revisions, comments, changes, quota, shared drives), file downloads and Google Workspace exports, and writes (Save to Drive plus the agent-driven `upload_to_drive`, `create_drive_folder`, `copy_drive_file`, `organize_drive_files`, `comment_on_drive_file`, and `update_drive_sharing` action requests).
 
 ## Overview
 
@@ -13,7 +13,7 @@ Drive reads require the user to have connected Google Services. The `authed_get`
 **OAuth scopes required** (granted via the separate Google Services OAuth flow at `/auth/google-services`):
 - `drive.readonly` - Read access to Drive files and metadata
 - `drive.file` - Write access to files created by the app (used by Save to Drive, uploads, and folder creation)
-- `drive` - Full Drive access, required to manage sharing settings and permissions on arbitrary existing Drive files, folders, Google Docs, Sheets, and Slides via `update_drive_sharing` (and allows targeting pre-existing Drive folders on uploads/folder creation). Read-only endpoints in `authed_get` remain restricted by `allowed_endpoints` at the application layer.
+- `drive` - Full Drive access, required for `update_drive_sharing`, `copy_drive_file`, `organize_drive_files`, and `comment_on_drive_file` on arbitrary existing Drive items (and allows targeting pre-existing Drive folders on uploads/folder creation). Read-only endpoints in `authed_get` remain restricted by `allowed_endpoints` at the application layer.
 
 The Google Drive entry in `_SERVICE_REGISTRY` sets `requires_user: True` (per-user OAuth credentials) and `retry_on_401: True` (automatic token refresh and retry on 401 responses).
 
@@ -66,47 +66,58 @@ Creates a new Google Document in the user's Drive root via multipart upload to t
 
 ## Drive Upload (via `upload_to_drive` Action Request)
 
-The agent uploads workspace files to the user's Drive by proposing an `upload_to_drive` action request (`create_action_request(request_type="upload_to_drive", params={...})`), which appends an inline approval card. One request carries up to 10 files bound for a single destination folder (a `files` list of `{path, filename?}` entries), so a batch costs the user one approval instead of one per file. On Approve, the handler reads each workspace file's raw bytes and uploads them to Drive sequentially.
+The agent uploads workspace files to the user's Drive by proposing an `upload_to_drive` action request (`create_action_request(request_type="upload_to_drive", params={...})`), which appends an inline approval card. One request carries up to `_MAX_FILES_PER_REQUEST` files bound for a single destination folder (`files` list of `{path, filename?, convert_to?}` entries), so a batch costs one approval instead of one per file.
 
-Unlike "Save to Drive" (markdown-only, converted to a native Google Doc), this uploads the files **as-is** with no conversion, so the results are generic Drive file links (`https://drive.google.com/file/d/<id>/view`).
+By default files are stored as-is (generic Drive view links). Setting per-entry `convert_to` (targets and allowed extensions live in `_CONVERT_TARGETS` in `chat/action_request_types/upload_to_drive.py`) sets the target Google Workspace `mimeType` in the multipart upload metadata so Drive converts the source file into a native Google Doc, Sheet, or Slides deck and returns the Workspace editor URL — without needing Docs/Sheets/Slides write scopes. When `filename` is omitted on a converted entry, the source extension is stripped automatically.
 
-**Handler:** `UploadToDriveHandler` in `chat/action_request_types/upload_to_drive.py`. The following are all documented in [Action Requests Architecture](../architecture/action-requests.md):
-
-- Params (`files` required -- 1..10 `{path, filename?}` entries, no duplicate paths; the legacy single-file top-level `path` / `filename` shape is still accepted for pending pre-deploy rows; `folder_id` optional; `new_folder_name` / `new_folder_parent_id` optional, creating the destination folder at approval time -- `new_folder_name` is mutually exclusive with `folder_id`, and the parent id is only valid alongside the name),
-- the per-file 50 MB cap,
-- the `drive.file` scope pre-check,
-- shared-drive support (`supportsAllDrives=true`),
-- the server-injected `folder_name` / `new_folder_parent_name` preview enrichment,
-- the `folder_id` / `folder_name` / `folder_url` result extension when a folder was created, and
-- the partial-batch / duplicate-folder recovery error shape on mid-batch failure.
-
-Paths are conversation-workspace paths only; in a project conversation a project file must first be copied in (`copy_file` from `proj://` to `chat://`), and a not-found error says so (`PROJECT_COPY_FIRST_SUFFIX`, `chat/workspace_hints.py`). Every file is pre-flight resolved (traversal guards + size cap) via `resolve_workspace_file()` in `chat/action_request_types/_io_attachments.py` before any Drive mutation; bytes are then read one file at a time via `read_resolved_file_bytes()`.
+**Handler:** `UploadToDriveHandler` in `chat/action_request_types/upload_to_drive.py` (see [Action Requests Architecture](../architecture/action-requests.md) for generic approval mechanics). Supports `folder_id` or on-the-fly `new_folder_name` + `new_folder_parent_id`, shared drives (`supportsAllDrives=true`), server-injected folder-name preview enrichment, and partial-batch / duplicate-folder recovery errors. Paths are conversation-workspace paths only; in a project conversation a project file must first be copied in (`copy_file` from `proj://` to `chat://`), and a not-found error says so (`PROJECT_COPY_FIRST_SUFFIX`, `chat/workspace_hints.py`). Every file is pre-flight resolved via `resolve_workspace_file()` in `chat/action_request_types/_io_attachments.py` before any Drive mutation.
 
 ## Drive Folder Creation (via `create_drive_folder` Action Request)
 
-The agent creates a Drive folder by proposing a `create_drive_folder` action request (required `name`, optional `parent_folder_id`; shared drives supported). On Approve, the handler creates the folder via the Drive v3 `files.create` metadata endpoint and the result carries the new `folder_id` plus a `https://drive.google.com/drive/folders/<id>` URL that follow-up `upload_to_drive` requests can target.
+The agent creates a Drive folder by proposing a `create_drive_folder` action request (`CreateDriveFolderHandler` in `chat/action_request_types/create_drive_folder.py`, shared drives supported). On Approve, it calls `_drive.create_folder()` (`files.create` with `_FOLDER_MIME_TYPE`) and returns `folder_id`, `name`, and a Drive folder URL.
 
-**Handler:** `CreateDriveFolderHandler` in `chat/action_request_types/create_drive_folder.py`. Validation rules, the Folder / Parent preview rows, and the server-injected `parent_folder_name` enrichment are documented in [Action Requests Architecture](../architecture/action-requests.md). Both Drive handlers share constants, scope/error helpers, folder-name resolution, and the `create_folder()` call via `chat/action_request_types/_drive.py`.
+## Drive Template Copy (via `copy_drive_file` Action Request)
+
+The agent duplicates an existing Drive file or template Doc/Sheet/Slides via `CopyDriveFileHandler` in `chat/action_request_types/copy_drive_file.py` (`POST /drive/v3/files/{fileId}/copy?supportsAllDrives=true`).
+
+- Accepts `file_id`, optional `name`, and optional `folder_id` or `new_folder_name` + `new_folder_parent_id` (mirroring `upload_to_drive`).
+- `validate_against_upstream()` verifies the source exists, rejects folders (Drive does not support `files.copy` on folders), trashed items, and non-copyable items (`capabilities.canCopy`), validates any destination folder, and injects `copy_context` with human names/types for the card.
+- `execute()` enforces `DRIVE_SCOPE`, creates `new_folder_name` via `_drive.create_folder()` when requested (with duplicate-folder recovery notes on copy failure), and returns `file_id`, `name`, `mime_type`, `url`, and `source_file_id`.
+
+## Drive File Organization (via `organize_drive_files` Action Request)
+
+The agent renames, moves between folders, or reversibly trashes/restores Drive items via `OrganizeDriveFilesHandler` in `chat/action_request_types/organize_drive_files.py` (`PATCH /drive/v3/files/{fileId}?supportsAllDrives=true`). Permanent deletion (`DELETE /drive/v3/files/{id}`) is never exposed.
+
+- Batchable up to `_MAX_OPERATIONS_PER_REQUEST` unique `file_id` operations per request (`name`, `move_to_folder_id`, `trashed`).
+- `validate_against_upstream()` checks live metadata, destination folders, and capabilities (`canRename`, `canMoveItemWithinDrive`, `canMoveItemOutOfDrive`, `canTrash`, `canUntrash`) to reject invalid moves, missing permissions, and no-ops same-turn, while injecting `organize_context` with before → after names and folder paths for the card.
+- `execute()` enforces `DRIVE_SCOPE`, reads live `parents` before each move to compute accurate `addParents` / `removeParents`, and lists already-applied items on partial batch failure.
+
+## Drive Comments & Replies (via `comment_on_drive_file` Action Request)
+
+The agent creates top-level comments (with optional `quoted_text`) or replies to existing threads (with optional `action`: `"resolve"` or `"reopen"`) on Docs, Sheets, Slides, and regular Drive files via `CommentOnDriveFileHandler` in `chat/action_request_types/comment_on_drive_file.py` (`POST /drive/v3/files/{id}/comments` and `.../comments/{commentId}/replies`, always passing `fields`).
+
+- `validate_against_upstream()` rejects missing files, folders, trashed items, non-commentable files (`capabilities.canComment`), missing/deleted parent comments, and no-op resolve/reopen requests, while injecting `comment_context` with the file title and parent comment excerpt for the card.
+- `execute()` enforces `DRIVE_SCOPE` and returns `comment_id` (plus `reply_id` and `action` for replies).
 
 ## Drive Sharing & Permissions (via `update_drive_sharing` Action Request)
 
 The agent manages sharing permissions and file-level sharing restrictions on any Google Drive item (regular file, folder, Google Doc, Google Sheet, or Google Slides presentation; shared drives supported) by proposing an `update_drive_sharing` action request (`create_action_request(request_type="update_drive_sharing", params={...})`).
 
-**Handler:** `UpdateDriveSharingHandler` in `chat/action_request_types/update_drive_sharing.py` (registered alongside `UploadToDriveHandler` and `CreateDriveFolderHandler`).
+**Handler:** `UpdateDriveSharingHandler` in `chat/action_request_types/update_drive_sharing.py`.
 
 - **Batchable per-file payload:** One request targets a single `file_id` and may combine `add` (grant `user`, `group`, `domain`, or `anyone` permissions), `update` (change `role` by `permission_id`), `remove` (revoke by `permission_id`), optional `send_notification_email` / `email_message` (for `user`/`group` grants only), and optional file-level flags (`copy_requires_writer_permission`, `writers_can_share`), capped at `_MAX_OPERATIONS_PER_REQUEST` permission operations per request. Ownership transfer (`role="owner"`) and modifying/removing existing owner permissions are rejected; ownership changes stay in the Google Drive UI.
 - **Proposal-time upstream validation (`validate_against_upstream()`):** Fetches live file metadata and permissions so missing files (404), non-shareable files (`capabilities.canShare == false`), duplicate grants (pointing the model at `update` with the existing `permission_id`), unknown permission IDs, owner-permission mutations, and no-op requests fail on the same turn with no card. Injects the server-only `current_sharing` snapshot so `render_preview()` displays the file's name and kind, human principal labels (with explicit public/searchable warnings for `anyone`), and before → after roles/settings. Transient upstream errors log a warning and defer to `execute()`.
-- **Execution (`execute()`):** Enforces the full `drive` OAuth scope (`DRIVE_SCOPE` in `chat/action_request_types/_drive.py`), executes grants (`POST /files/{id}/permissions`), updates (`PATCH /files/{id}/permissions/{pid}`), removals (`DELETE /files/{id}/permissions/{pid}`), and file-flag updates (`PATCH /files/{id}`) sequentially with `supportsAllDrives=true`, and distinguishes OAuth scope 403s from file-level ACL 403s. If a batch fails partway through, the error lists the already-applied changes so a retry does not duplicate work.
+- **Execution (`execute()`):** Enforces `DRIVE_SCOPE`, executes grants, updates, removals, and file-flag updates sequentially with `supportsAllDrives=true`, distinguishes OAuth scope 403s from file-level ACL 403s via `_is_scope_error()` in `chat/action_request_types/_drive.py`, and lists already-applied changes on partial batch failures.
 
 ## Shared Notes for Drive Write Action Requests
 
-**Auth:** `upload_to_drive` and `create_drive_folder` accept either `drive.file` or `drive` (`DRIVE_WRITE_SCOPES` in `chat/action_request_types/_drive.py`). `update_drive_sharing` requires the full `drive` scope (`DRIVE_SCOPE`), which is part of `GOOGLE_SERVICE_SCOPES` in `auth/config.py`; legacy connections that predate the full `drive` scope are flagged `needs_reauth` and must reconnect via Settings > Data Connections.
+**Shared plumbing:** All Drive write handlers share API base constants, scope/error helpers (`_is_scope_error()`, `drive_item_url()`), folder-name resolution, and `create_folder()` via `chat/action_request_types/_drive.py`.
 
-**Model-facing instructions:** `api/drive.py` (`get_instructions()`, "Google Drive Write Operations" section), surfaced via the `system:drive` skill (with pointers from `api/docs.py`, `api/sheets.py`, and `api/slides.py`). The `system:action_requests` routing map in `chat/system_skills/catalog.py` points the model to `system:drive` for Drive uploads, folder creation, and sharing changes, and its generic "Minimize approval round trips" section (plus the drive skill's batching notes) instructs the model to batch same-destination uploads into one `files` list, fold folder creation into `upload_to_drive` via `new_folder_name`, and combine all sharing changes for one file into a single `update_drive_sharing` request.
+**Auth:** `upload_to_drive` and `create_drive_folder` accept either `drive.file` or `drive` (`DRIVE_WRITE_SCOPES`). `copy_drive_file`, `organize_drive_files`, `comment_on_drive_file`, and `update_drive_sharing` require the full `drive` scope (`DRIVE_SCOPE`, part of `GOOGLE_SERVICE_SCOPES` in `auth/config.py`); legacy connections without it are flagged `needs_reauth`.
 
-The instructions also direct the model to search for an existing folder via `authed_get` before proposing `create_drive_folder` (Drive allows same-name sibling folders).
+**Model-facing instructions:** `api/drive.py` (`get_instructions()`, "Google Drive Write Operations" section), surfaced via `system:drive` (with cross-pointers from `api/docs.py`, `api/sheets.py`, and `api/slides.py`). The `system:action_requests` routing map in `chat/system_skills/catalog.py` points to `system:drive` for all Drive write action requests.
 
-Both types slot into the existing action-request architecture: they block via an `action_request` wait handle plus `SuspendForActionRequest`, require no DB migration (only the `ActionRequestType` enum addition in `db/models.py`, from which the tool schemas derive), no new wait-handle kind, and no new REST endpoint (the existing resolve endpoint passes `conversation_id` to `execute()` for workspace resolution). They are disabled in Slack-driven runs, and sub-agents must hand the proposed request back to the parent via `agent_task_response` (`create_action_request` is top-level only).
+All Drive write types slot into the existing action-request architecture: they block via an `action_request` wait handle plus `SuspendForActionRequest`, require only `ActionRequestType` enum additions in `db/models.py` (no DB migration or frontend changes), are disabled in Slack-driven runs, and are top-level only (sub-agents hand proposed requests back via `agent_task_response`).
 
 ## Design Decisions
 

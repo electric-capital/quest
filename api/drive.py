@@ -186,25 +186,28 @@ tool_call(tool_name="get_workspace_file", arguments={{"path": "report.pdf"}})
 
 ## Google Drive Write Operations (via create_action_request)
 
-Uploading workspace files to the user's Google Drive, creating a Drive
-folder, or changing sharing settings / permissions on a Drive file,
-folder, Doc, Sheet, or Slides presentation goes through
-`create_action_request` so the user can approve before anything is
-changed in their Drive. Never POST/PATCH/DELETE to the Drive API
-directly.
+Uploading/converting workspace files to Google Drive, creating a Drive
+folder, copying a Drive file/template, organizing Drive files (rename,
+move, reversible trash), commenting/replying on Drive files, or changing
+sharing settings / permissions on a Drive file, folder, Doc, Sheet, or
+Slides presentation goes through `create_action_request` so the user can
+approve before anything is changed in their Drive. Never POST/PATCH/DELETE
+to the Drive API directly.
 `create_action_request` is top-level only -- if you are running as a
 sub-agent, do not call it; return the proposed `request_type` and
 `params` to the parent via `agent_task_response` instead.
 
-### `upload_to_drive` — upload workspace files to Google Drive
+### `upload_to_drive` — upload workspace files (or convert to Google Docs / Sheets / Slides)
 
-Uploads one or more files from the conversation workspace to Drive
-**as-is** (the raw bytes are stored; no conversion to a Google Doc). The
-files must already exist in the workspace -- write them with
-`write_workspace_file` or download them first (e.g. `download_drive_file`,
-a script, etc.). Project files must be copied into this conversation's
-workspace first (in a project conversation: `copy_file` from `proj://` to
-`chat://`).
+Uploads one or more files from the conversation workspace to Drive. By
+default files are stored **as-is** (raw bytes verbatim), OR set per-entry
+`convert_to` to create native Google Docs, Google Sheets, or Google Slides
+directly from workspace files (e.g. `.md` / `.docx` → Google Doc,
+`.xlsx` / `.csv` → Google Sheet, `.pptx` → Google Slides). The files must
+already exist in the workspace -- write them with `write_workspace_file`
+or generate them in `run_python` (`openpyxl`, `python-pptx`, etc.) first.
+Project files must be copied into this conversation's workspace first (in
+a project conversation: `copy_file` from `proj://` to `chat://`).
 
 **Batch your uploads.** Every `create_action_request` call is a round
 trip for the user (they must click Approve on each card). When several
@@ -217,13 +220,20 @@ folders (one request per destination).
 
 Parameters:
 - `files` (list, required): 1-10 entries of `{{"path": ..., "filename":
-  ...}}`. All files in one request land in the same destination folder.
-  Per entry:
+  ..., "convert_to": ...}}`. All files in one request land in the same
+  destination folder. Per entry:
   - `path` (string, required): Workspace-relative path of the file to
-    upload (e.g. `report.pdf` or `out/summary.csv`). No absolute paths,
-    no `..` traversal, no duplicate paths within one request.
+    upload (e.g. `report.pdf`, `memo.md`, `out/budget.xlsx`). No absolute
+    paths, no `..` traversal, no duplicate paths within one request.
   - `filename` (string, optional): Name to give the file in Drive.
-    Defaults to the basename of `path`.
+    Defaults to the basename of `path` (with the source extension stripped
+    automatically when `convert_to` is set).
+  - `convert_to` (string, optional): Convert the uploaded file into a
+    native Google Workspace document on upload:
+    - `"google_doc"` — accepts `.md`, `.docx`, `.html`, `.htm`, `.txt`, `.rtf`, `.odt`
+    - `"google_sheet"` — accepts `.csv`, `.tsv`, `.xlsx`, `.ods`
+    - `"google_slides"` — accepts `.pptx`, `.odp`
+    Omit to store raw bytes as-is.
 - `folder_id` (string, optional): Target Drive folder id. When omitted,
   the files land in Drive root ("My Drive"). To target a specific folder,
   first look up its id via `authed_get` on
@@ -237,13 +247,13 @@ Parameters:
   folder (shared drives supported). Only valid together with
   `new_folder_name`; when omitted the new folder lands in Drive root.
 
-Example params (several files into an existing folder -- ONE request):
+Example params (convert Markdown to a Doc and `.xlsx` to a Sheet, plus a raw PDF, in ONE request):
 ```json
 {{
   "files": [
-    {{"path": "reports/q1-summary.pdf", "filename": "Q1 Summary.pdf"}},
-    {{"path": "reports/q1-data.csv"}},
-    {{"path": "charts/q1-revenue.png"}}
+    {{"path": "reports/q1-memo.md", "filename": "Q1 Executive Memo", "convert_to": "google_doc"}},
+    {{"path": "reports/q1-model.xlsx", "convert_to": "google_sheet"}},
+    {{"path": "charts/q1-appendix.pdf"}}
   ],
   "folder_id": "1AbCdEfGhIjKlMnOpQrStUvWxYz"
 }}
@@ -253,7 +263,7 @@ Example params (create the destination folder on the fly, same request):
 ```json
 {{
   "files": [
-    {{"path": "reports/q1-summary.pdf"}},
+    {{"path": "reports/q1-deck.pptx", "filename": "Q1 Board Deck", "convert_to": "google_slides"}},
     {{"path": "reports/q1-data.csv"}}
   ],
   "new_folder_name": "Q1 Reports",
@@ -262,8 +272,9 @@ Example params (create the destination folder on the fly, same request):
 ```
 
 The result carries `count` and a `files` list of `{{file_id, name, url}}`
-per uploaded file. When the request created a new folder, the result also
-includes `folder_id`, `folder_name`, and `folder_url` -- use that
+per uploaded file (converted files return Docs/Sheets/Slides editor URLs
+plus `converted_to`). When the request created a new folder, the result
+also includes `folder_id`, `folder_name`, and `folder_url` -- use that
 `folder_id` for any follow-up upload batches into the same folder.
 
 Best practices:
@@ -271,9 +282,10 @@ Best practices:
   upload; a single missing or oversize file fails the whole batch up
   front (nothing is uploaded).
 - Files are capped at 50 MB each, 10 files per request.
-- Uploaded files are stored verbatim (not converted to Google Docs).
-  To save markdown as a native Google Doc, use the file browser's
-  "Save to Drive" feature instead.
+- To create a formatted native Google Doc, Sheet, or Slides deck from
+  scratch, write Markdown (`.md`), build an Excel workbook with `openpyxl`
+  (`.xlsx`), or build a presentation with `python-pptx` (`.pptx`) in the
+  workspace, then upload with `convert_to`.
 
 ### `create_drive_folder` — create a folder in Google Drive
 
@@ -381,4 +393,122 @@ Example params (share with two people, downgrade one, revoke link sharing):
 ```
 
 The result carries `file_id`, `file_name`, `url`, `added` (with new
-`permission_id`s), `updated`, `removed`, and `settings_updated`."""
+`permission_id`s), `updated`, `removed`, and `settings_updated`.
+
+### `copy_drive_file` — copy / instantiate from a Drive file or template
+
+Duplicates an existing Google Drive file (including template Google Docs,
+Sheets, and Slides; shared drives supported) into an optional target
+folder or newly created folder. Folders cannot be copied (Drive does not
+support `files.copy` on folders).
+
+Parameters:
+- `file_id` (string, required): Bare Drive file ID to copy (not a full URL).
+- `name` (string, optional): Name for the new copy. When omitted, Drive
+  uses `"Copy of <source name>"`.
+- `folder_id` (string, optional): Destination Drive folder ID (or `"root"`
+  for My Drive root). When omitted, Drive places the copy in the same
+  folder as the source. Mutually exclusive with `new_folder_name`.
+- `new_folder_name` (string, optional): Create a new Drive folder on
+  approval and place the copy inside it. Mutually exclusive with
+  `folder_id`.
+- `new_folder_parent_id` (string, optional): Parent folder ID for the new
+  folder. Only valid alongside `new_folder_name`.
+
+Example params:
+```json
+{{
+  "file_id": "1TemplateDocId0123456789",
+  "name": "Q3 Board Memo — Acme Corp",
+  "folder_id": "1TargetFolderId0123456789"
+}}
+```
+
+The result carries `file_id`, `name`, `mime_type`, `url`, `source_file_id`,
+plus `folder_id`, `folder_name`, and `folder_url` when a new folder was
+created.
+
+### `organize_drive_files` — rename, move, or reversibly trash Drive files
+
+Renames, moves between folders, or reversibly moves items to/from Trash
+via Drive `files.update` (shared drives supported). Permanent deletion is
+never exposed -- trashing is always reversible in Google Drive.
+
+**Batch related organization changes into one request** (up to 25 items
+per request, one entry per unique `file_id`) so moving or cleaning up a
+folder costs the user one approval card.
+
+Parameters:
+- `operations` (list of objects, required): 1-25 operations. Each entry
+  accepts:
+  - `file_id` (string, required): Bare Drive file or folder ID (unique
+    within one request).
+  - `name` (string, optional): New name for the item.
+  - `move_to_folder_id` (string, optional): Destination parent folder ID
+    (or `"root"` for My Drive root). Moves the item from its current
+    parent(s) into this folder.
+  - `trashed` (bool, optional): `true` to move to Trash (reversible),
+    `false` to restore from Trash. Cannot be combined with `name` or
+    `move_to_folder_id` when `trashed: true`.
+  At least one of `name`, `move_to_folder_id`, or `trashed` is required
+  on each entry.
+
+Example params (rename + move one file, move another, trash a stale draft -- ONE request):
+```json
+{{
+  "operations": [
+    {{"file_id": "1FileA", "name": "2026-Q3-Summary.pdf", "move_to_folder_id": "1ArchiveFolder"}},
+    {{"file_id": "1FileB", "move_to_folder_id": "1ArchiveFolder"}},
+    {{"file_id": "1OldDraft", "trashed": true}}
+  ]
+}}
+```
+
+The result carries `count` and `results` (each with `file_id`, `name`,
+`mime_type`, `url`, `parents`, `trashed`).
+
+### `comment_on_drive_file` — create comments, reply to threads, or resolve/reopen
+
+Creates a new comment on a Google Drive file / Doc / Sheet / Slides item,
+or replies to an existing comment thread (optionally resolving or
+reopening it). Folders do not support comments.
+
+When replying to or resolving an existing comment, **read existing
+comments first** via `authed_get` on
+`{DRIVE_API_BASE}/files/FILE_ID/comments?fields=comments(id,content,author(displayName),resolved,quotedFileContent(value))`
+to get the exact `comment_id`.
+
+Parameters:
+- `file_id` (string, required): Bare Drive file / Doc / Sheet / Slides ID.
+- `content` (string, optional*): Plain-text comment or reply body (max
+  10,000 chars). *Required for new comments and for replies without an
+  `action`; optional when replying with `action: "resolve"` or `"reopen"`.
+- `comment_id` (string, optional): Existing comment ID to reply to. Omit
+  to create a new top-level comment thread.
+- `action` (string, optional): `"resolve"` or `"reopen"`. Only valid
+  alongside `comment_id`.
+- `quoted_text` (string, optional): Passage from the document to attach as
+  quoted context on a new comment (max 2,000 chars). Only valid when
+  creating a new comment (`comment_id` omitted).
+
+Example params (new review comment with quoted clause):
+```json
+{{
+  "file_id": "1ContractDocId",
+  "quoted_text": "Indemnification liability shall be uncapped.",
+  "content": "Flagging for legal review -- standard template caps indemnification at 12 months of fees."
+}}
+```
+
+Example params (reply to and resolve an existing thread):
+```json
+{{
+  "file_id": "1Q3DocId",
+  "comment_id": "AAABBBCCC",
+  "content": "Updated the Q3 revenue figure to match the audited workbook.",
+  "action": "resolve"
+}}
+```
+
+The result carries `file_id`, `file_name`, `url`, `comment_id`, `content`,
+plus `reply_id` (and `action` when set) for replies."""

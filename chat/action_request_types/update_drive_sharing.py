@@ -34,7 +34,10 @@ from auth.google_credentials import make_authenticated_request
 from chat.action_request_types._drive import (
     DRIVE_API_BASE,
     DRIVE_SCOPE as _DRIVE_SCOPE,
+    _DRIVE_ID_RE as _ID_RE,
+    _MIME_TYPE_LABELS,
     _drive_sharing_reauth_message,
+    _is_scope_error,
 )
 from chat.action_request_types._google import _extract_google_api_error, require_google_scope
 from chat.action_request_types._param_validation import reject_unknown_params
@@ -81,20 +84,10 @@ _ROLE_LABELS = {
     "owner": "Owner",
 }
 
-_MIME_TYPE_LABELS = {
-    "application/vnd.google-apps.document": "Google Doc",
-    "application/vnd.google-apps.spreadsheet": "Google Sheet",
-    "application/vnd.google-apps.presentation": "Google Slides",
-    "application/vnd.google-apps.folder": "Folder",
-    "application/vnd.google-apps.form": "Google Form",
-    "application/vnd.google-apps.drawing": "Google Drawing",
-}
-
 _MAX_OPERATIONS_PER_REQUEST = 25
 _MAX_EMAIL_MESSAGE_LENGTH = 2000
 _MAX_PERMISSION_PAGES = 10
 
-_ID_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,256}$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _DOMAIN_RE = re.compile(
     r"^[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?"
@@ -156,31 +149,6 @@ def _validate_role(value: object, *, label: str) -> str:
         allowed = ", ".join(_VALID_ROLES)
         raise ValueError(f"{label} must be one of: {allowed}")
     return role
-
-
-def _is_scope_error(response: httpx.Response) -> bool:
-    """Distinguish OAuth scope errors from file-level ACL 403s."""
-    if response.status_code == 401:
-        return True
-    if response.status_code != 403:
-        return False
-    try:
-        payload = response.json()
-    except Exception:
-        payload = {}
-    error = payload.get("error") if isinstance(payload, dict) else None
-    if isinstance(error, dict):
-        errors = error.get("errors")
-        if isinstance(errors, list):
-            for entry in errors:
-                if isinstance(entry, dict) and entry.get("reason") == "insufficientPermissions":
-                    return True
-    error_text = _extract_google_api_error(response).lower()
-    return (
-        "insufficient authentication scopes" in error_text
-        or "access_token_scope_insufficient" in error_text
-        or "insufficient permission" in error_text
-    )
 
 
 def _format_completed_summary(
