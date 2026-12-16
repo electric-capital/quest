@@ -12,8 +12,17 @@ from typing import Optional
 
 from sqlalchemy import select, delete, func, case
 
+from chat.autoprojects.constants import autoproject_not_found_message
 from db.engine import AsyncSessionLocal
-from db.models import Project, ProjectDocSource, Conversation, Skill, User
+from db.models import (
+    AutoProject,
+    Conversation,
+    Project,
+    ProjectAutoProjectSource,
+    ProjectDocSource,
+    Skill,
+    User,
+)
 
 
 # Maximum project name length
@@ -296,17 +305,100 @@ async def list_doc_source_projects(user_id: int, project_id: str) -> list[dict]:
         return [_project_to_dict(row) for row in result.scalars().all()]
 
 
-async def set_doc_source_projects(
-    user_id: int, project_id: str, source_project_ids: list[str],
-) -> Optional[list[dict]]:
-    """Replace the doc sources of ``project_id`` with ``source_project_ids``.
+async def list_doc_source_autoproject_ids(project_id: str) -> list[str]:
+    """Ids of the public AutoProjects whose docs and tables ``project_id``'s
+    conversations may read: the AutoProject half of
+    :func:`list_doc_source_project_ids`, under the same rules."""
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            select(ProjectAutoProjectSource.source_autoproject_id)
+            .where(ProjectAutoProjectSource.project_id == project_id)
+            .order_by(ProjectAutoProjectSource.source_autoproject_id.asc())
+        )
+        return list(result.scalars().all())
 
-    Validates inside one session: the project must be the user's and
-    private (a public project's conversations never read other projects'
-    docs: ``public_project_no_doc_sources``); every source must be a
-    public project of the same user and not the project itself
-    (``invalid_doc_source``). Duplicates collapse. Leaves ``updated_at``
-    alone (the project list order should not jump on a settings change).
+
+async def list_doc_source_autoprojects(user_id: int, project_id: str) -> list[dict]:
+    """The source AutoProjects of ``project_id`` as ``{"id", "title",
+    "public", "archived"}``, by title, scoped to the owner like
+    :func:`list_doc_source_projects`."""
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            select(AutoProject)
+            .join(
+                ProjectAutoProjectSource,
+                ProjectAutoProjectSource.source_autoproject_id == AutoProject.id,
+            )
+            .where(
+                ProjectAutoProjectSource.project_id == project_id,
+                AutoProject.user_id == user_id,
+            )
+            .order_by(AutoProject.title.asc(), AutoProject.id.asc())
+        )
+        return [
+            {
+                "id": row.id,
+                "title": row.title,
+                "public": bool(row.public),
+                "archived": bool(row.archived),
+            }
+            for row in result.scalars().all()
+        ]
+
+
+def _wanted_source_ids(source_ids: list[str], noun: str) -> list[str]:
+    """``source_ids`` without duplicates, in order; a malformed id raises
+    :class:`ProjectDocSourceError`."""
+    for sid in source_ids:
+        if not isinstance(sid, str) or not sid.strip():
+            raise ProjectDocSourceError(
+                "invalid_doc_source", f"Source {noun} ids must be non-empty strings.",
+            )
+    return list(dict.fromkeys(source_ids))
+
+
+async def _replace_sources(db, project_id: str, model, column: str, wanted: list[str]) -> None:
+    """Make ``model``'s rows of ``project_id`` exactly ``wanted`` (no commit)."""
+    existing = {
+        getattr(row, column): row
+        for row in (await db.execute(
+            select(model).where(model.project_id == project_id)
+        )).scalars().all()
+    }
+    for sid, row in existing.items():
+        if sid not in wanted:
+            await db.delete(row)
+    now = datetime.now(timezone.utc)
+    for sid in wanted:
+        if sid not in existing:
+            db.add(model(project_id=project_id, created_at=now, **{column: sid}))
+
+
+async def set_doc_source_projects(
+    user_id: int,
+    project_id: str,
+    source_project_ids: list[str],
+    source_autoproject_ids: Optional[list[str]] = None,
+    *,
+    autoprojects_enabled: bool = False,
+) -> Optional[list[dict]]:
+    """Replace the doc sources of ``project_id`` with ``source_project_ids``
+    and, unless None, its AutoProject sources with ``source_autoproject_ids``.
+
+    Validates both lists inside one session before writing either: the
+    project must be the user's and private (a public project's
+    conversations never read other projects' docs:
+    ``public_project_no_doc_sources``); every source must be a public
+    project or public AutoProject of the same user and not the project
+    itself (``invalid_doc_source``). Duplicates collapse. Leaves
+    ``updated_at`` alone (the project list order should not jump on a
+    settings change).
+
+    ``autoprojects_enabled`` is whether the ``autoprojects`` gate is open
+    for the user. Without it every AutoProject is refused like a missing
+    one, and an empty list changes nothing: the user is shown no
+    AutoProject sources then, so an empty list is not a request to drop
+    the stored ones.
 
     Returns:
         The new source projects as dicts, by name (what
@@ -316,14 +408,9 @@ async def set_doc_source_projects(
     Raises:
         ProjectDocSourceError: on a refused list (nothing changed).
     """
-    wanted: list[str] = []
-    for sid in source_project_ids:
-        if not isinstance(sid, str) or not sid.strip():
-            raise ProjectDocSourceError(
-                "invalid_doc_source", "Source project ids must be non-empty strings.",
-            )
-        if sid not in wanted:
-            wanted.append(sid)
+    wanted = _wanted_source_ids(source_project_ids, "project")
+    wanted_autoprojects = _wanted_source_ids(source_autoproject_ids or [], "AutoProject")
+    replace_autoprojects = source_autoproject_ids is not None and autoprojects_enabled
 
     async with AsyncSessionLocal() as db:
         project = await db.get(Project, project_id)
@@ -351,22 +438,25 @@ async def set_doc_source_projects(
                     f"Only public projects can be doc sources: '{source.name}' is private.",
                 )
             sources.append(source)
+        for sid in wanted_autoprojects:
+            autoproject = await db.get(AutoProject, sid)
+            if not autoproject or autoproject.user_id != user_id or not autoprojects_enabled:
+                raise ProjectDocSourceError(
+                    "invalid_doc_source", autoproject_not_found_message(sid),
+                )
+            if not autoproject.public:
+                raise ProjectDocSourceError(
+                    "invalid_doc_source",
+                    "Only public AutoProjects can be doc sources: "
+                    f"'{autoproject.title}' is private.",
+                )
 
-        existing = {
-            row.source_project_id: row
-            for row in (await db.execute(
-                select(ProjectDocSource).where(ProjectDocSource.project_id == project_id)
-            )).scalars().all()
-        }
-        for sid, row in existing.items():
-            if sid not in wanted:
-                await db.delete(row)
-        now = datetime.now(timezone.utc)
-        for sid in wanted:
-            if sid not in existing:
-                db.add(ProjectDocSource(
-                    project_id=project_id, source_project_id=sid, created_at=now,
-                ))
+        await _replace_sources(db, project_id, ProjectDocSource, "source_project_id", wanted)
+        if replace_autoprojects:
+            await _replace_sources(
+                db, project_id, ProjectAutoProjectSource, "source_autoproject_id",
+                wanted_autoprojects,
+            )
         await db.commit()
         return [
             _project_to_dict(source)

@@ -87,6 +87,7 @@ from typing import Any, Optional
 
 from chat import artifact_access
 from chat import storage as _storage
+from chat.artifact_access import ArtifactSources
 from chat.docs import constants
 from chat.docs import files as doc_files
 from chat.docs import notes as doc_notes
@@ -145,9 +146,10 @@ __all__ = [
 # list_docs / search_docs scopes: ``user`` = user docs, ``project`` = this
 # conversation's project docs (from a standalone conversation: the docs of
 # all of the user's own projects, read-only), ``public`` = the public docs
-# this project may read from its doc sources (the public projects listed
-# in Project Settings > Project Access; for a public conversation the same
-# set as ``project``), ``autoproject`` = this run's AutoProject docs (from
+# this project may read from its doc sources (the public projects and
+# AutoProjects listed in Project Settings > Project Access; for a public
+# conversation the docs of its own project or AutoProject),
+# ``autoproject`` = this run's AutoProject docs (from
 # a private standalone conversation outside a run: the docs of all of the
 # user's own AutoProjects, read-only), ``all`` = every doc the conversation
 # can see.
@@ -234,7 +236,8 @@ class DocRequestError(DocError):
 
     ``code`` is the stable machine-readable error code the HTTP routes
     return: ``invalid_title``, ``invalid_description``, ``invalid_mode``,
-    ``project_not_found``, ``project_doc_mode_inherited``,
+    ``project_not_found``, ``autoproject_not_found``,
+    ``project_doc_mode_inherited``, ``autoproject_doc_mode_inherited``,
     ``user_doc_mode_private``, ``duplicate_title``, ``forbidden`` or
     ``invalid_request``. ``str(e)`` is the user-facing message.
     """
@@ -274,7 +277,7 @@ def _scope(doc: dict) -> str:
 
 
 def _access(
-    caller: Caller, doc: dict, doc_source_project_ids: frozenset[str] = frozenset(),
+    caller: Caller, doc: dict, sources: ArtifactSources = ArtifactSources(),
 ) -> DocAccess:
     return resolve_doc_access(
         doc,
@@ -282,7 +285,8 @@ def _access(
         is_public=caller.is_public,
         project_id=caller.project_id,
         run_kind=caller.run_kind,
-        doc_source_project_ids=doc_source_project_ids,
+        doc_source_project_ids=sources.project_ids,
+        doc_source_autoproject_ids=sources.autoproject_ids,
         autoproject_id=caller.autoproject_id,
         autoprojects_enabled=artifact_access.autoprojects_open(caller.user, doc),
     )
@@ -299,22 +303,26 @@ def _has_doc_sources(caller: Caller) -> bool:
     )
 
 
-async def _doc_sources(caller: Caller) -> frozenset[str]:
-    """The public projects whose docs this caller's project may read
-    (``project_doc_sources``, Project Settings > Project Access); empty for
-    every caller that is not a private project conversation."""
+async def _doc_sources(caller: Caller) -> ArtifactSources:
+    """The public projects and AutoProjects whose docs this caller's
+    project may read (``project_doc_sources`` /
+    ``project_autoproject_sources``, Project Settings > Project Access);
+    empty for every caller that is not a private project conversation."""
     if not _has_doc_sources(caller):
-        return frozenset()
+        return ArtifactSources()
     from db import project_store
-    return frozenset(await project_store.list_doc_source_project_ids(caller.project_id))
+    return ArtifactSources(
+        frozenset(await project_store.list_doc_source_project_ids(caller.project_id)),
+        frozenset(await project_store.list_doc_source_autoproject_ids(caller.project_id)),
+    )
 
 
 def _reaches_own_projects(caller: Caller) -> bool:
     """Whether this caller is a standalone conversation, which reads the
     docs of all of the user's own projects and AutoProjects (access rule
     2): no project, not public and not the UI (a script launched from a
-    standalone conversation carries no project and counts; an AutoProject
-    run is a standalone conversation)."""
+    standalone conversation carries no project and counts; a private
+    AutoProject's run is a standalone conversation)."""
     return bool(
         caller.project_id is None
         and not caller.is_public
@@ -738,11 +746,12 @@ async def _get_visible_doc(caller: Caller, doc_id) -> tuple[dict, DocAccess]:
     if not isinstance(doc_id, str) or not doc_id.strip():
         raise DocError("doc_id must be a non-empty string.")
     doc = await doc_store.get_doc(doc_id, with_shares=True)
+    # The doc-sources lookup runs before the None check, so a hidden doc and
+    # a nonexistent id cost the same DB work (invariant 2).
+    sources = await _doc_sources(caller)
     if doc is None:
         raise DocError(doc_not_found_message(doc_id))
-    # The doc-sources lookup runs before the verdict, so a hidden doc and a
-    # nonexistent id still cost the same work (invariant 2).
-    access = _access(caller, doc, await _doc_sources(caller))
+    access = _access(caller, doc, sources)
     if not access.visible:
         # Same text as a nonexistent id -- invariant 2.
         raise DocError(doc_not_found_message(doc_id))
@@ -767,21 +776,22 @@ async def _visible_docs(
     share); each is filtered through the access rule. Pages through the
     store with its keyset cursor so hidden rows never eat into ``limit``.
 
-    A public conversation sees only public docs, and only project docs
-    can be public (user docs are always private), so it lists its own
-    project's docs and never queries user docs at all -- not even a
-    leftover row whose stored mode still says ``public``. A private
-    project conversation additionally lists the public docs of its doc
-    sources (scope ``public``, included in ``all``). A standalone
-    conversation lists the docs of all of the user's own projects under
-    scope ``project`` (included in ``all``), read-only. Scope
-    ``autoproject`` is the run's own AutoProject's docs in a run, and the
-    docs of all of the user's AutoProjects from any other standalone
-    conversation; ``all`` includes both everywhere a standalone
+    A public conversation sees only public docs, and user docs are always
+    private, so it lists its own project's or AutoProject's docs and never
+    queries user docs at all -- not even a leftover row whose stored mode
+    still says ``public``. A private project conversation additionally
+    lists the public docs of its doc sources (scope ``public``, included in
+    ``all``). A standalone conversation lists the docs of all of the user's
+    own projects under scope ``project`` (included in ``all``), read-only.
+    Scope ``autoproject`` is the run's own AutoProject's docs in a run, and
+    the docs of all of the user's AutoProjects from any other standalone
+    conversation; ``all`` includes both everywhere a private standalone
     conversation asks.
     """
     in_run = bool(caller.autoproject_id) and caller.run_kind != "ui"
-    include_autoproject = in_run and scope in ("autoproject", "all")
+    include_autoproject = in_run and (
+        scope in ("autoproject", "all") or (scope == "public" and caller.is_public)
+    )
     include_own_autoprojects = _reaches_own_projects(caller) and (
         scope == "all" or (scope == "autoproject" and not in_run)
     )
@@ -790,7 +800,7 @@ async def _visible_docs(
         scope in ("project", "all") or (scope == "public" and caller.is_public)
     )
     include_own_projects = scope in ("project", "all") and _reaches_own_projects(caller)
-    sources = await _doc_sources(caller) if scope in ("public", "all") else frozenset()
+    sources = await _doc_sources(caller) if scope in ("public", "all") else ArtifactSources()
     if not (
         include_user or include_project or include_own_projects or sources
         or include_autoproject or include_own_autoprojects
@@ -806,7 +816,8 @@ async def _visible_docs(
             include_user_docs=include_user,
             include_project_docs=include_project,
             include_owned_project_docs=include_own_projects,
-            source_project_ids=sources,
+            source_project_ids=sources.project_ids,
+            source_autoproject_ids=sources.autoproject_ids,
             autoproject_id=caller.autoproject_id,
             include_autoproject_docs=include_autoproject,
             include_owned_autoproject_docs=include_own_autoprojects,
@@ -859,10 +870,10 @@ async def list_docs(
     project docs; from a standalone conversation the read-only docs of all
     of the user's own projects), ``"public"`` (the public docs readable
     from here: from a private project conversation the docs of its doc
-    sources, from a public conversation its own project's docs, nothing
-    elsewhere), ``"autoproject"`` (in an AutoProject run its AutoProject's
-    docs; from another standalone conversation the read-only docs of all of
-    the user's AutoProjects) or ``"all"`` (everything). ``limit`` is
+    sources, from a public conversation its own project's or AutoProject's
+    docs, nothing elsewhere), ``"autoproject"`` (in an AutoProject run its
+    AutoProject's docs; from another standalone conversation the read-only
+    docs of all of the user's AutoProjects) or ``"all"`` (everything). ``limit`` is
     clamped to 1..200. Hidden docs never appear.
 
     Returns:
@@ -1091,12 +1102,13 @@ async def create_doc(
     conversation (which never creates a private doc) with
     ``user_doc_in_public_conversation_message``.
     ``target="project"``: a doc of the conversation's project (which the
-    user must own), in the project's mode -- which equals the
-    conversation's (``creation_mode``), since a public conversation is one
-    in a public project.
-    ``target="autoproject"``: a private doc of the calling run's AutoProject
-    (which the user must own); refused outside an AutoProject run. Only
-    top-level and Slack conversations create docs.
+    user must own), in the project's mode.
+    ``target="autoproject"``: a doc of the calling run's AutoProject (which
+    the user must own), in the AutoProject's mode; refused outside an
+    AutoProject run.
+    Either mode equals the conversation's (``creation_mode``), since a
+    public conversation is one in a public project or a run of a public
+    AutoProject. Only top-level and Slack conversations create docs.
 
     Order: lay out the directory under a fresh id, then insert the row (a
     crash in between leaves an invisible orphan directory, never a row
@@ -1129,11 +1141,13 @@ async def create_doc(
         raise DocError('target must be "user", "project" or "autoproject".')
     if target == "user" and caller.is_public:
         # User docs are always private, and a public conversation must
-        # never create a private doc (taint): only its project's docs.
-        raise DocError(user_doc_in_public_conversation_message())
+        # never create a private doc (taint): only its project's or
+        # AutoProject's docs.
+        raise DocError(user_doc_in_public_conversation_message(
+            in_autoproject=bool(caller.autoproject_id),
+        ))
 
     user_id = caller.user["id"]
-    conversation_mode = creation_mode(caller.is_public)
     project_id = None
     mode = "private"  # every user doc
     if target == "project":
@@ -1148,18 +1162,21 @@ async def create_doc(
         if project is None:
             raise DocError(f"Project not found: {caller.project_id}")
         mode = "public" if project.get("public") else "private"
-        if mode != conversation_mode:
-            # Cannot happen for a real conversation (a public conversation
-            # IS one in a public project); refuse rather than let content
-            # cross the taint boundary.
-            raise DocError(
-                "This conversation's mode does not match its project's; "
-                "the doc cannot be created here."
-            )
         project_id = caller.project_id
     autoproject_id = None
     if target == "autoproject":
-        autoproject_id = await _owned_run_autoproject(caller)
+        autoproject = await _owned_run_autoproject(caller)
+        mode = "public" if autoproject["public"] else "private"
+        autoproject_id = autoproject["id"]
+    if mode != creation_mode(caller.is_public):
+        # Cannot happen for a real conversation (a public conversation IS
+        # one in a public project or AutoProject); refuse rather than let
+        # content cross the taint boundary.
+        owner = "AutoProject" if autoproject_id else "project"
+        raise DocError(
+            f"This conversation's mode does not match its {owner}'s; "
+            "the doc cannot be created here."
+        )
 
     content = _normalize_text(content)
     _check_body_size(content, creating=True)
@@ -1207,8 +1224,8 @@ async def create_doc(
     return created
 
 
-async def _owned_run_autoproject(caller: Caller) -> str:
-    """The calling run's AutoProject id for ``create_doc(target=
+async def _owned_run_autoproject(caller: Caller) -> dict:
+    """The calling run's AutoProject for ``create_doc(target=
     "autoproject")``: the conversation must be an AutoProject run and the
     AutoProject the caller's own, with the ``autoprojects`` gate open for
     them (one text for a closed gate, a missing and a foreign one)."""
@@ -1225,7 +1242,7 @@ async def _owned_run_autoproject(caller: Caller) -> str:
         owned = await autoproject_store.get_autoproject(caller.user["id"], caller.autoproject_id)
     if owned is None:
         raise DocError(autoproject_not_found_message(caller.autoproject_id))
-    return caller.autoproject_id
+    return owned
 
 
 # ---------------------------------------------------------------------------
@@ -1276,14 +1293,14 @@ async def create_doc_from_ui(
     the conversation); a UI create has no conversation. A user doc is
     always private: ``mode`` may be omitted or ``"private"``, while
     ``"public"`` is refused with ``user_doc_mode_private`` (a public doc is
-    created inside a public project). A project doc always takes its
-    project's mode (``projects.public``) and a supplied ``mode`` that
-    disagrees is refused. The project must be owned by ``user`` (project
-    docs are owned by the project owner). Content is empty, so creating a
-    public project doc here cannot move internal data across the taint
-    boundary. An AutoProject doc (``autoproject_id``, never together with
-    ``project_id``) is always private like a user doc; the AutoProject must
-    be ``user``'s and the ``autoprojects`` gate open for them.
+    created inside a public project or AutoProject). A project doc always
+    takes its project's mode (``projects.public``) and a supplied ``mode``
+    that disagrees is refused. The project must be owned by ``user``
+    (project docs are owned by the project owner). An AutoProject doc
+    (``autoproject_id``, never together with ``project_id``) takes its
+    AutoProject's mode the same way; the AutoProject must be ``user``'s and
+    the ``autoprojects`` gate open for them. Content is empty, so creating
+    a public doc here cannot move internal data across the taint boundary.
 
     Same order and cleanup as :func:`create_doc`: lay out the directory
     under a fresh id, insert the row with ``last_write_source`` =
@@ -1300,7 +1317,8 @@ async def create_doc_from_ui(
         DocRequestError: ``invalid_title`` / ``invalid_description`` /
             ``invalid_mode`` / ``user_doc_mode_private`` /
             ``project_not_found`` / ``project_doc_mode_inherited`` /
-            ``autoproject_not_found`` / ``duplicate_title`` /
+            ``autoproject_not_found`` / ``autoproject_doc_mode_inherited`` /
+            ``duplicate_title`` /
             ``invalid_request``.
         DocError: a storage failure laying out the directory.
     """
@@ -1320,8 +1338,16 @@ async def create_doc_from_ui(
             "A doc belongs to a project or to an AutoProject, not both.",
         )
     if autoproject_id is not None:
-        await require_ui_autoproject(user, autoproject_id)
-    if project_id is not None:
+        autoproject = await require_ui_autoproject(user, autoproject_id)
+        autoproject_mode = "public" if autoproject["public"] else "private"
+        if mode is not None and mode != autoproject_mode:
+            raise DocRequestError(
+                "autoproject_doc_mode_inherited",
+                f"AutoProject docs take their AutoProject's mode ({autoproject_mode}); "
+                "it cannot be chosen separately.",
+            )
+        mode = autoproject_mode
+    elif project_id is not None:
         from db import project_store
 
         project = await project_store.get_project(user_id, project_id)
@@ -2227,12 +2253,17 @@ async def add_doc_image(
 def mode_switch_refusal(doc: dict) -> DocRequestError:
     """Why ``doc``'s mode cannot be switched -- no doc's can in v1.
 
-    A user or AutoProject doc is always private
-    (``user_doc_mode_private``); a project doc keeps its project's
-    immutable mode (``project_doc_mode_inherited``).
+    A user doc is always private (``user_doc_mode_private``); a project or
+    AutoProject doc keeps the immutable mode of its project or AutoProject
+    (``project_doc_mode_inherited`` / ``autoproject_doc_mode_inherited``).
     ``PUT /docs/{id}/mode`` stays registered and raises this after its
     404 / 403 checks.
     """
+    if doc.get("autoproject_id") is not None:
+        return DocRequestError(
+            "autoproject_doc_mode_inherited",
+            "AutoProject docs take their AutoProject's mode; it cannot be switched.",
+        )
     if doc.get("project_id") is None:
         return DocRequestError("user_doc_mode_private", user_doc_mode_private_message())
     return DocRequestError(

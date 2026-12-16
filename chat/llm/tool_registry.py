@@ -100,8 +100,11 @@ class ToolDefinition:
             - ``"autoproject_only"``: AutoProject run log read tools.
         capability: Optional :class:`RunProfile` capability required to
             advertise AND execute this tool.
-        public_allowed: Explicit opt-in to ``PUBLIC_TOOL_CALL_ALLOWLIST``
-            (or public direct tools for ``routing="direct"``).
+        public_allowed: Explicit opt-in to the public allowlists (or public
+            direct tools for ``routing="direct"``), narrowed by ``scope``: an
+            ``"autoproject_only"`` tool is allowed in public AutoProject runs
+            only, a ``"project_only"`` one in public projects only (see
+            :meth:`ToolRegistry.public_tool_call_allowlist`).
         script_allowed: Explicit opt-in to ``SCRIPT_TOOL_CALL_ALLOWLIST``.
         autoproject_spec: Optional alternate :class:`ToolSpec` text rendered
             in AutoProject run prompts (``chat://`` + ``autoproject://``).
@@ -227,9 +230,13 @@ class ToolRegistry:
             if td.skill is not None
         }
 
-    def public_tool_call_allowlist(self) -> frozenset[str]:
+    def public_tool_call_allowlist(self, *, autoproject_run: bool = False) -> frozenset[str]:
+        """Dynamic tools a public project's conversation may call, or with
+        ``autoproject_run`` those a public AutoProject's run may call."""
+        other_scope = "project_only" if autoproject_run else "autoproject_only"
         return frozenset(
-            td.name for td in self.core_dynamic_defs() if td.public_allowed
+            td.name for td in self.core_dynamic_defs()
+            if td.public_allowed and td.scope != other_scope
         ) | PUBLIC_ALLOWLIST_MIGRATED_TOOLS
 
     def public_direct_tool_names(self) -> frozenset[str]:
@@ -337,10 +344,13 @@ class ToolRegistry:
             return False
 
         td = self._core_defs.get(name)
-        public_allowlist = self.public_tool_call_allowlist()
+        effective_autoproject = profile.is_autoproject or is_autoproject_run
+        effective_project = has_project and not effective_autoproject
 
-        # 1. Public-project allowlist (strict security boundary)
-        if profile.is_public and name not in public_allowlist:
+        # 1. Public allowlist (strict security boundary)
+        if profile.is_public and name not in self.public_tool_call_allowlist(
+            autoproject_run=effective_autoproject,
+        ):
             return False
 
         # 2. Sandbox script allowlist
@@ -366,8 +376,6 @@ class ToolRegistry:
             return False
 
         # 6. Workspace / scope rules
-        effective_autoproject = profile.is_autoproject or is_autoproject_run
-        effective_project = has_project and not effective_autoproject
         if td is not None and td.scope is not None:
             if td.scope == "autoproject_only":
                 if not effective_autoproject:
@@ -451,8 +459,10 @@ class ToolRegistry:
         dispatch may proceed to the handler. Checks run in security-boundary
         order: public allowlist -> read_only_external -> capability gate.
         """
-        # 1. Public-project allowlist (hard security boundary)
-        if profile.is_public and name and name not in self.public_tool_call_allowlist():
+        # 1. Public allowlist (hard security boundary)
+        if profile.is_public and name and name not in self.public_tool_call_allowlist(
+            autoproject_run=profile.is_autoproject or is_autoproject_run,
+        ):
             offered = self.available_dynamic_tools(
                 profile,
                 has_project=has_project,
@@ -462,8 +472,8 @@ class ToolRegistry:
             available = ", ".join(offered)
             return json.dumps({
                 "error": (
-                    f"Tool '{name}' is not available in public-project "
-                    f"conversations. Available dynamic tools: {available}."
+                    f"Tool '{name}' is not available in "
+                    f"{profile.public_scope_label}. Available dynamic tools: {available}."
                 ),
             })
 

@@ -101,20 +101,22 @@ class AutoProjectsDisabledError(AutoProjectStoreError):
 
 
 class AutoProjectModelNotAllowedError(AutoProjectStoreError):
-    """The run's model is unticked for private conversations in the admin
-    Model Selection table (``config.model_selection``)."""
+    """The run's model is unticked for conversations of the AutoProject's
+    mode, private or ``public``, in the admin Model Selection table
+    (``config.model_selection``)."""
 
     code = "model_not_allowed"
 
-    def __init__(self, model: str) -> None:
+    def __init__(self, model: str, *, public: bool) -> None:
         from chat.llm.config import get_model_display_name
 
         try:
             name = get_model_display_name(model)
         except Exception:
             name = model
+        visibility = "public" if public else "private"
         super().__init__(
-            f"The model {name} is not allowed in private conversations. "
+            f"The model {name} is not allowed in {visibility} conversations. "
             "Pick another model from the model menu and send again.",
             details={"model": model},
         )
@@ -261,11 +263,10 @@ async def start_run(
     run_model = _resolve_run_model(model, autoproject)
     run_effort = thinking_effort or autoproject.get("thinking_effort")
 
-    # An AutoProject run is always private.
     from config.model_selection import is_model_allowed
 
-    if not is_model_allowed(run_model, public=False):
-        raise AutoProjectModelNotAllowedError(run_model)
+    if not is_model_allowed(run_model, public=autoproject["public"]):
+        raise AutoProjectModelNotAllowedError(run_model, public=autoproject["public"])
 
     run = await autoproject_store.allocate_run(
         autoproject_id,
@@ -503,15 +504,16 @@ async def delete_folder(user: dict, folder_id: str) -> dict:
     return result
 
 
-def _check_model_allowed(model: Any) -> None:
-    """Refuse an AutoProject default model unticked for private conversations. A
-    None or malformed value is left to the store's shape check."""
+def _check_model_allowed(model: Any, *, public: bool) -> None:
+    """Refuse an AutoProject default model unticked for conversations of the
+    AutoProject's mode. A None or malformed value is left to the store's shape
+    check."""
     if not isinstance(model, str) or not model.strip():
         return
     from config.model_selection import is_model_allowed
 
-    if not is_model_allowed(model.strip(), public=False):
-        raise AutoProjectModelNotAllowedError(model.strip())
+    if not is_model_allowed(model.strip(), public=public):
+        raise AutoProjectModelNotAllowedError(model.strip(), public=public)
 
 
 async def create_autoproject(
@@ -522,6 +524,7 @@ async def create_autoproject(
     model: Optional[str] = None,
     thinking_effort: Optional[str] = None,
     folder_id: Optional[str] = None,
+    public: bool = False,
 ) -> dict:
     """Create an AutoProject (``POST /autoprojects``) and publish ``autoproject_list_changed``.
 
@@ -529,7 +532,8 @@ async def create_autoproject(
     False); else cut from ``prompt`` (the New AutoProject composer's first
     message, which is not stored: it only names the AutoProject, so its first run
     may still rename it); else ``autoproject_store.DEFAULT_AUTOPROJECT_TITLE``. Both
-    fallbacks keep ``title_is_default`` True.
+    fallbacks keep ``title_is_default`` True. ``public`` is fixed for good
+    here: nothing updates it, and the model rule follows it.
 
     Returns:
         The AutoProject dict.
@@ -547,7 +551,7 @@ async def create_autoproject(
         autoproject_title, title_is_default = autoproject_store.title_from_prompt(prompt), True
     else:
         autoproject_title, title_is_default = autoproject_store.DEFAULT_AUTOPROJECT_TITLE, True
-    _check_model_allowed(model)
+    _check_model_allowed(model, public=public)
     autoproject = await autoproject_store.create_autoproject(
         user["id"],
         title=autoproject_title,
@@ -555,8 +559,12 @@ async def create_autoproject(
         model=model,
         thinking_effort=thinking_effort,
         folder_id=folder_id,
+        public=public,
     )
-    logger.info("AutoProject created (autoproject=%s, user=%s)", autoproject["id"], user["id"])
+    logger.info(
+        "AutoProject created (autoproject=%s, user=%s, public=%s)",
+        autoproject["id"], user["id"], autoproject["public"],
+    )
     events.publish_autoproject_list_changed(user["id"])
     return autoproject
 
@@ -585,7 +593,7 @@ async def update_autoproject(
     """
     before = await require_owned_autoproject(user, autoproject_id)
     if model is not autoproject_store.UNSET:
-        _check_model_allowed(model)
+        _check_model_allowed(model, public=before["public"])
     autoproject = await autoproject_store.update_autoproject(
         user["id"], autoproject_id,
         title=title, model=model, thinking_effort=thinking_effort,

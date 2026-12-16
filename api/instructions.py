@@ -131,7 +131,8 @@ def get_public_connected_services(user: dict) -> dict[str, bool]:
     return {
         BROWSER_SERVICE_KEY: browser_enabled_for(email),
         PROJECT_DB_SERVICE_KEY: False,
-        # AutoProjects are private only: a public conversation is never an AutoProject run.
+        # False in a public AutoProject's run too: the key gates
+        # system:autoprojects, which no public conversation loads.
         AUTOPROJECTS_SERVICE_KEY: False,
     }
 

@@ -68,6 +68,7 @@ function makeRow(
   return {
     id,
     title,
+    public: false,
     folder_id: null,
     archived: false,
     last_activity_at: '2026-12-10T10:00:00',

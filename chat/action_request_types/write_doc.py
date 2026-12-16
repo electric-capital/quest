@@ -160,13 +160,45 @@ async def project_is_public(user: dict, project_id: str | None) -> bool:
     return bool(project.get("public"))
 
 
-async def conversation_autoproject_id(conversation_id: str | None) -> str | None:
-    """The AutoProject of the proposing conversation when it is an
-    AutoProject run, else None: an approval card proposed by a run acts on
-    the run's AutoProject docs and tables as the run does."""
-    from db import conversation_store
+class ProposalContextError(RuntimeError):
+    """The proposing conversation's project or AutoProject is gone or not
+    the user's; ``code`` is the table cards' refusal code."""
 
-    return await conversation_store.get_conversation_autoproject_id(conversation_id)
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+async def proposal_context(
+    user: dict, project_id: str | None, conversation_id: str | None,
+) -> tuple[bool, str | None]:
+    """``(is_public, autoproject_id)`` of the conversation a docs or tables
+    card was proposed from: what every pre-card and execute step builds its
+    caller with, so a card acts exactly as its conversation does.
+
+    A run has no ``project_id``; its mode is its AutoProject's immutable
+    ``public`` flag. Fails closed: a conversation naming a project or
+    AutoProject that is gone or not the user's raises
+    :class:`ProposalContextError` instead of reading as private. An id
+    whose conversation row itself is gone reads as a private standalone
+    conversation, which the access rule keeps from writing any project,
+    AutoProject or public artifact.
+    """
+    from db import autoproject_store, conversation_store
+
+    try:
+        is_public = await project_is_public(user, project_id)
+    except RuntimeError as exc:
+        raise ProposalContextError("project_not_found", str(exc)) from None
+    autoproject_id = await conversation_store.get_conversation_autoproject_id(conversation_id)
+    if autoproject_id is not None:
+        autoproject = await autoproject_store.get_autoproject(user["id"], autoproject_id)
+        if autoproject is None:
+            raise ProposalContextError(
+                "autoproject_not_found", "The conversation's AutoProject was not found.",
+            )
+        is_public = is_public or autoproject["public"]
+    return is_public, autoproject_id
 
 
 def _require_str(params: dict, key: str) -> str:
@@ -504,13 +536,14 @@ class WriteDocHandler(ActionRequestHandler):
         if skipped_items and operation != "multi_edit":
             raise RuntimeError("Only a grouped edit can be applied in part.")
 
+        is_public, autoproject_id = await proposal_context(user, project_id, conversation_id)
         caller = doc_service.Caller(
             user=user,
             conversation_id=conversation_id,
             project_id=project_id,
-            is_public=await project_is_public(user, project_id),
+            is_public=is_public,
             run_kind="top_level",
-            autoproject_id=await conversation_autoproject_id(conversation_id),
+            autoproject_id=autoproject_id,
         )
         write_source = (
             f"action_request:{request_id}" if request_id is not None else "action_request"

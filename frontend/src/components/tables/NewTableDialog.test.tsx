@@ -46,7 +46,7 @@ const onClose = vi.fn();
 
 function renderDialog(
   initialProjectId: string | null = null,
-  autoproject: { id: string; title: string } | null = null,
+  autoproject: { id: string; title: string; public: boolean } | null = null,
 ) {
   return render(
     <MemoryRouter initialEntries={['/tables']}>
@@ -103,9 +103,10 @@ afterEach(() => cleanup());
 describe('NewTableDialog', () => {
   it('creates an AutoProject table when opened from an AutoProject: fixed location, autoproject_id sent', async () => {
     mocks.createTable.mockResolvedValue(created('t7'));
-    renderDialog('p3', { id: 'ap1', title: 'Market study' });
+    renderDialog('p3', { id: 'ap1', title: 'Market study', public: false });
     expect(within(dialog()).queryByLabelText('Location')).toBeNull();
     expect(within(dialog()).getByText('Market study')).toBeTruthy();
+    expect(within(dialog()).queryByText(/Mode:/)).toBeNull();
     typeTitle('Leads');
     fireEvent.click(createButton());
 
@@ -113,6 +114,13 @@ describe('NewTableDialog', () => {
     const body = mocks.createTable.mock.calls[0][0];
     expect(body.autoproject_id).toBe('ap1');
     expect(body.project_id).toBeUndefined();
+  });
+
+  it("names a public AutoProject's mode", () => {
+    renderDialog(null, { id: 'ap1', title: 'Market study', public: true });
+    expect(within(dialog()).getByText(/Mode:/).textContent).toBe(
+      "Mode: Public — an AutoProject table takes its AutoProject's mode",
+    );
   });
 
   it('builds the user-table request from the title, description and columns, then opens the table', async () => {

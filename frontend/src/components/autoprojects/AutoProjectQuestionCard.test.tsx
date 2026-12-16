@@ -70,6 +70,22 @@ describe('AutoProjectQuestionCard', () => {
     expect(screen.queryByRole('group', { name: 'Suggested answers' })).toBeNull();
   });
 
+  it('says where the answer may go on a public AutoProject, while the question is pending', () => {
+    const note = /This AutoProject is public: your answer may be sent to third-party websites\./;
+    const { rerender } = render(<AutoProjectQuestionCard autoprojectId="ap1" question={WITH_OPTIONS} />);
+    expect(screen.queryByText(note)).toBeNull();
+    rerender(<AutoProjectQuestionCard autoprojectId="ap1" question={WITH_OPTIONS} isPublic />);
+    expect(screen.getByText(note)).toBeTruthy();
+    rerender(
+      <AutoProjectQuestionCard
+        autoprojectId="ap1"
+        question={makeQuestion({ status: 'answered', answer: 'Q3' })}
+        isPublic
+      />,
+    );
+    expect(screen.queryByText(note)).toBeNull();
+  });
+
   it.each([
     ['no AutoProject to answer through', { autoprojectId: null }],
     ['the composer sending an answer', { disabled: true }],

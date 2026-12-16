@@ -21,6 +21,7 @@ function renderEntry(
   const utils = render(
     <AutoProjectRunEntry
       autoprojectId="ap1"
+      isPublic={false}
       run={run}
       cards={[]}
       activity={activity}
@@ -137,6 +138,7 @@ describe('AutoProjectRunEntry details and menu', () => {
     rerender(
       <AutoProjectRunEntry
         autoprojectId="ap1"
+        isPublic={false}
         run={run}
         cards={[]}
         activity={null}

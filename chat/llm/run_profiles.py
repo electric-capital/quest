@@ -1,8 +1,8 @@
 """Declarative RunProfile policies for every agent run kind.
 
-Every conversation run kind (web, public, public_routine, slack, routine,
-autoproject, user_subagent, inference_api, sub_agent, script) is described
-once here as a frozen :class:`RunProfile` dataclass carrying explicit
+Every conversation run kind (web, public, public_routine, public_autoproject,
+slack, routine, autoproject, user_subagent, inference_api, sub_agent, script)
+is described once here as a frozen :class:`RunProfile` dataclass carrying explicit
 capability flags.
 
 Provider tool-tier assembly, system prompt dynamic-tool / skill builders,
@@ -19,9 +19,9 @@ from typing import Literal
 from db.models import ActionRequestType
 
 
-# Public-project action request types: only this project's public Quest Docs
-# and Quest Tables cards may open from a public conversation. Core-owned:
-# plugins cannot extend it.
+# Action request types of public conversations: only cards for the public
+# Quest Docs and Quest Tables of the conversation's own project or AutoProject
+# may open there. Core-owned: plugins cannot extend it.
 PUBLIC_ACTION_REQUEST_TYPES: frozenset[str] = frozenset({
     ActionRequestType.WRITE_DOC.value,
     ActionRequestType.CREATE_TABLE.value,
@@ -29,7 +29,7 @@ PUBLIC_ACTION_REQUEST_TYPES: frozenset[str] = frozenset({
     ActionRequestType.WRITE_TABLE_ROWS.value,
 })
 
-# Code-owned system skills allowed in public-project conversations.
+# Code-owned system skills allowed in public conversations.
 PUBLIC_SYSTEM_SKILLS: frozenset[str] = frozenset({
     "system:browser",
 })
@@ -49,12 +49,14 @@ class RunProfile:
     Attributes:
         name: Canonical profile identifier (e.g. ``"web"``, ``"slack"``,
             ``"routine"``, ``"autoproject"``, ``"public"``, ``"public_routine"``,
-            ``"user_subagent"``, ``"inference_api"``, ``"sub_agent"``,
+            ``"public_autoproject"``, ``"user_subagent"``, ``"inference_api"``, ``"sub_agent"``,
             ``"script"``).
         artifact_run_kind: The ``chat.docs.access.RUN_KINDS`` value passed to
             the Quest Docs / Quest Tables access resolvers.
-        is_public: Public-project isolation posture (allowlist-only tools,
-            internet-enabled sandbox, no internal services or user skills).
+        is_public: Public isolation posture of a public project's
+            conversations and a public AutoProject's runs (allowlist-only
+            tools, internet-enabled sandbox, no internal services or user
+            skills).
         read_only_external: Blocks approval-free mutating dynamic tools
             (``mutating_tool_call_tools()``) and ``MUTATING_PROXY_PATHS``.
         read_only_artifacts: Hides Quest Docs and Quest Tables write tools
@@ -150,6 +152,12 @@ class RunProfile:
         return req_type in self.allowed_action_request_types
 
     @property
+    def public_scope_label(self) -> str:
+        """Where a public run executes, for the refusals of the public layers
+        (``"... is not available in <label>"``)."""
+        return "public AutoProject runs" if self.is_autoproject else "public-project conversations"
+
+    @property
     def run_label(self) -> str:
         """Human-readable label used in denial messages."""
         if self.is_user_subagent:
@@ -161,7 +169,7 @@ class RunProfile:
         if self.is_routine:
             return "routine"
         if self.is_autoproject:
-            return "AutoProject"
+            return "public AutoProject" if self.is_public else "AutoProject"
         if self.is_sub_agent:
             return "sub-agent"
         if self.is_script:
@@ -186,7 +194,7 @@ class RunProfile:
                     "Return your answer via return_final_response instead."
                 )
             if self.is_public:
-                return f"Tool '{tool_name}' is not available in public-project conversations."
+                return f"Tool '{tool_name}' is not available in {self.public_scope_label}."
             return (
                 f"{tool_name} is only available to the top-level agent. "
                 "Sub-agents cannot block on user-input handles."
@@ -257,11 +265,15 @@ class RunProfile:
 
         if capability == "conversation_naming":
             if self.is_autoproject:
+                renaming = (
+                    "renamed afterwards only by the user, on its page."
+                    if self.is_public
+                    else "changed afterwards with the rename_autoproject action request."
+                )
                 return (
                     "An AutoProject run has no conversation name to set. "
                     "The AutoProject's title is set through complete_autoproject_run's "
-                    "autoproject_title while it is still the default one, and "
-                    "changed afterwards with the rename_autoproject action request."
+                    f"autoproject_title while it is still the default one, and {renaming}"
                 )
             if self.is_routine:
                 return (
@@ -320,6 +332,23 @@ PUBLIC_ROUTINE_PROFILE = RunProfile(
     allow_wait_handles=False,
     allow_service_connections=False,
     allow_suggestions=False,
+    allow_conversation_naming=False,
+    allow_personal_memories=False,
+    core_only_prompt=False,
+    allowed_system_skills=PUBLIC_SYSTEM_SKILLS,
+)
+
+PUBLIC_AUTOPROJECT_PROFILE = RunProfile(
+    name="public_autoproject",
+    artifact_run_kind="top_level",
+    is_public=True,
+    is_autoproject=True,
+    allow_action_requests=True,
+    allowed_action_request_types=PUBLIC_ACTION_REQUEST_TYPES,
+    allow_sub_agent_spawn=False,
+    allow_wait_handles=False,
+    allow_service_connections=False,
+    allow_suggestions=True,
     allow_conversation_naming=False,
     allow_personal_memories=False,
     core_only_prompt=False,
@@ -439,6 +468,7 @@ RUN_PROFILES: dict[str, RunProfile] = {
         WEB_PROFILE,
         PUBLIC_PROFILE,
         PUBLIC_ROUTINE_PROFILE,
+        PUBLIC_AUTOPROJECT_PROFILE,
         SLACK_PROFILE,
         ROUTINE_PROFILE,
         AUTOPROJECT_PROFILE,
@@ -467,8 +497,8 @@ def resolve_run_profile(
 
     Precedence mirrors the runtime execution boundary:
     ``script`` > ``sub_agent`` > ``inference_api`` > ``user_subagent`` >
-    ``slack`` > ``public_routine`` > ``public`` > ``autoproject`` >
-    ``routine`` > ``web``.
+    ``slack`` > ``public_autoproject`` > ``public_routine`` > ``public`` >
+    ``autoproject`` > ``routine`` > ``web``.
 
     For ``script`` runs, the launching conversation's ``is_public`` and
     ``block_mutating_tools`` flags (carried on the sandbox lease) are
@@ -500,6 +530,8 @@ def resolve_run_profile(
         return USER_SUBAGENT_PROFILE
     if is_slack or origin == "slack":
         return SLACK_PROFILE
+    if is_public and (is_autoproject or origin == "autoproject"):
+        return PUBLIC_AUTOPROJECT_PROFILE
     if is_public and is_routine:
         return PUBLIC_ROUTINE_PROFILE
     if is_public:

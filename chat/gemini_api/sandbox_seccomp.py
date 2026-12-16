@@ -137,7 +137,8 @@ def get_sandbox_seccomp_profile_path() -> Path:
     _patch_profile(profile)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = out_path.with_name(out_path.name + ".tmp")
+    # Named per process: parallel test workers share the data directory.
+    tmp_path = out_path.with_name(f"{out_path.name}.{os.getpid()}.tmp")
     with open(tmp_path, "w") as f:
         json.dump(profile, f, indent=2)
     os.replace(tmp_path, out_path)

@@ -1,4 +1,4 @@
-"""Public-project headless Chromium browser tool definitions."""
+"""Headless Chromium browser tool definitions (public projects and public AutoProjects)."""
 
 from chat.browser_sessions import BROWSER_SERVICE_KEY
 from chat.llm.tool_registry import ToolDefinition

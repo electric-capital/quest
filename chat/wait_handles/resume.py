@@ -322,12 +322,21 @@ async def _run_resume(
         nonlocal origin, slack_context, suspended_for_slack_reply, final_autoproject_run
 
         meta = await get_conversation_meta(user["id"], conversation_id)
-        model = (meta or {}).get("model")
-        thinking_effort = (meta or {}).get("thinking_effort")
-        project_id = (meta or {}).get("project_id")
-        routine_id = (meta or {}).get("routine_id")
-        autoproject_id = (meta or {}).get("autoproject_id")
-        origin = (meta or {}).get("origin") or "web"
+        if meta is None:
+            # Deleted while the resume was being scheduled. Without the row
+            # its project and AutoProject are unknown, and a public
+            # conversation must never resume as a private one.
+            logger.warning(
+                "[wait-resume] conversation %s no longer exists; not resuming",
+                conversation_id,
+            )
+            return
+        model = meta.get("model")
+        thinking_effort = meta.get("thinking_effort")
+        project_id = meta.get("project_id")
+        routine_id = meta.get("routine_id")
+        autoproject_id = meta.get("autoproject_id")
+        origin = meta.get("origin") or "web"
         user_tz = resolve_user_timezone(user)
 
         if origin == "slack":

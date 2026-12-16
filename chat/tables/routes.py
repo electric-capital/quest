@@ -38,7 +38,7 @@ Routes
   ``<updated_at>|<id>`` from ``next_cursor`` (400 ``invalid_cursor``).
   Returns ``{"tables": [list row], "has_more", "next_cursor"}``.
 - ``POST /tables`` ``{title, description?, project_id?, autoproject_id?,
-  columns}`` (at most one of the two ids; an AutoProject table is private) -> 201
+  columns}`` (at most one of the two ids, whose mode the table takes) -> 201
   detail row. Change #1 "Created table" with source ``ui:<user_id>``.
 - ``GET /tables/{id}`` -> detail row (+ ``last_write_conversation``).
 - ``PUT /tables/{id}`` ``{title?, description?, require_approval?
@@ -637,9 +637,8 @@ async def create_ui_table(
     body: CreateTableRequest,
     user: dict = Depends(get_current_user_cookie_or_apikey_checked),
 ):
-    """Create a table owned by the user (a user table, a table in one of
-    the user's projects, taking the project's mode, or a private table of
-    one of the user's AutoProjects). 400 column-spec codes
+    """Create a table owned by the user (a user table, or a table of one of
+    the user's projects or AutoProjects, taking its mode). 400 column-spec codes
     (with ``column`` / ``field``), ``invalid_request``, ``table_limit``; 404
     ``project_not_found`` / ``autoproject_not_found``; 409
     ``duplicate_title``. Returns the detail (201)."""

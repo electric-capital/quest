@@ -254,7 +254,7 @@ class TestPublicDispatchRejects:
 
 class TestPublicBlockedLoopTools:
     def test_loop_blocklist_covers_spawners_and_origin_tools(self):
-        from chat.gemini_api.conversation import _PUBLIC_BLOCKED_LOOP_TOOLS
+        from chat.gemini_api.turn_tools import _PUBLIC_BLOCKED_LOOP_TOOLS
         from chat.gemini_api.turn_tools import WAIT_FOR_HANDLES_KEY
         for name in (
             "agent_task", "agent_task_parallel", "agent_task_parallel_template",

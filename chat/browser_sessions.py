@@ -1,4 +1,5 @@
-"""Browser sessions for public-project conversations.
+"""Browser sessions for public conversations: those of public projects and the
+runs of public AutoProjects.
 
 A public conversation that uses the ``browser_*`` tools gets one long-lived
 podman container (image ``quest-browser-sidecar-<mode>``, see
@@ -7,7 +8,7 @@ agent script inside it (``browser-sidecar-agent.py``). The container is
 the session: open tabs, cookies and logins live there, every browser tool
 call of that conversation talks to the same container, and it is reaped
 after :data:`BROWSER_IDLE_SECONDS` without a call, when the conversation
-is archived, or at server shutdown. Cookies and web storage are saved by
+is archived, when the AutoProject run finishes, or at server shutdown. Cookies and web storage are saved by
 the agent to ``<conversation dir>/browser/storage_state.json`` and restored
 by the next container, so logins outlive the reap; nothing else of the
 browser profile persists.
@@ -211,6 +212,8 @@ class BrowserSessionManager:
     def __init__(self) -> None:
         self._sessions: dict[str, BrowserSession] = {}
         self._start_lock = asyncio.Lock()
+        # Container stops in progress by conversation (_detach).
+        self._stopping: dict[str, asyncio.Task] = {}
 
     # -- queries ----------------------------------------------------------
 
@@ -234,6 +237,11 @@ class BrowserSessionManager:
         session = self._sessions.get(conversation_id)
         if session is not None:
             return session
+        stopping = self._stopping.get(conversation_id)
+        if stopping is not None:
+            # The container name is the conversation's, so a stop still under
+            # way would take down the one started here.
+            await asyncio.wait([stopping])
         async with self._start_lock:
             session = self._sessions.get(conversation_id)
             if session is not None:
@@ -272,11 +280,19 @@ class BrowserSessionManager:
         # server process (the boot sweep covers the normal case).
         await _run_podman("rm", "-f", name)
 
+        session = BrowserSession(
+            conversation_id=conversation_id, user_id=user_id,
+            name=name, state_dir=state_dir,
+        )
         cmd = build_browser_podman_cmd(name, state_dir, image, instance_key())
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
-        out, err = await proc.communicate()
+        try:
+            out, err = await proc.communicate()
+        except asyncio.CancelledError:
+            self._detach(conversation_id, self._abandon_start(session, proc))
+            raise
         if proc.returncode != 0:
             message = err.decode(errors="replace").strip()
             logger.error(
@@ -290,14 +306,13 @@ class BrowserSessionManager:
                 )
             raise BrowserError(f"The browser could not be started: {message[:300]}")
 
-        session = BrowserSession(
-            conversation_id=conversation_id, user_id=user_id,
-            name=name, state_dir=state_dir,
-        )
         try:
             await self._wait_ready(session)
         except BrowserError:
             await self._stop_container(session)
+            raise
+        except asyncio.CancelledError:
+            self._detach(conversation_id, self._abandon_start(session, proc))
             raise
         logger.info(
             "Browser sidecar started (conversation=%s, user_id=%s, container=%s)",
@@ -333,6 +348,31 @@ class BrowserSessionManager:
             f"seconds{(': ' + last_error) if last_error else ''}."
         )
 
+    def _detach(self, conversation_id: str, coro) -> asyncio.Task:
+        """Run a container stop as its own task, so cancelling the caller
+        (a user's Stop) cannot leave a container no table knows about."""
+        task = asyncio.create_task(coro)
+        self._stopping[conversation_id] = task
+
+        def _done(finished: asyncio.Task) -> None:
+            if self._stopping.get(conversation_id) is finished:
+                del self._stopping[conversation_id]
+
+        task.add_done_callback(_done)
+        return task
+
+    async def _abandon_start(
+        self, session: BrowserSession, proc: asyncio.subprocess.Process,
+    ) -> None:
+        """Stop the container of a start that was cancelled before the
+        session was registered, once ``podman run`` has created it."""
+        await proc.wait()
+        await self._stop_container(session)
+
+    async def _stop_session(self, session: BrowserSession) -> None:
+        async with session.lock:
+            await self._stop_container(session)
+
     async def _stop_container(self, session: BrowserSession) -> None:
         try:
             code, _, err = await _run_podman("stop", "-t", "5", session.name, timeout=30.0)
@@ -353,8 +393,7 @@ class BrowserSessionManager:
         session = self._sessions.pop(conversation_id, None)
         if session is None:
             return False
-        async with session.lock:
-            await self._stop_container(session)
+        await asyncio.shield(self._detach(conversation_id, self._stop_session(session)))
         logger.info(
             "Browser sidecar stopped (conversation=%s, container=%s, calls=%d%s)",
             conversation_id, session.name, session.calls,
@@ -370,6 +409,7 @@ class BrowserSessionManager:
                 logger.warning(
                     "Stopping browser session %s failed", conversation_id, exc_info=True,
                 )
+        await asyncio.gather(*self._stopping.values(), return_exceptions=True)
 
     async def reap_idle(self) -> int:
         """Stop every session idle for longer than BROWSER_IDLE_SECONDS."""

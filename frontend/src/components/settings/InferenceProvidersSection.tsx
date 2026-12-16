@@ -1238,7 +1238,8 @@ function InstanceCard({
               off, so a provider meant for public projects never gets private
               conversations' data by default. */}
           <p className="inf-prov-models-note">
-            Models added here start out allowed in public-project conversations only.
+            Models added here start out allowed in public conversations only (those of public
+            projects and public AutoProjects).
             To offer one in private conversations, allow it in{' '}
             {onNavigateToModelSelection ? (
               <button className="inf-prov-section-link" onClick={onNavigateToModelSelection}>
@@ -1276,7 +1277,7 @@ function InstanceCard({
  * Each card's Models panel shows the real model id string used in API
  * calls, the server-stored liveness verdict per model (startup sweep +
  * rechecks), and Recheck buttons. Instances are added from the buttons at
- * the bottom. A model added to an instance is allowed in public-project
+ * the bottom. A model added to an instance is allowed in public
  * conversations only until an admin allows it for private ones in Model
  * Selection (the server writes that rule when the model is added).
  */

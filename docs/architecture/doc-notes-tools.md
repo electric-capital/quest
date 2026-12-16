@@ -33,7 +33,7 @@ Both specs are ungated (`requires_service: None`) and documented by the `system:
 - **Prompts**: every prompt includes `list_doc_notes`. The sub-agent, cross-user subagent and inference-API prompts and both routine prompts exclude `suggest_doc_note` by name, beside the memory suggest tools; the exclude set reaches the enumeration too, so their `system:doc_notes` line names `list_doc_notes` alone.
 - **Loading the skill** appends the reference of both tools in every run kind (`render_tool_reference()` takes no exclude set); the skill names the runs that are not offered `suggest_doc_note`, and the backstop refuses them.
 - **Routine runs** keep run kind `top_level`, so their reads record deliveries like any conversation's. `ToolContext.is_routine`, which `run_conversation_turn()` sets from the routine id, keeps `suggest_doc_note` out at dispatch.
-- **Public conversations**: both tools are in `PUBLIC_TOOL_CALL_ALLOWLIST`. The access rule hides every private doc there, notes included, so a public conversation reads and suggests the notes of its own project's public docs only.
+- **Public conversations**: both tools are in `PUBLIC_TOOL_CALL_ALLOWLIST`. The access rule hides every private doc there, notes included, so a public conversation reads and suggests the notes of its own project's or AutoProject's public docs only.
 
 ## list_doc_notes
 

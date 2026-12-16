@@ -236,7 +236,7 @@ DISABLED_BODY = {"detail": {
 }}
 
 DETAIL_KEYS = {
-    "id", "title", "title_is_default", "folder_id", "folder_path", "archived",
+    "id", "title", "title_is_default", "public", "folder_id", "folder_path", "archived",
     "brief", "brief_version", "brief_updated_at", "brief_source", "brief_run_seq",
     "agent_brief", "agent_brief_version", "agent_brief_updated_at",
     "agent_brief_source", "agent_brief_run_seq",
@@ -245,7 +245,7 @@ DETAIL_KEYS = {
     "created_at", "updated_at", "last_activity_at",
 }
 LIST_ROW_KEYS = {
-    "id", "title", "folder_id", "archived", "last_activity_at", "active_run", "unread",
+    "id", "title", "public", "folder_id", "archived", "last_activity_at", "active_run", "unread",
     "event_seq", "unread_seq", "read_seq",
 }
 RUN_VIEW_KEYS = {

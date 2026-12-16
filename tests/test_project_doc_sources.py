@@ -12,7 +12,8 @@ Covered here, on the isolated ``docs_env`` of tests/test_docs_service.py:
    for unknown and other users' projects and the 400 codes.
 
 The read side (what the conversations then see) is in
-tests/test_docs_service.py ``TestDocSources`` and tests/test_docs_access.py.
+tests/test_docs_service.py ``TestDocSources`` and tests/test_docs_access.py;
+public AutoProjects as sources are in tests/test_public_autoproject_artifacts.py.
 """
 
 import uuid
@@ -151,16 +152,16 @@ class TestRoutes:
         c = client(docs_env)
         url = f"/app/api/projects/{docs_env.private_project}/doc-sources"
 
-        assert c.get(url).json() == {"sources": []}
+        assert c.get(url).json() == {"sources": [], "autoproject_sources": []}
         resp = c.put(url, json={"source_project_ids": [docs_env.public_project]})
         assert resp.status_code == 200
-        assert resp.json() == {"sources": [_row(public)]}
-        assert c.get(url).json() == {"sources": [_row(public)]}
+        assert resp.json() == {"sources": [_row(public)], "autoproject_sources": []}
+        assert c.get(url).json() == resp.json()
         assert _run(store().list_doc_source_project_ids(docs_env.private_project)) == [
             docs_env.public_project,
         ]
         resp = c.put(url, json={"source_project_ids": []})
-        assert resp.status_code == 200 and resp.json() == {"sources": []}
+        assert resp.status_code == 200 and resp.json()["sources"] == []
         assert _run(store().list_doc_source_project_ids(docs_env.private_project)) == []
 
     def test_archived_source_is_listed_with_its_flag(self, docs_env):

@@ -91,21 +91,24 @@ export function shareDisplayName(share: DocShare): string {
  * (the shipped access matrix): a private doc's conversation writes need
  * approval once it is shared, while a person with edit access changes it
  * directly (a user doc is always private); recipients' conversations can use
- * a shared user doc but never a project doc; History is for editors only
+ * a shared user doc but never a project or AutoProject doc; History is for editors only
  * (owner and write shares) and reaches back before the share -- always said,
  * since any grant may become a write grant.
  */
 export function shareDialogNotes(doc: Doc): string[] {
   const notes: string[] = [];
-  const isPrivate = !doc.project_id || doc.mode === 'private';
+  const isUserDoc = !doc.project_id && !doc.autoproject_id;
+  const isPrivate = isUserDoc || doc.mode === 'private';
   if (isPrivate) {
     notes.push('Once shared, Quest asks for approval before any conversation changes this doc.');
   }
-  notes.push(
-    doc.project_id
-      ? "People you add can open it in Quest; their conversations can't use project docs."
-      : 'People you add can open it in Quest and use it in their own conversations.',
-  );
+  if (doc.project_id) {
+    notes.push("People you add can open it in Quest; their conversations can't use project docs.");
+  } else if (doc.autoproject_id) {
+    notes.push("People you add can open it in Quest; their conversations can't use AutoProject docs.");
+  } else {
+    notes.push('People you add can open it in Quest and use it in their own conversations.');
+  }
   if (isPrivate) {
     notes.push(
       'People with edit access can change it directly in Quest; only changes proposed by conversations need approval.',

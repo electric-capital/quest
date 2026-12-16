@@ -883,6 +883,39 @@ class ProjectDocSource(Base):
     )
 
 
+class ProjectAutoProjectSource(Base):
+    """A private project's read access to the docs and tables of one public
+    AutoProject: the AutoProject half of Project Access, beside
+    :class:`ProjectDocSource` and with the same rules (read-only, same owner
+    on both sides, private ``project_id``, public source). Cascade-deletes
+    with either side.
+    """
+
+    __tablename__ = "project_autoproject_sources"
+    __table_args__ = (
+        sa.Index(
+            "ix_project_autoproject_sources_source_autoproject_id",
+            "source_autoproject_id",
+        ),
+    )
+
+    project_id: Mapped[str] = mapped_column(
+        String(36),
+        sa.ForeignKey("projects.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+    source_autoproject_id: Mapped[str] = mapped_column(
+        String(36),
+        sa.ForeignKey("autoprojects.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc)
+    )
+
+
 class Routine(Base):
     """A canned prompt attached to a project that can be run in one click.
 
@@ -1176,7 +1209,7 @@ class AutoProject(Base):
     fresh model context; what carries over between runs lives on this row
     (the ``brief``, kept by the runs and editable by the user), in the
     runs' log entries and in the AutoProject workspace on disk
-    (``AUTOPROJECTS_DIR/<id>/workspace``). Private and owned by one user; every
+    (``AUTOPROJECTS_DIR/<id>/workspace``). Owned by one user, never shared; every
     write goes through db/autoproject_store.py, and the caps come from
     chat/autoprojects/constants.py (enforced at the application layer).
     """
@@ -1219,6 +1252,13 @@ class AutoProject(Base):
     # for good.
     title_is_default: Mapped[bool] = mapped_column(
         sa.Boolean, nullable=False, default=True, server_default=sa.true()
+    )
+
+    # Public mode, the AutoProject counterpart of ``Project.public``: runs get
+    # the internet-enabled sandbox and no internal resource. Immutable: set
+    # at creation, never updated (docs/architecture/public-projects.md).
+    public: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, default=False, server_default=sa.false()
     )
 
     # The current user-facing state of the work (markdown), rewritten by runs
@@ -2101,8 +2141,8 @@ class Doc(Base):
     ``<data_dir>/docs/<id>/`` (resolved only via ``ChatStorage.get_doc_dir``;
     see chat/docs/files.py). Rows are read and written through
     db/doc_store.py, which also enforces case-insensitive title uniqueness
-    per ``(owner_id, project_id, mode)`` -- a plain unique index cannot,
-    because the NULL ``project_id`` (user doc) case never collides in
+    per ``(owner_id, project_id, autoproject_id, mode)`` -- a plain unique
+    index cannot, because the NULL ids (user doc) case never collides in
     SQLite; the per-mode scope keeps a public conversation's create_doc
     from revealing private titles through the collision error.
     """
@@ -2137,8 +2177,7 @@ class Doc(Base):
     )
 
     # Non-NULL = AutoProject doc (deleted with the AutoProject); never set
-    # together with project_id (enforced in db/doc_store.py). An AutoProject
-    # doc is always "private".
+    # together with project_id (enforced in db/doc_store.py).
     autoproject_id: Mapped[Optional[str]] = mapped_column(
         String(36),
         sa.ForeignKey("autoprojects.id", ondelete="CASCADE"),
@@ -2152,9 +2191,10 @@ class Doc(Base):
         Text, nullable=False, default="", server_default=""
     )
 
-    # "private" | "public" (chat/docs/constants.py DOC_MODES). Project docs
-    # copy the project's immutable ``public`` flag at creation; user docs
-    # (NULL project_id) are always "private".
+    # "private" | "public" (chat/docs/constants.py DOC_MODES). Project and
+    # AutoProject docs copy the immutable ``public`` flag of their project
+    # or AutoProject at creation; user docs (neither id) are always
+    # "private".
     mode: Mapped[str] = mapped_column(String(16), nullable=False)
 
     # Cached bytes of doc.md and file count of assets/, for list views.
@@ -2417,9 +2457,9 @@ class DataTable(Base):
     through db/table_store.py; the table's data rows and change log live in
     ``<data_dir>/tables/<id>/table.db`` (resolved only via
     ``ChatStorage.get_table_dir``). The store also enforces case-insensitive
-    title uniqueness per ``(owner_id, project_id, mode)`` exactly as for
-    :class:`Doc` (a plain unique index cannot, because the NULL
-    ``project_id`` case never collides in SQLite). The SQL table is
+    title uniqueness per ``(owner_id, project_id, autoproject_id, mode)``
+    exactly as for :class:`Doc` (a plain unique index cannot, because the
+    NULL ids case never collides in SQLite). The SQL table is
     ``data_tables`` because ``tables`` reads badly next to SQLAlchemy
     metadata.
     """
@@ -2454,8 +2494,7 @@ class DataTable(Base):
     )
 
     # Non-NULL = AutoProject table (deleted with the AutoProject); never set
-    # together with project_id (enforced in db/table_store.py). An
-    # AutoProject table is always "private".
+    # together with project_id (enforced in db/table_store.py).
     autoproject_id: Mapped[Optional[str]] = mapped_column(
         String(36),
         sa.ForeignKey("autoprojects.id", ondelete="CASCADE"),
@@ -2470,8 +2509,9 @@ class DataTable(Base):
     )
 
     # "private" | "public" (chat/tables/constants.py TABLE_MODES). Project
-    # tables copy the project's immutable ``public`` flag at creation; user
-    # tables (NULL project_id) are always "private".
+    # and AutoProject tables copy the immutable ``public`` flag of their
+    # project or AutoProject at creation; user tables (neither id) are
+    # always "private".
     mode: Mapped[str] = mapped_column(String(16), nullable=False)
 
     # Ordered column list (DB column ``schema``; the attribute is renamed so

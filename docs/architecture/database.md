@@ -207,10 +207,10 @@ The columns are on the class (`skill_id` = the shared skill, `user_id` = the rec
 - `docs.mode` is always `private` for a user doc (`doc_store.create_doc()` refuses a public one; migration `e1b7c4d9a2f6` flipped the leftovers); a project doc copies `projects.public`.
 - `docs.require_approval` (migration `a9c2e7f4b1d3`, default false) is the owner's switch that makes every model-initiated write an approval card (access rule 7 in `chat/docs/access.py`).
 - `doc_shares.user_id` NULL means everyone on the install; the partial unique index `ix_doc_shares_everyone` allows one such row per doc.
-- Title uniqueness (case-insensitive per owner, project and mode) is enforced in `db/doc_store.py`, not by an index.
+- Title uniqueness (case-insensitive per owner, project, AutoProject and mode) is enforced in `db/doc_store.py`, not by an index.
 - [Doc notes](doc-notes.md) (migration `7103d39f4efb`): the instructions text with its version, last editor and time, `memories_version` and the cached `memory_count` are `docs` columns, and `instructions` is deferred. `DocMemory` (`doc_memories`) cascades with the doc. `DocNoteSuggestion` (`doc_note_suggestions`, the `MemorySuggestionStatus` lifecycle) cascades with its reviewer, doc and conversation, and its two memory references are `SET NULL`. Writes go through `db/doc_store.py` (instructions), `db/doc_memory_store.py` (memories) and `db/doc_note_suggestion_store.py` ([suggestions](doc-notes-review.md#suggestion-store)).
 - **`docs` is altered in place, never rebuilt with batch mode**: a rebuild cascades away every row referencing it ([Batch Rebuilds](#batch-rebuilds)). Migration `7103d39f4efb` adds its plain columns with `op.add_column` and the `instructions_updated_by` key as an inline `ADD COLUMN ... REFERENCES` ([Inline Foreign Key Exclusion](#inline-foreign-key-exclusion)).
-- `ProjectDocSource` (`project_doc_sources`, migration `b4d7e2a9c6f1`) links a private project to a public project whose docs its conversations may read (composite PK `(project_id, source_project_id)`, both cascading with their project); see [Projects -- Project Access](projects.md#project-access-doc-sources).
+- `ProjectDocSource` (`project_doc_sources`, migration `b4d7e2a9c6f1`) links a private project to a public project whose docs its conversations may read (composite PK `(project_id, source_project_id)`, both cascading with their project), and `ProjectAutoProjectSource` (`project_autoproject_sources`, migration `f3a9d1c7e5b2`) likewise to a public AutoProject; see [Projects -- Project Access](projects.md#project-access-doc-sources).
 
 See [Quest Docs -- Tables](quest-docs.md#tables).
 
@@ -220,7 +220,7 @@ See [Quest Docs -- Tables](quest-docs.md#tables).
 
 ## AutoProject Models
 
-`AutoProject` (`autoprojects`), `AutoProjectRun` (`autoproject_runs`) and `AutoProjectBriefVersion` (`autoproject_brief_versions`) in `db/models.py` (Alembic migration `4b57cca1158c`, which also adds `conversations.autoproject_id` as an [inline foreign key](#inline-foreign-key-exclusion); `c5e8a1d3f7b2` adds `docs.autoproject_id` and `data_tables.autoproject_id` the same way, [AutoProjects -- Docs and Tables](autoprojects.md#docs-and-tables)) hold [AutoProjects](autoprojects.md): the brief and its versions, the counters, and one row per run tied one-to-one to its conversation. Everything cascades from the user, the AutoProject and the run's conversation; the workspace lives on disk under `AUTOPROJECTS_DIR`. See [AutoProjects -- Tables](autoprojects.md#tables).
+`AutoProject` (`autoprojects`), `AutoProjectRun` (`autoproject_runs`) and `AutoProjectBriefVersion` (`autoproject_brief_versions`) in `db/models.py` (Alembic migration `4b57cca1158c`, which also adds `conversations.autoproject_id` as an [inline foreign key](#inline-foreign-key-exclusion); `c5e8a1d3f7b2` adds `docs.autoproject_id` and `data_tables.autoproject_id` the same way, [AutoProjects -- Docs and Tables](autoprojects.md#docs-and-tables); `f3a9d1c7e5b2` adds the immutable `autoprojects.public`) hold [AutoProjects](autoprojects.md): the brief and its versions, the counters, and one row per run tied one-to-one to its conversation. Everything cascades from the user, the AutoProject and the run's conversation; the workspace lives on disk under `AUTOPROJECTS_DIR`. See [AutoProjects -- Tables](autoprojects.md#tables).
 
 ## UserSkillAutoload Model
 

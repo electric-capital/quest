@@ -148,6 +148,19 @@
   color: var(--text-muted);
 }
 
+/* A public AutoProject's note under the hint. */
+.autoproject-question-public {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.35rem;
+  margin-top: 0.3rem;
+}
+
+.autoproject-question-public svg {
+  flex-shrink: 0;
+  margin-top: 0.15rem;
+}
+
 /* "in the AutoProject" in the run panel's hint (AutoProjectQuestionMessage). */
 .autoproject-question-hint-link {
   color: var(--accent-text);

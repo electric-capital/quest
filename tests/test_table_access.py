@@ -43,6 +43,7 @@ from chat.tables.access import (
     write_note,
 )
 from chat.tables.constants import TABLE_MODES, table_not_found_message
+from tests.test_docs_access import AP, AP_CONTEXTS, AP_READ_CONTEXTS
 
 OWNER = 1
 RECIPIENT = 2
@@ -114,7 +115,7 @@ def SLACK_DENIED(reason):
 # ---------------------------------------------------------------------------
 
 # "private" rows are user tables (always private); "public" rows are tables
-# of the public project PROJECT (the only kind of public table).
+# of the public project PROJECT (those of a public AutoProject are below).
 TABLE_ROWS = {
     "private_unshared": _table("private"),
     "private_shared_read": _table("private", [(RECIPIENT, "read")]),
@@ -587,6 +588,56 @@ def test_doc_sources_ignored_in_public_conversations():
                        project_id=OTHER_PROJECT, sources={PROJECT}) == HIDDEN
 
 
+def _ap_table(mode="public", shares=(), **kwargs):
+    return {**_table(mode, shares, **kwargs), "autoproject_id": AP}
+
+
+@pytest.mark.parametrize("run_kind", [k for k in RUN_KINDS if k != "ui"])
+@pytest.mark.parametrize("context", AP_CONTEXTS)
+def test_public_autoproject_table_for_the_owner(context, run_kind):
+    """The contexts of the docs test: rows as for docs; the schema needs a
+    card in the AutoProject's own runs and is denied everywhere else."""
+    kwargs = {"is_public": False, "project_id": None, **AP_CONTEXTS[context]}
+
+    def access(table, **extra):
+        return resolve_table_access(
+            table, **{"user_id": OWNER, "run_kind": run_kind,
+                      "autoprojects_enabled": True, **kwargs, **extra},
+        )
+
+    if context not in AP_READ_CONTEXTS | {"own_run"}:
+        expected = H
+    elif run_kind in READ_ONLY_RUN_KINDS:
+        expected = READ_ONLY_COLUMNS[f"owner_{run_kind}"]
+    elif context != "own_run":
+        expected = RO(DENY_PUBLIC_TABLE_FROM_PRIVATE)
+    else:
+        expected = FREE_SLACK if run_kind == "slack" else FREE_PUB
+    assert access(_ap_table()) == expected
+    assert access(_ap_table(shares=[(RECIPIENT, "write")])) == expected
+    # A closed gate hides it, a recipient never reaches it from a
+    # conversation of their own, and a private one stays private.
+    assert access(_ap_table(), autoprojects_enabled=False) == H
+    if context != "own_run":
+        assert access(_ap_table(shares=[(None, "write")]), user_id=STRANGER) == H
+    if kwargs["is_public"] or kwargs["project_id"]:
+        assert access(_ap_table("private")) == H
+
+
+def test_public_autoproject_table_require_approval_and_ui():
+    def access(table, **kwargs):
+        return resolve_table_access(table, autoprojects_enabled=True, **{
+            "user_id": OWNER, "is_public": False, "project_id": None, **kwargs,
+        })
+
+    switched = _ap_table(require_approval=True)
+    assert access(switched, run_kind="top_level", **AP_CONTEXTS["own_run"]) == AR_REQ_AR
+    assert access(switched, run_kind="ui") == UI_OWNER
+    shared = _ap_table(shares=[(RECIPIENT, "write")])
+    assert access(shared, user_id=RECIPIENT, run_kind="ui") == UI_WRITER
+    assert access(_ap_table(), user_id=STRANGER, run_kind="ui") == H
+
+
 @pytest.mark.parametrize("project_id", [None, PROJECT, OTHER_PROJECT])
 def test_ui_sees_project_tables_regardless_of_project_id(project_id):
     table = _table("private", [(RECIPIENT, "read")], project_id=PROJECT)
@@ -756,7 +807,8 @@ def test_texts_are_pinned():
         "from that project's conversations or in the Quest UI. Here it is read-only."
     )
     assert DENY_PUBLIC_TABLE_FROM_PRIVATE == (
-        "Public tables are written only from public-project conversations."
+        "Public tables are written only from public conversations; from this "
+        "private one the table is read-only."
     )
     assert "Quest web UI" in DENY_SCHEMA_SLACK and "Ask the user" in DENY_SCHEMA_SLACK
     assert DENY_SCHEMA_UI_NOT_OWNER == "Only the table's owner can change its columns."

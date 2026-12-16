@@ -4,7 +4,7 @@
  * header, the New Doc modal's inherited-mode line).
  *
  * User docs are always private; a public doc exists only inside a public
- * project (it inherits the project's mode). Private is therefore the
+ * project or AutoProject (it inherits that mode). Private is therefore the
  * unremarkable default and carries no badge anywhere: only a public doc is
  * labelled, so its exposure to public conversations is never hidden.
  */

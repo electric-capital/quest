@@ -50,8 +50,8 @@ import { transcribeAudio } from '../api/client';
 import { ApiClientError } from '../api/request';
 import { extractFilesFromDataTransfer } from '../utils/directoryTraversal';
 import {
-  getKnownModels, getSelectableModels, getProviderForModel, formatModelPick, getModelInfo,
-  isModelAllowedFor,
+  getKnownModels, getSelectableModels, getProviderForModel, formatModelPick,
+  isModelDisallowedFor,
 } from '../constants/models';
 import type { ModelVisibility } from '../constants/models';
 import { getVisibleFlags, getFlagLabel } from '../constants/flags';
@@ -217,13 +217,16 @@ export interface ComposerProps {
   /**
    * The conversation lives in a PUBLIC project (internet-enabled sandbox,
    * no internal data -- see docs/architecture/public-projects.md). Set by
-   * ChatPanel from the fetched project's ``public`` flag. Drives two things:
-   * a persistent warning banner above the input reminding the user that
-   * anything they type may be sent to third-party websites, and hiding the
-   * Skill button (skills are internal data and the backend ignores
+   * ChatPanel from the fetched project's ``public`` flag, and by the
+   * AutoProjects composer for a public AutoProject. Drives the public model
+   * menu, a persistent warning banner above the input reminding the user
+   * that anything they type may be sent to third-party websites, and hiding
+   * the Skill button (skills are internal data and the backend ignores
    * skill_ids there anyway).
    */
   isPublicProject?: boolean;
+  /** What the public banner is about; 'AutoProject' from the AutoProjects composer. */
+  publicNoun?: 'project' | 'AutoProject';
   /**
    * Non-Slack read-only banner copy (cross-user subagent conversations).
    * When set, the read-only banner shows this text instead of the Slack
@@ -298,6 +301,7 @@ export function Composer({
   conversationFlags = [],
   slackThreadUrl = null,
   isPublicProject = false,
+  publicNoun = 'project',
   readOnlyNotice = null,
   onModelChange,
   hideFlags = false,
@@ -386,7 +390,7 @@ export function Composer({
   // the config fetch hasn't resolved yet -- treat as "all available".
   // Deprecated models and models the admin has not allowed for this
   // conversation's visibility (Settings > Model Selection: private vs
-  // public-project conversations) are excluded here (not offered for
+  // public conversations) are excluded here (not offered for
   // selection); a conversation already on one keeps it via ModelSelector's
   // current-selection fallback.
   const modelVisibility: ModelVisibility = isPublicProject ? 'public' : 'private';
@@ -400,9 +404,7 @@ export function Composer({
   // A known model the admin has unticked for this visibility cannot be sent
   // with (the server refuses the turn too); the menu keeps it visible with a
   // "(not allowed here)" suffix so the user can switch away.
-  const selectedModelInfo = getModelInfo(selectedModel);
-  const selectedModelDisallowed = selectedModelInfo !== undefined
-    && !isModelAllowedFor(selectedModelInfo, modelVisibility);
+  const selectedModelDisallowed = isModelDisallowedFor(selectedModel, modelVisibility);
   const queuedSkills = getQueuedSkillsForConversation(conversationId);
   const loadedSkills = getLoadedSkillsForConversation(conversationId);
 
@@ -649,14 +651,21 @@ export function Composer({
     }
   }, [conversationId, setQueuedSkillsForConversation]);
 
+  // The one condition for the Send button and for every other way to send
+  // (Enter, a Send pressed mid-dictation): nothing is sent, and the text
+  // stays, while it holds. An empty input can still be "sent" while
+  // recording: that stops the recording and sends the transcript.
+  const sendDisabled =
+    (!inputValue.trim() && pendingAttachments.length === 0 && !isRecording)
+    || inputDisabled
+    || isUploadingAttachments
+    || isTranscribing
+    || noModelsAvailable
+    || selectedModelDisallowed;
+
   // Handle send message
   const handleSendMessage = useCallback(() => {
-    if (
-      isStreaming
-      || isUploadingAttachments
-      || hasPendingWait
-      || expensiveResumeBlocked
-    ) return;
+    if (sendDisabled) return;
 
     // Send pressed mid-dictation: stop the recording now and send once the
     // transcript has been appended to the draft (effect below).
@@ -665,12 +674,9 @@ export function Composer({
       stopRecording();
       return;
     }
-    if (isTranscribing) return;
-    if (sendAfterTranscriptionRef.current) armSendAfterTranscription(false);
 
     const trimmedInput = inputValue.trim();
     const hasAttachments = pendingAttachments.length > 0;
-    if (!trimmedInput && !hasAttachments) return;
 
     // Optimistically clear composer text immediately; attachments are kept
     // queued until the upload completes so we can re-surface them on error.
@@ -773,16 +779,19 @@ export function Composer({
       .finally(() => {
         setIsUploadingAttachments(false);
       });
-  }, [inputValue, pendingAttachments, pendingFiles, isStreaming, isUploadingAttachments, hasPendingWait, expensiveResumeBlocked, isRecording, isTranscribing, stopRecording, armSendAfterTranscription, onSend, onAfterSend, selectedModel, selectedThinkingEffort, skipSendLocks, deferImageUpload, conversationId, isProviderLocked, lockConversationProvider, queuedSkills, markSkillsAsLoaded, isFirstMessage, selectedFlags, setPasteNotice, reportTextChange]);
+  }, [sendDisabled, inputValue, pendingAttachments, pendingFiles, isRecording, stopRecording, armSendAfterTranscription, onSend, onAfterSend, selectedModel, selectedThinkingEffort, skipSendLocks, deferImageUpload, conversationId, isProviderLocked, lockConversationProvider, queuedSkills, markSkillsAsLoaded, isFirstMessage, selectedFlags, setPasteNotice, reportTextChange]);
 
   // Complete a Send that was pressed mid-dictation. Runs once the recorder
   // is idle and the transcript request has resolved; by then the transcript
   // is in inputValue (React batches the recorder's idle transition with the
-  // transcribing flag, so this never fires between the two).
+  // transcribing flag, so this never fires between the two). Disarmed
+  // first: a send that is blocked now must not go out by itself later, when
+  // the user types or picks another model.
   useEffect(() => {
     if (!sendAfterTranscriptionRef.current || isRecording || isTranscribing) return;
+    armSendAfterTranscription(false);
     handleSendMessage();
-  }, [isRecording, isTranscribing, handleSendMessage]);
+  }, [isRecording, isTranscribing, armSendAfterTranscription, handleSendMessage]);
 
   // Handle keyboard input. On mobile, Enter inserts a newline (software
   // keyboards have no Shift+Enter; sending is the arrow button's job).
@@ -1094,26 +1103,20 @@ export function Composer({
     ? credentialedModels.filter((m) => m.provider === lockedProvider)
     : credentialedModels;
 
-  const sendDisabled =
-    (!inputValue.trim() && pendingAttachments.length === 0 && !isRecording)
-    || inputDisabled
-    || isUploadingAttachments
-    || isTranscribing
-    || noModelsAvailable
-    || selectedModelDisallowed;
-
   // Persistent public-project reminder above the input. Public conversations
   // run in an internet-enabled sandbox where the model may submit content to
   // arbitrary third-party websites, so the user must not paste anything
   // private or sensitive. Rendered on EVERY composer bound to a public
-  // project (desktop and mobile, every message -- not just the first).
+  // project or AutoProject (desktop and mobile, every message -- not just
+  // the first).
   const publicProjectBanner = isPublicProject ? (
     <div className="public-project-warning" role="note">
       <Globe size={14} className="public-project-warning-icon" aria-hidden="true" />
       <span>
-        <strong>Public project:</strong> this conversation has internet access, and anything
-        you write here may be sent to third-party websites. Do not include private or
-        sensitive information.
+        <strong>Public {publicNoun}:</strong>{' '}
+        {publicNoun === 'AutoProject' ? 'its updates have' : 'this conversation has'} internet
+        access, and anything you write here may be sent to third-party websites. Do not include
+        private or sensitive information.
       </span>
     </div>
   ) : null;

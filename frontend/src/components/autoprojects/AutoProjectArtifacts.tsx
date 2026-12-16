@@ -2,13 +2,15 @@ import { useId, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import './AutoProjectArtifacts.css'
 import './AutoProjectBriefControls.css'
-import type { AutoProject, Doc, TableListRow } from '../../api/types'
+import type { AutoProject, Doc, DocMode, TableListRow } from '../../api/types'
 import { useProjects } from '../../contexts/ProjectsContext'
 import { useDocs } from '../../hooks/useDocs'
 import { useTables } from '../../hooks/useTables'
+import { shouldShowDocModeBadge } from '../../utils/docMode'
 import { docViewerPath } from '../../utils/docsRoute'
 import { formatRelativeTimestamp } from '../../utils/formatters'
 import { tableViewerPath } from '../../utils/tablesRoute'
+import { DocModeBadge } from '../docs/DocModeBadge'
 import { NewDocModal } from '../docs/NewDocModal'
 import { NewTableDialog } from '../tables/NewTableDialog'
 
@@ -21,6 +23,7 @@ export interface AutoProjectArtifactRow {
   id: string
   title: string
   description: string
+  mode: DocMode
   updatedAt: string
   /** A table's row count; null for a doc. */
   rowCount: number | null
@@ -38,6 +41,7 @@ export function mergeAutoProjectArtifacts(docs: Doc[], tables: TableListRow[]): 
       id: doc.id,
       title: doc.title,
       description: doc.description,
+      mode: doc.mode,
       updatedAt: doc.updated_at,
       rowCount: null,
     })),
@@ -46,6 +50,7 @@ export function mergeAutoProjectArtifacts(docs: Doc[], tables: TableListRow[]): 
       id: table.id,
       title: table.title,
       description: table.description,
+      mode: table.mode,
       updatedAt: table.updated_at,
       rowCount: table.row_count,
     })),
@@ -99,8 +104,9 @@ function TableIcon() {
  *
  * The two lists are useDocs / useTables over the AutoProject stream, so they
  * follow `doc_list_changed` / `table_list_changed` (a run creating or
- * writing one moves it to the top). An archived AutoProject keeps the list
- * and loses the two buttons.
+ * writing one moves it to the top). They take the AutoProject's mode: those
+ * of a public one carry the public badge, and the two dialogs say so. An
+ * archived AutoProject keeps the list and loses the two buttons.
  */
 export function AutoProjectArtifacts({ autoproject }: { autoproject: AutoProject }) {
   const headingId = useId()
@@ -114,7 +120,7 @@ export function AutoProjectArtifacts({ autoproject }: { autoproject: AutoProject
   const [newDocOpen, setNewDocOpen] = useState(false)
   const [newTableOpen, setNewTableOpen] = useState(false)
 
-  const location = { id: autoproject.id, title: autoproject.title }
+  const location = { id: autoproject.id, title: autoproject.title, public: autoproject.public }
   const loading = docs.loading || tables.loading
   const error = docs.error || tables.error
   const hasMore = docs.hasMore || tables.hasMore
@@ -139,6 +145,7 @@ export function AutoProjectArtifacts({ autoproject }: { autoproject: AutoProject
                 <span className="autoproject-artifact-title">{row.title}</span>
                 {row.description && <span className="autoproject-artifact-description">{row.description}</span>}
               </span>
+              {shouldShowDocModeBadge(row.mode) && <DocModeBadge mode={row.mode} size="sm" noun={row.kind} />}
               <span className="autoproject-artifact-meta">
                 {row.kind === 'doc'
                   ? 'Doc'

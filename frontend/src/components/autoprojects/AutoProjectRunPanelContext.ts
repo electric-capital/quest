@@ -11,6 +11,7 @@ import type { AutoProjectQuestion } from '../../api/types'
  */
 export interface AutoProjectRunPanelContextValue {
   autoprojectId: string
+  isPublic: boolean
   questions: AutoProjectQuestion[]
 }
 

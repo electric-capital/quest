@@ -74,9 +74,13 @@ describe('tableShareDialogNotes', () => {
     ]);
   });
 
-  it('explains an AutoProject table (always private, UI-only for recipients)', () => {
+  it('explains an AutoProject table (UI-only for recipients)', () => {
     expect(tableShareDialogNotes(table({ autoproject_id: 'ap1', mode: 'private' }))).toEqual([
       APPROVAL,
+      AUTOPROJECT_TABLE,
+      HISTORY_AND_COLUMNS,
+    ]);
+    expect(tableShareDialogNotes(table({ autoproject_id: 'ap1', mode: 'public' }))).toEqual([
       AUTOPROJECT_TABLE,
       HISTORY_AND_COLUMNS,
     ]);

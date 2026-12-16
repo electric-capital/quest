@@ -571,7 +571,7 @@ def _autoproject_to_dict(autoproject: AutoProject) -> dict:
 
     Shape::
 
-        {"id", "user_id", "folder_id", "title", "title_is_default",
+        {"id", "user_id", "folder_id", "title", "title_is_default", "public",
          "brief", "brief_version", "brief_updated_at", "model",
          "thinking_effort", "archived", "next_run_seq", "event_seq",
          "unread_seq", "read_seq", "created_at", "updated_at",
@@ -584,6 +584,7 @@ def _autoproject_to_dict(autoproject: AutoProject) -> dict:
         "folder_id": autoproject.folder_id,
         "title": autoproject.title,
         "title_is_default": bool(autoproject.title_is_default),
+        "public": bool(autoproject.public),
         "brief": autoproject.brief,
         "brief_version": autoproject.brief_version,
         "brief_updated_at": _iso(autoproject.brief_updated_at),
@@ -765,6 +766,7 @@ async def create_autoproject(
     thinking_effort: Optional[str] = None,
     folder_id: Optional[str] = None,
     autoproject_id: Optional[str] = None,
+    public: bool = False,
 ) -> dict:
     """Create an AutoProject.
 
@@ -780,6 +782,7 @@ async def create_autoproject(
             ``user_id``; None = root).
         autoproject_id: Optional pre-generated id (lets a service lay out the AutoProject
             directory first); a uuid4 when omitted.
+        public: Public mode. Immutable: no other function writes it.
 
     Returns:
         The AutoProject dict.
@@ -808,6 +811,7 @@ async def create_autoproject(
             folder_id=clean_folder_id,
             title=clean_title,
             title_is_default=bool(title_is_default),
+            public=bool(public),
             model=clean_model,
             thinking_effort=clean_effort,
             created_at=now,

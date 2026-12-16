@@ -19,6 +19,7 @@ import type { AutoProjectRunsView } from '../../hooks/useAutoProjectRuns'
 import { useAutoProjectUnread } from '../../hooks/useAutoProjectUnread'
 import { useGlobalRealtimeSync } from '../../hooks/useRealtimeSync'
 import { stopAutoProjectRun, autoprojectRunStartErrorMessage, AutoProjectRunStartError } from '../../services/autoprojectRuns'
+import { getAutoProjectDraft, setAutoProjectDraft } from '../../store/autoprojectDrafts'
 import { errorMessage } from '../../utils/errorMessage'
 import { DocConfirmDialog } from '../docs/DocConfirmDialog'
 import { UploadProgress, type UploadStatus } from '../UploadProgress'
@@ -150,6 +151,10 @@ function newestElement(section: HTMLElement | null, order: AutoProjectUpdatesOrd
  * returned AutoProject goes to `onAutoProjectDetail`). A refused PATCH (e.g. 400
  * `model_not_allowed`) is only logged: the run still uses the composer's
  * pick, and the send path reports a model it refuses.
+ *
+ * A public AutoProject's composer is in its public state (the warning banner
+ * makes the dock taller, hence the `is-public` class), also while it answers
+ * a question.
  */
 export function AutoProjectMainColumn({
   autoprojectId,
@@ -591,6 +596,9 @@ export function AutoProjectMainColumn({
         setPendingStart((p) => (p && p.key === key ? null : p))
         setNotice(autoprojectRunStartErrorMessage(err))
         restoreSkills(submission.skillIds)
+        // Send cleared the kept draft, and the composer mounts again (from that
+        // draft) once the pending start is gone. A text typed since then wins.
+        if (!getAutoProjectDraft(draftKey)) setAutoProjectDraft(draftKey, submission.text)
         // Someone else's start won the race: show that run.
         if (err instanceof AutoProjectRunStartError && err.reason === 'autoproject_run_active') void refresh()
       } finally {
@@ -598,7 +606,7 @@ export function AutoProjectMainColumn({
         setUploadStatus(null)
       }
     },
-    [autoprojectId, refresh, restoreSkills],
+    [autoprojectId, draftKey, refresh, restoreSkills],
   )
 
   const answer = useCallback(
@@ -795,7 +803,7 @@ export function AutoProjectMainColumn({
     : undefined
 
   return (
-    <div className="autoproject-page-main">
+    <div className={`autoproject-page-main${autoproject.public ? ' is-public' : ''}`}>
       <AutoProjectHeader autoproject={autoproject} onAutoProjectDetail={onAutoProjectDetail} jump={jump} />
       {pageNotice}
       <div className="autoproject-page-scroller" ref={scrollerRef}>
@@ -806,6 +814,7 @@ export function AutoProjectMainColumn({
             <AutoProjectUpdates
               ref={updatesRef}
               autoprojectId={autoprojectId}
+              isPublic={autoproject.public}
               archived={autoproject.archived}
               runs={runs}
               pendingStart={pendingVisible ? pendingStart : null}
@@ -872,7 +881,7 @@ export function AutoProjectMainColumn({
                 />
               ) : (
                 <div
-                  className={`autoproject-floating-composer-shell${composer.label ? ' has-banner' : ''}`}
+                  className={`autoproject-floating-composer-shell${composer.label || autoproject.public ? ' has-banner' : ''}${composer.label ? ' is-answering' : ''}`}
                 >
                   {composer.label && (
                     <div className="autoproject-composer-label">
@@ -893,6 +902,7 @@ export function AutoProjectMainColumn({
                   <AutoProjectComposer
                     draftKey={draftKey}
                     onSubmit={handleSubmit}
+                    isPublic={autoproject.public}
                     busy={composer.busy}
                     disabled={composer.disabled}
                     onStop={composer.disabled && stopConversationId ? handleComposerStop : undefined}

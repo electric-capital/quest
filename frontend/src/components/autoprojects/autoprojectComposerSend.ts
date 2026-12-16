@@ -31,8 +31,10 @@ import {
 export interface AutoProjectComposerSubmission {
   /** The prompt, trimmed (may be empty when only images were queued). */
   text: string;
-  /** The picked model (null = the AutoProject's default). */
+  /** The model the composer showed (null = the AutoProject's default). */
   model: string | null;
+  /** The user picked `model` in the selector; false for a seeded one. */
+  modelPicked: boolean;
   /** The thinking level picked with the model (null = the model's default). */
   thinkingEffort: string | null;
   /** Queued skills to load into the run. */

@@ -59,7 +59,8 @@ FEATURE_USER_SUBAGENTS = "user_subagents"
 FEATURE_VOICE_INPUT = "voice_input"
 
 # Browser for public projects (see docs/architecture/public-browser.md):
-# conversations in public projects get the browser_* tools, which drive a
+# conversations in public projects and runs of public AutoProjects (which
+# need the AutoProjects gate too) get the browser_* tools, which drive a
 # headless Chromium in a long-lived container per conversation with the
 # public sandbox's network posture (internet only, no internal access, no
 # credential). Needs podman and the quest-browser-sidecar image (built by
@@ -153,7 +154,8 @@ FEATURE_LABELS: dict[str, dict[str, str]] = {
     FEATURE_BROWSER: {
         "label": "Browser in public projects",
         "description": (
-            "Gives conversations in public projects a real headless web "
+            "Gives conversations in public projects, and updates in public "
+            "AutoProjects, a real headless web "
             "browser (browser_* tools): one Chromium container per "
             "conversation that keeps its tabs and logins between tool "
             "calls, with the public sandbox's network rules (public "
@@ -200,7 +202,7 @@ def dreaming_enabled_for(user_email: str) -> bool:
 
 
 def browser_enabled_for(user_email: str) -> bool:
-    """Whether the public-project browser is on for this user.
+    """Whether the browser of public conversations is on for this user.
 
     Convenience wrapper over :func:`is_feature_enabled_for_user` for the
     browser enforcement points (the browser tool handlers and the public

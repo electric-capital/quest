@@ -338,11 +338,12 @@
   border-color: rgb(var(--accent-rgb) / 0.55);
 }
 
-/* Answering a pending question: the question header and composer share one
-   unified floating card (overflow stays visible so the upward model menu is
-   never clipped). */
+/* With something above the input (the header of a question being answered, a
+   public AutoProject's warning) it shares one unified floating card with the
+   composer, so the page never shows through between them (overflow stays
+   visible so the upward model menu is never clipped). */
 .autoproject-floating-composer-shell.has-banner {
-  border: 1px solid rgb(var(--accent-rgb) / 0.45);
+  border: 1px solid var(--border-strong);
   border-radius: 22px;
   background-color: var(--surface-overlay);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.28);
@@ -350,6 +351,14 @@
 }
 
 .autoproject-floating-composer-shell.has-banner:focus-within {
+  border-color: rgb(var(--accent-rgb) / 0.55);
+}
+
+.autoproject-floating-composer-shell.is-answering {
+  border-color: rgb(var(--accent-rgb) / 0.45);
+}
+
+.autoproject-floating-composer-shell.is-answering:focus-within {
   border-color: rgb(var(--accent-rgb) / 0.72);
 }
 
@@ -358,6 +367,23 @@
   border-radius: 0 0 21px 21px;
   background-color: transparent;
   box-shadow: none;
+}
+
+/* A public AutoProject's warning banner (ChatPanel.css), inset in the card
+   above the input. */
+.autoproject-floating-composer-shell .composer > .public-project-warning {
+  width: auto;
+  max-width: none;
+  margin: 0.5rem 0.75rem 0;
+}
+
+/* The banner makes the dock taller: more room under the last card. */
+.autoproject-page-main.is-public .autoproject-page-scroller {
+  scroll-padding-bottom: 14rem;
+}
+
+.autoproject-page-main.is-public .autoproject-page-column {
+  padding-bottom: 14rem;
 }
 
 .autoproject-composer-notice,
@@ -457,6 +483,16 @@
     gap: 0.875rem;
     max-width: none;
     padding: 1rem 16px calc(9.5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* The banner wraps to about five lines here, under a question's header of
+     up to three. */
+  .autoproject-page-main.is-public .autoproject-page-scroller {
+    scroll-padding-bottom: calc(18rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .autoproject-page-main.is-public .autoproject-page-column {
+    padding-bottom: calc(19rem + env(safe-area-inset-bottom, 0px));
   }
 
   .autoproject-floating-dock {

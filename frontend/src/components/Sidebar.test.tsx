@@ -137,7 +137,7 @@ function serveTables() {
 }
 
 const AP_ROW: AutoProjectListRow = {
-  id: 'ap1', title: 'Market study', folder_id: null, archived: false, last_activity_at: '2026-11-10T10:00:00',
+  id: 'ap1', title: 'Market study', public: false, folder_id: null, archived: false, last_activity_at: '2026-11-10T10:00:00',
   active_run: null, unread: false, event_seq: 1, unread_seq: 0, read_seq: 0,
 };
 

@@ -818,7 +818,8 @@
 }
 
 /* Public-project badges (globe): shown next to the project name in the
-   projects list row and as a labeled chip in the drill-down header. */
+   projects list row (and on a public AutoProject's row) and as a labeled
+   chip in the drill-down header. */
 .project-public-badge {
   flex-shrink: 0;
   opacity: 0.65;

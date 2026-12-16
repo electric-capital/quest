@@ -88,9 +88,9 @@ function resolveDefaultsFromSession(
 
 export interface ConversationModelsContextValue {
   // Per-user "last-used" default conversation pick, one per conversation
-  // visibility: `private` (users.settings.default_model -- everything outside
-  // a public project) and `public` (users.settings.public_default_model --
-  // public-project conversations, whose admin allow-list differs), each with
+  // visibility: `private` (users.settings.default_model) and `public`
+  // (users.settings.public_default_model -- conversations of public projects
+  // and public AutoProjects, whose admin allow-list differs), each with
   // the thinking level it was last sent at. Sourced ONLY from a fresh GET /me
   // fetch (no localStorage); each falls back to the best model offerable for
   // its visibility (resolveFallbackModel). Re-read on every new-composer

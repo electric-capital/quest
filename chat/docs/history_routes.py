@@ -203,7 +203,7 @@ async def copy_doc_revision(
 ):
     """Copy a revision into a NEW private user doc owned by the caller
     (editors only -- 403 ``forbidden`` for a read-only viewer; also from a
-    project or public-project doc).
+    project, AutoProject or public doc).
 
     Body ``{"title"?: str}``: default ``"<title> (copy)"``, ``"(copy 2)"``,
     ... on collision; an explicit title that is taken is 409

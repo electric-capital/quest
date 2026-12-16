@@ -145,14 +145,14 @@ def get_sub_agent_turn_limits(model: str) -> tuple[int, int]:
 
 _SCRIPT_RUNNER_IMAGE_BASE = "quest-script-runner"  # Podman image base name
 
-# Public-project sandbox image: a SEPARATE image (its own build target of
+# Public sandbox image: a SEPARATE image (its own build target of
 # Dockerfile.script-runner on the shared base stage, with its own entrypoint)
 # rather than a mode switch on the restricted image, so the tooling inside
 # each can diverge independently. The public entrypoint opens internet
 # egress but blocks RFC1918 / link-local destinations and never runs the
 # loopback proxy bridge.
 _PUBLIC_SCRIPT_RUNNER_IMAGE_BASE = "quest-script-runner-public"
-# The browser sidecar for public-project conversations (one long-lived
+# The browser sidecar for public conversations (one long-lived
 # headless Chromium container per conversation, chat/browser_sessions.py):
 # the public profile's network posture, built from Dockerfile.browser-sidecar.
 _BROWSER_SIDECAR_IMAGE_BASE = "quest-browser-sidecar"
@@ -169,7 +169,7 @@ def get_script_runner_image() -> str:
 
 
 def get_public_script_runner_image() -> str:
-    """Return the internet-enabled public-project sandbox image name.
+    """Return the internet-enabled public sandbox image name.
 
     Returns ``quest-script-runner-public-<mode>``; the ``public`` target of
     ``Dockerfile.script-runner``.
@@ -179,7 +179,7 @@ def get_public_script_runner_image() -> str:
 
 
 def get_browser_sidecar_image() -> str:
-    """Return the public-project browser sidecar image name.
+    """Return the browser sidecar image name.
 
     Returns ``quest-browser-sidecar-<mode>``; built from
     ``Dockerfile.browser-sidecar``.

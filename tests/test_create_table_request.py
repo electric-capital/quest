@@ -295,15 +295,15 @@ class TestPrecard:
         import chat.action_request_types.table_precard as table_precard
 
         async def private(*_a, **_k):
-            return False
+            return False, None
 
         async def public(*_a, **_k):
-            return True
+            return True, None
 
-        monkeypatch.setattr(table_precard, "project_is_public", private)
+        monkeypatch.setattr(table_precard, "proposal_context", private)
         caller = convo(env, project=env.public_project, public=True)
         assert refusal(caller, params(target="project")).startswith("mode_mismatch: ")
-        monkeypatch.setattr(table_precard, "project_is_public", public)
+        monkeypatch.setattr(table_precard, "proposal_context", public)
         caller = convo(env, project=env.private_project)
         assert refusal(caller, params(target="project")).startswith("mode_mismatch: ")
 
@@ -396,9 +396,9 @@ class TestExecute:
         import chat.action_request_types.table_precard as table_precard
 
         async def private(*_a, **_k):
-            return False
+            return False, None
 
-        monkeypatch.setattr(table_precard, "project_is_public", private)
+        monkeypatch.setattr(table_precard, "proposal_context", private)
         caller = convo(env, project=env.public_project)
         with pytest.raises(RuntimeError) as exc:
             execute(handler().validate_params(params(target="project")), caller)
@@ -594,7 +594,7 @@ class TestPreviewAndLabels:
             "return_final_response",
             WAIT_FOR_HANDLES_KEY,
             REQUEST_SERVICE_CONNECTION_KEY,
-            # An AutoProject run is never public; defense in depth.
+            # These pass in a public AutoProject's run (public_loop_tool_blocked).
             COMPLETE_AUTOPROJECT_RUN_KEY,
             COMPLETE_AUTOPROJECT_RUN_VIA_TOOL_CALL_KEY,
             ASK_AUTOPROJECT_QUESTION_KEY,
@@ -704,7 +704,7 @@ class TestEndToEnd:
         ))
         assert json.loads(_arm(caller, params())) == {"error": (
             "Invalid parameters: invalid_args: User tables are always private and "
-            "cannot be created from a public-project conversation; use target "
+            "cannot be created from a public conversation; use target "
             "'project' to create a public table of this project."
         )}
         with pytest.raises(SuspendForActionRequest) as suspended:

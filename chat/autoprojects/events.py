@@ -6,8 +6,8 @@ archived list re-fetch) and ``autoproject_changed {autoproject_id, event_seq,
 brief_version, active_run}`` (an open AutoProject page re-fetches its newest
 updates, and its brief when ``brief_version`` moved).
 
-Audience: the AutoProject's owner only (AutoProjects are private: another
-user's AutoProject reads as missing).
+Audience: the AutoProject's owner only (a public AutoProject has no other
+reader either: another user's AutoProject reads as missing).
 
 Who publishes what:
 

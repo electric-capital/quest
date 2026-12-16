@@ -47,6 +47,7 @@ from chat.gemini_api.usage import UsageAccumulator
 from chat.llm.run_profiles import (
     AUTOPROJECT_PROFILE,
     INFERENCE_API_PROFILE,
+    PUBLIC_AUTOPROJECT_PROFILE,
     PUBLIC_PROFILE,
     PUBLIC_ROUTINE_PROFILE,
     ROUTINE_PROFILE,
@@ -160,6 +161,7 @@ class TestRunProfileResolutionAndTiers:
         assert resolve_run_profile() is WEB_PROFILE
         assert resolve_run_profile(is_public=True) is PUBLIC_PROFILE
         assert resolve_run_profile(is_public=True, is_routine=True) is PUBLIC_ROUTINE_PROFILE
+        assert resolve_run_profile(is_public=True, is_autoproject=True) is PUBLIC_AUTOPROJECT_PROFILE
         assert resolve_run_profile(origin="slack") is SLACK_PROFILE
         assert resolve_run_profile(is_routine=True) is ROUTINE_PROFILE
         assert resolve_run_profile(is_autoproject=True) is AUTOPROJECT_PROFILE
@@ -189,6 +191,10 @@ def _build_prompt_for_kind(kind: str) -> str | None:
         return get_public_project_system_prompt(
             is_routine=True, browser_enabled=True, project_db_enabled=True,
         )
+    if kind == "public_autoproject":
+        return get_public_project_system_prompt(
+            browser_enabled=True, autoproject_context="## AutoProject\n\nctx",
+        )
     if kind == "slack":
         return get_system_prompt("k", connected_services=None, has_project=True, is_slack=True)
     if kind == "routine":
@@ -210,6 +216,7 @@ RUN_KIND_CONFIGS = [
     ("web", WEB_PROFILE, {"project_id": "p1"}, {"project_id": "p1"}),
     ("public", PUBLIC_PROFILE, {"project_id": "p1", "is_public": True}, {"project_id": "p1", "is_public": True}),
     ("public_routine", PUBLIC_ROUTINE_PROFILE, {"project_id": "p1", "is_public": True, "is_routine": True}, {"project_id": "p1", "is_public": True, "routine_id": "r1"}),
+    ("public_autoproject", PUBLIC_AUTOPROJECT_PROFILE, {"autoproject_id": "ap1", "autoproject_run_id": "run1", "is_public": True}, {"origin": "autoproject", "autoproject_id": "ap1", "autoproject_run_id": "run1", "is_public": True}),
     ("slack", SLACK_PROFILE, {"project_id": "p1", "is_slack": True}, {"origin": "slack", "is_slack_origin": True, "project_id": "p1"}),
     ("routine", ROUTINE_PROFILE, {"project_id": "p1", "is_routine": True}, {"project_id": "p1", "routine_id": "r1"}),
     ("autoproject", AUTOPROJECT_PROFILE, {"autoproject_id": "ap1", "autoproject_run_id": "run1"}, {"origin": "autoproject", "autoproject_id": "ap1", "autoproject_run_id": "run1"}),

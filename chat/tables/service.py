@@ -104,6 +104,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional, Sequence
 
 from chat import artifact_access
+from chat.artifact_access import ArtifactSources
 from chat.storage import ChatStorage
 from chat.tables import filters, revert, schema_ops, storage
 from chat.tables.access import (
@@ -169,7 +170,7 @@ ROW_OPS = ("insert", "update", "upsert", "delete")
 # = this conversation's project tables (from a standalone conversation:
 # the tables of all of the user's own projects, read-only), ``public`` =
 # the public tables readable from here (a private project's doc sources;
-# a public conversation's own project), ``autoproject`` = this run's
+# a public conversation's own project or AutoProject), ``autoproject`` = this run's
 # AutoProject tables (from a private standalone conversation outside a run:
 # the tables of all of the user's own AutoProjects, read-only), ``all`` =
 # everything visible.
@@ -359,22 +360,26 @@ def _has_doc_sources(caller: Caller) -> bool:
     )
 
 
-async def _doc_sources(caller: Caller) -> frozenset[str]:
-    """The public projects whose public tables this caller's project may
-    read (``project_doc_sources``, "Project Access"); empty for every
+async def _doc_sources(caller: Caller) -> ArtifactSources:
+    """The public projects and AutoProjects whose public tables this
+    caller's project may read (``project_doc_sources`` /
+    ``project_autoproject_sources``, "Project Access"); empty for every
     caller that is not a private project conversation."""
     if not _has_doc_sources(caller):
-        return frozenset()
+        return ArtifactSources()
     from db import project_store
-    return frozenset(await project_store.list_doc_source_project_ids(caller.project_id))
+    return ArtifactSources(
+        frozenset(await project_store.list_doc_source_project_ids(caller.project_id)),
+        frozenset(await project_store.list_doc_source_autoproject_ids(caller.project_id)),
+    )
 
 
 def _reaches_own_projects(caller: Caller) -> bool:
     """Whether this caller is a standalone conversation, which reads the
     tables of all of the user's own projects and AutoProjects (docs access
     rule 2): no project, not public and not the UI (a script launched from
-    a standalone conversation carries no project and counts; an AutoProject
-    run is a standalone conversation)."""
+    a standalone conversation carries no project and counts; a private
+    AutoProject's run is a standalone conversation)."""
     return bool(
         caller.project_id is None
         and not caller.is_public
@@ -383,7 +388,7 @@ def _reaches_own_projects(caller: Caller) -> bool:
 
 
 def resolve(
-    caller: Caller, table: dict, doc_source_project_ids: frozenset[str] = frozenset(),
+    caller: Caller, table: dict, sources: ArtifactSources = ArtifactSources(),
 ) -> TableAccess:
     """``resolve_table_access`` for this caller (``table`` with shares)."""
     return resolve_table_access(
@@ -392,7 +397,8 @@ def resolve(
         is_public=caller.is_public,
         project_id=caller.project_id,
         run_kind=caller.run_kind,
-        doc_source_project_ids=doc_source_project_ids,
+        doc_source_project_ids=sources.project_ids,
+        doc_source_autoproject_ids=sources.autoproject_ids,
         autoproject_id=caller.autoproject_id,
         autoprojects_enabled=artifact_access.autoprojects_open(caller.user, table),
     )
@@ -592,9 +598,11 @@ async def list_visible_tables(
     user tables are always private), this conversation's project tables
     (from a standalone conversation: the tables of all of the user's own
     projects, read-only), and the public tables of the doc-source projects
-    (a private project conversation), and AutoProject tables (scope
-    ``autoproject``: the run's own AutoProject in a run, all of the user's
-    AutoProjects from another standalone conversation; ``all`` has both).
+    and AutoProjects (a private project conversation), and AutoProject
+    tables (scope ``autoproject``: the run's own AutoProject in a run, all
+    of the user's AutoProjects from another standalone conversation;
+    ``all`` has both). A run of a public AutoProject lists its own
+    AutoProject's tables only.
     Each candidate goes through the access rule; pages
     through the store's keyset cursor so hidden rows never eat into
     ``limit``. Payload shaping and limit clamping are the tool's job.
@@ -611,9 +619,11 @@ async def list_visible_tables(
         scope in ("project", "all") or (scope == "public" and caller.is_public)
     )
     include_own_projects = scope in ("project", "all") and _reaches_own_projects(caller)
-    sources = await _doc_sources(caller) if scope in ("public", "all") else frozenset()
+    sources = await _doc_sources(caller) if scope in ("public", "all") else ArtifactSources()
     in_run = bool(caller.autoproject_id) and caller.run_kind != "ui"
-    include_autoproject = in_run and scope in ("autoproject", "all")
+    include_autoproject = in_run and (
+        scope in ("autoproject", "all") or (scope == "public" and caller.is_public)
+    )
     include_own_autoprojects = _reaches_own_projects(caller) and (
         scope == "all" or (scope == "autoproject" and not in_run)
     )
@@ -632,7 +642,8 @@ async def list_visible_tables(
             include_user_tables=include_user,
             include_project_tables=include_project,
             include_owned_project_tables=include_own_projects,
-            source_project_ids=sources,
+            source_project_ids=sources.project_ids,
+            source_autoproject_ids=sources.autoproject_ids,
             autoproject_id=caller.autoproject_id,
             include_autoproject_tables=include_autoproject,
             include_owned_autoproject_tables=include_own_autoprojects,
@@ -1391,11 +1402,11 @@ async def create_table(
     table that the project exists and belongs to the owner (for an
     AutoProject table, ``autoproject_id``, never together with
     ``project_id``, that the AutoProject does). The owner is
-    ``owner_id`` or the caller. Mode: ``private`` for a user or AutoProject
-    table, the
-    project's ``public`` flag for a project table; a conversation caller
-    (anything but ``ui``) must be in that same mode (``mode_mismatch``, the
-    taint rule: a private conversation never creates a public table).
+    ``owner_id`` or the caller. Mode: ``private`` for a user table, the
+    ``public`` flag of the project or AutoProject for its tables; a
+    conversation caller (anything but ``ui``) must be in that same mode
+    (``mode_mismatch``, the taint rule: a private conversation never creates
+    a public table).
 
     Order (the docs order): lay out the directory under a fresh id, then
     insert the row (a crash in between leaves an invisible orphan
@@ -1430,13 +1441,14 @@ async def create_table(
         from config import feature_gates
         from db import autoproject_store
 
-        gate_open = feature_gates.autoprojects_enabled_for(
-            (caller.user or {}).get("email") or "",
-        )
-        if not gate_open or await autoproject_store.get_autoproject(owner, autoproject_id) is None:
+        autoproject = None
+        if feature_gates.autoprojects_enabled_for((caller.user or {}).get("email") or ""):
+            autoproject = await autoproject_store.get_autoproject(owner, autoproject_id)
+        if autoproject is None:
             raise TableError(
                 "autoproject_not_found", autoproject_not_found_message(autoproject_id),
             )
+        mode = "public" if autoproject["public"] else "private"
     if project_id is not None:
         from db import project_store
 

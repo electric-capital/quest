@@ -17,6 +17,7 @@ from chat.gemini_api.constants import (
 from chat.llm.run_profiles import (
     INFERENCE_API_PROFILE,
     PUBLIC_PROFILE,
+    PUBLIC_AUTOPROJECT_PROFILE,
     PUBLIC_ROUTINE_PROFILE,
     SUB_AGENT_PROFILE,
     USER_SUBAGENT_PROFILE,
@@ -26,10 +27,12 @@ from chat.llm.tool_registry import TOOL_REGISTRY
 from chat.llm.tool_schemas import (
     AUTOPROJECT_RUN_EXCLUDED_TOOLS,
     AUTOPROJECT_RUN_FILE_TOOL_SPECS,
+    PUBLIC_AUTOPROJECT_RUN_TOOL_SPECS,
     TOOL_CALL_REGISTRY,
     format_tool_call_doc,
     tool_is_advertised,
 )
+from chat.autoprojects.constants import AUTOPROJECTS_SERVICE_KEY
 from chat.system_skills import build_system_skills_enumeration
 from chat.browser_sessions import BROWSER_SERVICE_KEY
 from chat.project_db import PROJECT_DB_SERVICE_KEY
@@ -73,14 +76,18 @@ def _table_write_tool_names() -> frozenset[str]:
     return _table_tool_names() & TOOL_REGISTRY.mutating_tool_call_tools()
 
 
-# Public-project prompt paragraph shown while Quest Docs is enabled for the
+# Public prompt paragraph shown while Quest Docs is enabled for the
 # user. The public prompt carries no skills, so this replaces
 # system:quest_docs there; the tool descriptions carry the details. Must not
 # name internal-only tools or skills (tests/test_public_projects.py).
-_PUBLIC_DOCS_SECTION = """
-**Quest Docs:** Docs are persistent markdown documents kept inside Quest; they outlive this conversation and later conversations can find them again. This conversation sees only PUBLIC docs, which live only in public projects: it sees this project's docs and creates docs only in this project. User docs are always private, so always create with `create_doc(target="project")` (`target="user"` is refused here); no doc's mode can be switched. Find docs with `list_docs` / `search_docs`, read them with `read_doc` (required before `edit_doc`), change one with `edit_doc` (exact string replacement) or `append_to_doc`, and embed a workspace image with `add_doc_image`. Every doc keeps a built-in version history (the user can compare, restore or copy earlier versions in the Quest UI), so by default revise an existing doc in place with `edit_doc` / `append_to_doc` rather than creating a "v2" or revised copy with `create_doc`; create a separate doc only when the user asks for one.
+_PUBLIC_DOCS_USAGE = """Find docs with `list_docs` / `search_docs`, read them with `read_doc` (required before `edit_doc`), change one with `edit_doc` (exact string replacement) or `append_to_doc`, and embed a workspace image with `add_doc_image`. Every doc keeps a built-in version history (the user can compare, restore or copy earlier versions in the Quest UI), so by default revise an existing doc in place with `edit_doc` / `append_to_doc` rather than creating a "v2" or revised copy with `create_doc`; create a separate doc only when the user asks for one.
 Public docs the user owns or was given write access to are written directly, with no approval step, unless the owner switched on "Require approval for agent writes": then the write tool refuses with `approval_required` and a `suggested_request`, which you forward unchanged as `create_action_request(request_type="write_doc", ...)` so the user can approve the change on a card. Use a doc for content meant to last (notes, reports, running logs appended under a dated heading) and the workspace for scratch files.
 """
+_PUBLIC_DOCS_SECTION = """
+**Quest Docs:** Docs are persistent markdown documents kept inside Quest; they outlive this conversation and later conversations can find them again. This conversation sees only PUBLIC docs, and of those only this project's; it creates docs only in this project. User docs are always private, so always create with `create_doc(target="project")` (`target="user"` is refused here); no doc's mode can be switched. """ + _PUBLIC_DOCS_USAGE
+# The same paragraph in a public AutoProject's run.
+_PUBLIC_AUTOPROJECT_DOCS_SECTION = """
+**Quest Docs:** Docs are persistent markdown documents kept inside Quest; they outlive this run, and later runs of this AutoProject can find them again. This run sees only PUBLIC docs, and of those only this AutoProject's (scope `autoproject`). Always create with `create_doc(target="autoproject")` (`target="user"` and `target="project"` are refused here); no doc's mode can be switched. """ + _PUBLIC_DOCS_USAGE
 
 
 # The notes line closing the public Quest Docs paragraph while the Quest Doc
@@ -120,14 +127,53 @@ def _public_doc_notes_line(is_routine: bool) -> str:
     return _PUBLIC_DOC_NOTES_SENTENCE + tail + "\n"
 
 
-# Public-project prompt paragraph shown while Quest Tables is enabled for
+# Public prompt paragraph shown while Quest Tables is enabled for
 # the user; stands in for system:tables (the public prompt carries no
 # skills). The three table cards are public-safe action requests, so it
 # covers them too. Must not name internal-only tools or skills.
-_PUBLIC_TABLES_SECTION = """
-**Quest Tables:** Tables are typed record tables kept inside Quest; later conversations can find them again. This conversation sees only PUBLIC tables, which are this project's tables; private tables (every user table included) are invisible here. Find tables with `list_tables` (no table titles are listed in this prompt), read a table's columns and first rows with `get_table`, and read rows with `query_rows`. When `writable` is `free`, write rows directly, with no approval step: `insert_rows`, `update_rows` (by `_id`, taken from a query), `upsert_rows` (matched on a unique key column, so re-running a sync never duplicates rows) and `delete_rows`. When a row write refuses with `approval_required` (the owner requires approval for every change), forward its `suggested_request` unchanged as `create_action_request(request_type="write_table_rows", ...)`.
-Creating a table and changing its columns always go through an approval card: `create_action_request(request_type="create_table", params={"title": "...", "description": "...", "target": "project", "columns": [{"name": "Name", "type": "text", "required": true}, {"name": "Status", "type": "enum", "options": ["Open", "Done"], "default": "Open"}]}, reasoning="...")` creates a public table of this project (`target` must be `"project"`: user tables are always private), and `create_action_request(request_type="change_table_schema", params={"table_id": "...", "operations": [{"op": "add_column", "column": {"name": "Notes", "type": "text"}}], "expected_schema_version": <from get_table>}, reasoning="...")` changes columns (operations name columns by name; the tool description lists them). Restoring an earlier version is the user's job in the Quest UI (Tables). Keep new structured records in tables rather than the project database; if no suitable table exists, propose one with `create_table`.
-"""
+_PUBLIC_TABLES_USAGE = """Find tables with `list_tables` (no table titles are listed in this prompt), read a table's columns and first rows with `get_table`, and read rows with `query_rows`. When `writable` is `free`, write rows directly, with no approval step: `insert_rows`, `update_rows` (by `_id`, taken from a query), `upsert_rows` (matched on a unique key column, so re-running a sync never duplicates rows) and `delete_rows`. When a row write refuses with `approval_required` (the owner requires approval for every change), forward its `suggested_request` unchanged as `create_action_request(request_type="write_table_rows", ...)`.
+Creating a table and changing its columns always go through an approval card: `create_action_request(request_type="create_table", params={"title": "...", "description": "...", """
+_PUBLIC_TABLES_COLUMNS = """, "columns": [{"name": "Name", "type": "text", "required": true}, {"name": "Status", "type": "enum", "options": ["Open", "Done"], "default": "Open"}]}, reasoning="...")` """
+_PUBLIC_TABLES_SCHEMA = """ user tables are always private), and `create_action_request(request_type="change_table_schema", params={"table_id": "...", "operations": [{"op": "add_column", "column": {"name": "Notes", "type": "text"}}], "expected_schema_version": <from get_table>}, reasoning="...")` changes columns (operations name columns by name; the tool description lists them). Restoring an earlier version is the user's job in the Quest UI (Tables). """
+
+
+def _public_tables_section(*, intro: str, owner: str, target: str, closing: str) -> str:
+    """The public Quest Tables paragraph for a project or an AutoProject
+    (*owner*), whose tables are created with ``target`` *target*."""
+    return (
+        f"\n**Quest Tables:** {intro} {_PUBLIC_TABLES_USAGE}"
+        f'"target": "{target}"{_PUBLIC_TABLES_COLUMNS}creates a public table of '
+        f'this {owner} (`target` must be `"{target}"`:{_PUBLIC_TABLES_SCHEMA}{closing}\n'
+    )
+
+
+_PUBLIC_TABLES_SECTION = _public_tables_section(
+    intro=(
+        "Tables are typed record tables kept inside Quest; later conversations can find "
+        "them again. This conversation sees only PUBLIC tables, which are this project's "
+        "tables; private tables (every user table included) are invisible here."
+    ),
+    owner="project",
+    target="project",
+    closing=(
+        "Keep new structured records in tables rather than the project database; if no "
+        "suitable table exists, propose one with `create_table`."
+    ),
+)
+_PUBLIC_AUTOPROJECT_TABLES_SECTION = _public_tables_section(
+    intro=(
+        "Tables are typed record tables kept inside Quest; later runs of this AutoProject "
+        "can find them again. This run sees only PUBLIC tables, and of those only this "
+        "AutoProject's (scope `autoproject`); private tables (every user table included) "
+        "are invisible here."
+    ),
+    owner="AutoProject",
+    target="autoproject",
+    closing=(
+        "Keep structured records the work adds to or updates in a table; if no suitable "
+        "table exists, propose one with `create_table`."
+    ),
+)
 
 
 def _project_db_open(connected_services: dict[str, bool] | None) -> bool:
@@ -168,7 +214,7 @@ _SUB_AGENT_PROJECT_DB_TABLES_NOTE = (
 # Project conversations have two file spaces (spec 00009 section 6.4): their
 # own conversation workspace and the project workspace shared by every
 # conversation of the project. Shown in project conversations ONLY -- the
-# standard, sub-agent and public-project prompts all splice it into their
+# standard, sub-agent and public prompts all splice it into their
 # project section, so a standalone conversation's prompt is unchanged.
 _TWO_FILE_SPACES_SECTION = (
     "\n**Two file spaces:** This conversation has its own workspace and the "
@@ -425,6 +471,13 @@ _AUTOPROJECT_RUN_FILE_SPACES_SECTION = (
     + _AUTOPROJECT_RUN_PLAIN_PATHS_SENTENCES
 )
 
+# A public run's prompt has its own rule for images ("Showing files to the
+# user", _PUBLIC_AUTOPROJECT_TEXT): they are shown from autoproject://.
+_PUBLIC_AUTOPROJECT_FILE_SPACES_SECTION = _AUTOPROJECT_RUN_FILE_SPACES_SECTION.replace(
+    "(attachments, inline images, `run_script`, downloads)",
+    "(attachments, `run_script`, downloads)",
+)
+
 # The sub-agent variant: an AutoProject run's sub-agent works in the same two
 # spaces as the run that spawned it.
 _AUTOPROJECT_RUN_SUB_AGENT_FILE_SPACES_SECTION = (
@@ -506,7 +559,7 @@ def _build_dynamic_tools_section(
             enumeration for the rest, which lists each remaining tool by
             name under the skill that documents it (the same ``exclude``
             must be passed to ``build_system_skills_enumeration``). False
-            documents every offered tool in full -- the public-project
+            documents every offered tool in full -- the public
             prompt, which has no skill tools to load.
         spec_overrides: Optional ``{name: spec}`` documenting a tool with
             another spec's text (an AutoProject run's prompts pass
@@ -636,7 +689,16 @@ _ROUTINE_NAMING_SECTION = """**Routine run:** This conversation is a routine run
 # shown by name (the AutoProject page shows the AutoProject's title), so
 # ``set_conversation_name`` is not offered. How an AutoProject run finishes is
 # in the ``## AutoProject`` section near the end of the prompt.
-_AUTOPROJECT_RUN_NAMING_SECTION = """**AutoProject run:** This conversation is one run of an AutoProject and has no name of its own: do not try to set a conversation name; go straight to the work in the user's message. How to finish the run, ask the user and hand off to the next run is in the `## AutoProject` section at the end of this prompt. If the title shown there is still just the start of the first prompt, give this AutoProject a short title through `complete_autoproject_run`'s `autoproject_title` (it is ignored once a title has been set; changing a set title needs the user's approval through the `rename_autoproject` action request)."""
+_AUTOPROJECT_RUN_NAMING_LEAD = """**AutoProject run:** This conversation is one run of an AutoProject and has no name of its own: do not try to set a conversation name; go straight to the work in the user's message. How to finish the run, ask the user and hand off to the next run is in the `## AutoProject` section at the end of this prompt. If the title shown there is still just the start of the first prompt, give this AutoProject a short title through `complete_autoproject_run`'s `autoproject_title`"""
+_AUTOPROJECT_RUN_NAMING_SECTION = _AUTOPROJECT_RUN_NAMING_LEAD + (
+    " (it is ignored once a title has been set; changing a set title needs the "
+    "user's approval through the `rename_autoproject` action request)."
+)
+# In a public AutoProject rename_autoproject is not available.
+_PUBLIC_AUTOPROJECT_RUN_NAMING_SECTION = _AUTOPROJECT_RUN_NAMING_LEAD + (
+    " (it is ignored once a title has been set; after that only the user can "
+    "change it, on the AutoProject page)."
+)
 
 # The three loop-level tools of an AutoProject run, appended to the numbered
 # tool list in get_system_prompt(). Their own function declarations carry the
@@ -667,7 +729,7 @@ def _connected_accounts_block(paragraph: str) -> str:
 
     Rendered right after the system-skills enumeration. An empty paragraph
     adds nothing at all, keeping the prompts of users without multiple
-    connections byte-identical. Never used by the public-project prompt.
+    connections byte-identical. Never used by the public prompt.
     """
     paragraph = (paragraph or "").strip()
     return f"\n\n{paragraph}" if paragraph else ""
@@ -1264,6 +1326,60 @@ User Local Time: <current local datetime> (<timezone>)
 {proxy_preamble}"""
 
 
+_PUBLIC_WEB_FETCH_EXAMPLE = (
+    "To fetch a public web page from the sandbox:\n"
+    "  run_python(script=\"import requests\\nprint(requests.get("
+    "'https://example.com').text[:2000])\")"
+)
+
+# The sentences of get_public_project_system_prompt() that differ between a
+# public project's conversation and a public AutoProject's run.
+_PUBLIC_PROJECT_TEXT = {
+    "opening": "running in a PUBLIC project. Conversations in this project",
+    "mounts_and_images": """- This conversation's workspace is mounted read-write at `/workspace` and the project's shared workspace at `/project`, so scripts can read uploaded files from either and write results the user can see in the file browser (to `/workspace` unless the result is a finished deliverable for the project).
+
+**Showing images to the user:** the chat renders standard markdown images inline. To display a workspace image (e.g. a chart you generated with matplotlib) directly in your reply, reference it by its workspace-relative path: `![Revenue by quarter](chart.png)`. Paths resolve from this conversation's workspace root (`copy_file` a project image from `proj://` to `chat://` first); only PNG/JPEG/GIF/WebP files render. External image URLs are never rendered inline (they display as plain links) -- download a remote image into the workspace first to show it. To point the user at any other file you wrote, link its workspace-relative path the same way (`[report.md](report.md)`): the chat opens it in its file viewer, or downloads it when there is no viewer for its type.""",
+    "no_proxy": (
+        " (this project's own project memories, described above, are available). There is "
+        "no proxy endpoint and no API key in this conversation"
+    ),
+    "private_place": "a regular (private) conversation",
+    "upload_places": "this conversation or to the project workspace",
+    "examples": (
+        "To list this conversation's files and the project's files:\n"
+        '  tool_call(tool_name="list_files", arguments={"path": "chat://"})\n'
+        '  tool_call(tool_name="list_files", arguments={"path": "proj://"})\n'
+        "\n"
+        "To read a text file:\n"
+        '  tool_call(tool_name="read_file", arguments={"path": "chat://notes.txt"})\n'
+        "\n"
+        f"{_PUBLIC_WEB_FETCH_EXAMPLE}\n"
+        "\n"
+        "To write a file to this conversation's workspace:\n"
+        '  tool_call(tool_name="write_file", arguments={"path": "chat://analysis.py", '
+        '"content": "import requests\\n..."})\n'
+        "\n"
+        "To promote a finished file to the project workspace:\n"
+        '  tool_call(tool_name="copy_file", arguments={"src": "chat://report.pdf", '
+        '"dest": "proj://report.pdf"})'
+        f"{_PROJECT_SCRIPT_EXAMPLE}"
+    ),
+}
+_PUBLIC_AUTOPROJECT_TEXT = {
+    "opening": "working on one run of a PUBLIC AutoProject. Its runs",
+    "mounts_and_images": """- This run's workspace is mounted read-write at `/workspace` and the AutoProject's shared workspace at `/autoproject`, so scripts can read and write files in both (to `/workspace` unless a later run or the user needs the file).
+
+**Showing files to the user:** the user sees this run's `result`, not its text output or its workspace, and `result` and `brief` render standard markdown. Show a workspace image (e.g. a chart you generated with matplotlib) inline by its full path, `![Revenue by quarter](autoproject://chart.png)`, and link any other file the same way, `[report.md](autoproject://report.md)`, which opens it in the file viewer. Keep such files in `autoproject://`; only PNG/JPEG/GIF/WebP files render as images. External image URLs are never rendered inline (they display as plain links) -- download a remote image into the workspace first to show it.""",
+    "no_proxy": ". There is no proxy endpoint and no API key in this run",
+    "private_place": "a regular (private) conversation or a private AutoProject",
+    "upload_places": "this AutoProject or attaches to a prompt",
+    "examples": (
+        f"{_AUTOPROJECT_RUN_FILE_EXAMPLES}\n\n{_PUBLIC_WEB_FETCH_EXAMPLE}"
+        f"{_AUTOPROJECT_RUN_SCRIPT_EXAMPLE}"
+    ),
+}
+
+
 def get_public_project_system_prompt(
     user_name: str = "",
     user_email: str = "",
@@ -1274,8 +1390,10 @@ def get_public_project_system_prompt(
     legacy_shared_workspace: bool = False,
     converted_from_standalone: bool = False,
     project_memories_content: str = "",
+    autoproject_context: str = "",
 ) -> str:
-    """Build the system prompt for a conversation in a PUBLIC project.
+    """Build the system prompt for a conversation in a PUBLIC project, or with
+    ``autoproject_context`` for a run of a PUBLIC AutoProject.
 
     Public projects invert Quest's normal posture: the sandbox has open
     internet egress, and in exchange the conversation is cut off from every
@@ -1302,9 +1420,9 @@ def get_public_project_system_prompt(
     one of the public system skills (``PUBLIC_SYSTEM_SKILLS``). While
     True the prompt carries a System Skills block naming that skill and
     its tools plus the ``load_skills`` tool; while False (or with every
-    public skill gated off) neither appears and the prompt is the
-    four-tool one. The browser exists for public projects only, so no
-    other prompt builder has such a switch.
+    public skill gated off) neither appears and the prompt lists one tool
+    fewer. The browser exists for public runs only, so no other prompt
+    builder has such a switch.
 
     A public-project conversation is always a project conversation, so the
     "Two file spaces" paragraph (conversation workspace at ``/workspace``,
@@ -1316,8 +1434,20 @@ def get_public_project_system_prompt(
     (chat.memory_prompt.build_project_memories_content), rendered into the
     "Project Memories" paragraph as in get_system_prompt(): a public
     conversation sees its own project's memories and nothing else.
+
+    ``autoproject_context`` is the frozen ``## AutoProject`` block of a run,
+    as in get_system_prompt(): it goes last, the run gets its three run tools
+    and the ``chat://`` + ``autoproject://`` file spaces, and everything that
+    belongs to a project (instructions, memories, database, ``proj://``) is
+    left out, so the project arguments above are ignored. A public run can
+    load no AutoProject skill, so this prompt and that block are its only
+    guidance.
     """
-    profile = PUBLIC_ROUTINE_PROFILE if is_routine else PUBLIC_PROFILE
+    is_autoproject_run = bool(autoproject_context and autoproject_context.strip())
+    if is_autoproject_run:
+        profile = PUBLIC_AUTOPROJECT_PROFILE
+    else:
+        profile = PUBLIC_ROUTINE_PROFILE if is_routine else PUBLIC_PROFILE
 
     identity_line = ""
     if user_email:
@@ -1342,7 +1472,9 @@ def get_public_project_system_prompt(
         can_suggest=not is_routine, personal_memories=False,
         memories_content=project_memories_content,
     )
-    if project_guide and project_guide.strip():
+    if is_autoproject_run:
+        project_section = ""
+    elif project_guide and project_guide.strip():
         project_section = f"""
 
 ## Project-Specific Instructions
@@ -1362,18 +1494,22 @@ def get_public_project_system_prompt(
 
 """
 
-    # A public-project conversation always has a project, and gates are
-    # supplied explicitly as feature flags (no internal connectors). Derived
-    # from the single RunProfile + ToolRegistry policy resolver.
+    # A public conversation that is not an AutoProject run always has a
+    # project, and gates are supplied explicitly as feature flags (no internal
+    # connectors). Derived from the single RunProfile + ToolRegistry policy
+    # resolver.
+    has_project = not is_autoproject_run
     public_services = {
-        PROJECT_DB_SERVICE_KEY: project_db_enabled,
+        PROJECT_DB_SERVICE_KEY: project_db_enabled and has_project,
         BROWSER_SERVICE_KEY: browser_enabled,
+        AUTOPROJECTS_SERVICE_KEY: is_autoproject_run,
     }
     # The browser tools are skill-documented (system:browser): named on the
     # public System Skills block below, never inlined in Dynamic Tools.
     public_exclude = TOOL_REGISTRY.excluded_dynamic_tools(
         profile,
-        has_project=True,
+        has_project=has_project,
+        is_autoproject_run=is_autoproject_run,
         connected_services=public_services,
         extra_exclude=_browser_tool_names(),
     )
@@ -1381,9 +1517,14 @@ def get_public_project_system_prompt(
     # core tier); the skill-documented ones are the public system skills'.
     dynamic_tools_section = _build_dynamic_tools_section(
         exclude=public_exclude, core_only=profile.core_only_prompt,
+        spec_overrides=PUBLIC_AUTOPROJECT_RUN_TOOL_SPECS if is_autoproject_run else None,
     )
-    docs_section = _PUBLIC_DOCS_SECTION + _public_doc_notes_line(is_routine)
-    tables_section = _PUBLIC_TABLES_SECTION
+    docs_section = (
+        _PUBLIC_AUTOPROJECT_DOCS_SECTION if is_autoproject_run else _PUBLIC_DOCS_SECTION
+    ) + _public_doc_notes_line(profile.is_routine)
+    tables_section = (
+        _PUBLIC_AUTOPROJECT_TABLES_SECTION if is_autoproject_run else _PUBLIC_TABLES_SECTION
+    )
 
     # Public system skills (PUBLIC_SYSTEM_SKILLS, gated like any other
     # skill through the public connected-services map): the one place a
@@ -1391,27 +1532,54 @@ def get_public_project_system_prompt(
     # gated off, and then load_skills is left out of the tool list too.
     skills_exclude = TOOL_REGISTRY.excluded_dynamic_tools(
         profile,
-        has_project=True,
+        has_project=has_project,
+        is_autoproject_run=is_autoproject_run,
         connected_services=public_services,
     )
     public_skills_block = build_system_skills_enumeration(
-        public_services, has_project=True, exclude_tools=skills_exclude,
+        public_services, has_project=has_project, exclude_tools=skills_exclude,
         include_only=profile.allowed_system_skills,
+        is_autoproject_run=is_autoproject_run,
     )
+
+    owner = "AutoProject" if is_autoproject_run else "project"
+    tool_entries = [
+        "**tool_call(tool_name, arguments?)** -- Execute a tool by name. See the "
+        "'Dynamic Tools' section below for available tools and their parameters.",
+        "**run_script(path, args?, timeout?)** -- Run a script from the workspace inside "
+        "a sandboxed container with Python 3.12 and **internet access**. Returns stdout, "
+        f"stderr, exit code. Default timeout is {SCRIPT_RUNNER_TIMEOUT} seconds (max "
+        f"{SCRIPT_RUNNER_MAX_TIMEOUT}).",
+        "**run_python(script, args?, timeout?)** -- Run inline Python in the same "
+        "internet-enabled sandboxed container. For one-off tasks (no file written).",
+        "**create_action_request(request_type, params, reasoning)** -- Propose a change to "
+        f"one of this {owner}'s docs or tables that needs the user's approval (the only "
+        "request types here are `write_doc`, `create_table`, `change_table_schema` and "
+        "`write_table_rows`; the docs and tables paragraphs below say when to use each). "
+        "The card shows Approve / Revise / Stop buttons and nothing is written until the "
+        "user approves. This call BLOCKS until they resolve it; the return value carries "
+        "the verdict (`executed`, `denied` with optional revise `feedback`, or `stopped`, "
+        "which halts the conversation until the user's next message) so you continue on "
+        "the same turn. Several independent requests may be issued in one response, each "
+        "on its own card.",
+    ]
     if public_skills_block:
-        tools_intro = "You have five tools available:"
-        load_skills_line = (
-            "\n5. **load_skills(skill_ids)** -- Load one or more of the built-in "
+        tool_entries.append(
+            "**load_skills(skill_ids)** -- Load one or more of the built-in "
             "system skills listed in the 'System Skills' section below; they "
-            "are the only skills in a public project (no user skills). Load a "
+            f"are the only skills in a public {owner} (no user skills). Load a "
             "skill before calling the tools its line names."
         )
         public_skills_block = "\n" + public_skills_block + "\n"
-    else:
-        tools_intro = "You have four tools available:"
-        load_skills_line = ""
+    if is_autoproject_run:
+        tool_entries.extend(_AUTOPROJECT_RUN_TOOL_ENTRIES)
+    tool_count = {4: "four", 5: "five", 7: "seven", 8: "eight"}[len(tool_entries)]
 
-    if is_routine:
+    if is_autoproject_run:
+        naming_section = (
+            f"{_PUBLIC_AUTOPROJECT_RUN_NAMING_SECTION}\n\n{_PUBLIC_AUTOPROJECT_FILE_SPACES_SECTION}"
+        )
+    elif is_routine:
         naming_section = _ROUTINE_NAMING_SECTION
     else:
         naming_section = """**Conversation naming (IMPORTANT -- do this on every first reply):**
@@ -1424,7 +1592,15 @@ When you receive the user's first message in a conversation, your response MUST 
 
 The name should be a concise summary of the user's request -- aim for under 50 characters. Do not call this tool again after the first reply."""
 
-    return f"""You are Quest, a personal AI assistant, running in a PUBLIC project. Conversations in this project have internet access from the code sandbox, and in exchange have NO access to the user's internal data or connected services.
+    if is_autoproject_run:
+        text = _PUBLIC_AUTOPROJECT_TEXT
+        # After every stable section, as in get_system_prompt().
+        autoproject_section = f"\n{autoproject_context.strip()}\n"
+    else:
+        text = _PUBLIC_PROJECT_TEXT
+        autoproject_section = ""
+
+    return f"""You are Quest, a personal AI assistant, {text["opening"]} have internet access from the code sandbox, and in exchange have NO access to the user's internal data or connected services.
 {identity_line}{project_section}
 **Message format:** Each user message is delivered in an XML envelope with metadata:
 
@@ -1441,48 +1617,29 @@ User Local Time: <current local datetime> (<timezone>)
 
 Use the time information to answer time-sensitive questions correctly without needing to call `get_current_time()` for simple cases. Do not repeat or quote the XML tags back to the user unless specifically asked.
 
-{tools_intro}
+You have {tool_count} tools available:
 
-1. **tool_call(tool_name, arguments?)** -- Execute a tool by name. See the 'Dynamic Tools' section below for available tools and their parameters.
-2. **run_script(path, args?, timeout?)** -- Run a script from the workspace inside a sandboxed container with Python 3.12 and **internet access**. Returns stdout, stderr, exit code. Default timeout is {SCRIPT_RUNNER_TIMEOUT} seconds (max {SCRIPT_RUNNER_MAX_TIMEOUT}).
-3. **run_python(script, args?, timeout?)** -- Run inline Python in the same internet-enabled sandboxed container. For one-off tasks (no file written).
-4. **create_action_request(request_type, params, reasoning)** -- Propose a change to one of this project's docs or tables that needs the user's approval (the only request types here are `write_doc`, `create_table`, `change_table_schema` and `write_table_rows`; the docs and tables paragraphs below say when to use each). The card shows Approve / Revise / Stop buttons and nothing is written until the user approves. This call BLOCKS until they resolve it; the return value carries the verdict (`executed`, `denied` with optional revise `feedback`, or `stopped`, which halts the conversation until the user's next message) so you continue on the same turn. Several independent requests may be issued in one response, each on its own card.{load_skills_line}
+{_format_numbered_tool_list(tool_entries)}
 
 {dynamic_tools_section}
 {public_skills_block}
 **The sandbox (run_script / run_python):**
 - Has open internet access: fetch public URLs and APIs with `requests` / `httpx` / `curl` / `wget`. Pre-installed Python packages include requests, httpx, beautifulsoup4, lxml, openpyxl, python-docx, matplotlib, seaborn, and pypdf.
 - Private network destinations (LAN addresses, cloud metadata) are blocked; only the public internet is reachable.
-- This conversation's workspace is mounted read-write at `/workspace` and the project's shared workspace at `/project`, so scripts can read uploaded files from either and write results the user can see in the file browser (to `/workspace` unless the result is a finished deliverable for the project).
+{text["mounts_and_images"]}
 
-**Showing images to the user:** the chat renders standard markdown images inline. To display a workspace image (e.g. a chart you generated with matplotlib) directly in your reply, reference it by its workspace-relative path: `![Revenue by quarter](chart.png)`. Paths resolve from this conversation's workspace root (`copy_file` a project image from `proj://` to `chat://` first); only PNG/JPEG/GIF/WebP files render. External image URLs are never rendered inline (they display as plain links) -- download a remote image into the workspace first to show it. To point the user at any other file you wrote, link its workspace-relative path the same way (`[report.md](report.md)`): the chat opens it in its file viewer, or downloads it when there is no viewer for its type.
-
-**Boundaries (this is a public project):**
-- You have NO access to the user's internal data or connected services: no email, Slack reading, calendar, Drive, personal memories, or skills, and no authenticated internal APIs (this project's own project memories, described above, are available). There is no proxy endpoint and no API key in this conversation or its sandbox. The single connector exception is `send_slack_dm_to_self` (outbound-only, delivers a message and optional workspace files to the user themselves).
-- `create_action_request` here only opens approval cards for this project's public docs and tables; it cannot propose writes to external services, memories, skills or routines, and you cannot spawn sub-agents (`agent_task*` is unavailable).
-- If the user asks for something that needs internal data or a connected service, tell them plainly that it requires a regular (private) conversation outside this public project -- do not attempt workarounds.
-- Files the user uploads to this conversation or to the project workspace are fair game: the user chose to bring them into a public project.
+**Boundaries (this is a public {owner}):**
+- You have NO access to the user's internal data or connected services: no email, Slack reading, calendar, Drive, personal memories, or skills, and no authenticated internal APIs{text["no_proxy"]} or its sandbox. The single connector exception is `send_slack_dm_to_self` (outbound-only, delivers a message and optional workspace files to the user themselves).
+- `create_action_request` here only opens approval cards for this {owner}'s public docs and tables; it cannot propose writes to external services, memories, skills or routines, and you cannot spawn sub-agents (`agent_task*` is unavailable).
+- If the user asks for something that needs internal data or a connected service, tell them plainly that it requires {text["private_place"]} outside this public {owner} -- do not attempt workarounds.
+- Files the user uploads to {text["upload_places"]} are fair game: the user chose to bring them into a public {owner}.
 {docs_section}{tables_section}
 {naming_section}
 
 **Example usage:**
 
-To list this conversation's files and the project's files:
-  tool_call(tool_name="list_files", arguments={{"path": "chat://"}})
-  tool_call(tool_name="list_files", arguments={{"path": "proj://"}})
-
-To read a text file:
-  tool_call(tool_name="read_file", arguments={{"path": "chat://notes.txt"}})
-
-To fetch a public web page from the sandbox:
-  run_python(script="import requests\\nprint(requests.get('https://example.com').text[:2000])")
-
-To write a file to this conversation's workspace:
-  tool_call(tool_name="write_file", arguments={{"path": "chat://analysis.py", "content": "import requests\\n..."}})
-
-To promote a finished file to the project workspace:
-  tool_call(tool_name="copy_file", arguments={{"src": "chat://report.pdf", "dest": "proj://report.pdf"}}){_PROJECT_SCRIPT_EXAMPLE}
-"""
+{text["examples"]}
+{autoproject_section}"""
 
 
 def get_sub_agent_system_prompt(

@@ -26,6 +26,7 @@ function renderUpdates(
 ) {
   const props = {
     autoprojectId: 'ap1',
+    isPublic: false,
     archived,
     runs,
     pendingStart,

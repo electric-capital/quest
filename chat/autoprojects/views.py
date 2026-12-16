@@ -130,11 +130,12 @@ async def build_folder_detail(user_id: int, folder: dict) -> dict:
 
 def autoproject_list_row(autoproject: dict) -> dict:
     """A ``GET /autoprojects`` row from an ``autoproject_store.list_autoprojects`` row:
-    ``{id, title, folder_id, archived, last_activity_at, active_run, unread, event_seq,
+    ``{id, title, public, folder_id, archived, last_activity_at, active_run, unread, event_seq,
     unread_seq, read_seq}``."""
     return {
         "id": autoproject["id"],
         "title": autoproject["title"],
+        "public": autoproject["public"],
         "folder_id": autoproject.get("folder_id"),
         "archived": autoproject["archived"],
         "last_activity_at": autoproject["last_activity_at"],
@@ -152,7 +153,7 @@ async def build_autoproject_detail(autoproject: dict) -> dict:
 
     Shape::
 
-        {id, title, title_is_default, folder_id, folder_path, archived, brief,
+        {id, title, title_is_default, public, folder_id, folder_path, archived, brief,
          brief_version, brief_updated_at, brief_source, brief_run_seq,
          model, thinking_effort, run_count, active_run: {id, seq, status}
          | None, event_seq, unread_seq, read_seq, unread, created_at,
@@ -177,6 +178,7 @@ async def build_autoproject_detail(autoproject: dict) -> dict:
         "id": autoproject_id,
         "title": autoproject["title"],
         "title_is_default": autoproject["title_is_default"],
+        "public": autoproject["public"],
         "folder_id": folder_id,
         "folder_path": folder_path,
         "archived": autoproject["archived"],

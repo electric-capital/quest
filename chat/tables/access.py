@@ -11,8 +11,9 @@ The visibility and row-write procedure is the Quest Docs one, shared code
 in ``chat/artifact_access.py`` (rules 1-7 of ``chat/docs/access.py`` apply
 word for word with "table" for "doc", ``write_table_rows`` for
 ``write_doc``, and "Project Access" for the project's doc sources,
-still ``project_doc_sources`` / ``doc_source_project_ids``). This module
-adds the table wording and the second verdict, ``schema``. The matrix
+still ``project_doc_sources`` / ``doc_source_project_ids`` and
+``project_autoproject_sources`` / ``doc_source_autoproject_ids``). This
+module adds the table wording and the second verdict, ``schema``. The matrix
 (columns as in docs; the last column covers sub_agent, inference_api,
 user_subagent and script runs)::
 
@@ -29,19 +30,25 @@ user_subagent and script runs)::
     |                   |                |                   | schema Appr.   | write: rows Free |           |
     |                   |                |                   |                |   schema Appr.   |           |
 
-(*) scripts included: a sandbox script carries the project and mode of the
-conversation that launched it, so it has that conversation's reach (public
-containers have no tool bridge, so no script reads a public table today).
+(*) scripts included: a sandbox script carries the project, AutoProject and
+mode of the conversation that launched it, so it has that conversation's
+reach (public containers have no tool bridge, so no script reads a public
+table today).
 
-As for docs (rule 2), the owner's standalone conversations see the tables
-of all of the owner's projects read-only ("Read" in both verdicts, with
-:data:`DENY_OUTSIDE_PROJECT`, or the public-from-private wording for a
-public table). An AutoProject table (``autoproject_id`` set, always
-private) follows the matrix only from that AutoProject's runs and the UI;
-the owner's other private standalone conversations read it
-(:data:`DENY_OUTSIDE_AUTOPROJECT`) and every other conversation sees
-Hidden. A user for whom the ``autoprojects`` gate is closed sees Hidden
-everywhere, the UI included (``autoprojects_enabled``).
+The "Public" rows are the tables of a public project or of a public
+AutoProject, and their two "Public" columns that project's conversations
+or that AutoProject's runs. As for docs (rule 2), the owner's standalone
+conversations see the tables of all of the owner's projects read-only
+("Read" in both verdicts, with :data:`DENY_OUTSIDE_PROJECT`, or the
+public-from-private wording for a public table). An AutoProject table
+(``autoproject_id`` set, in its AutoProject's mode) follows the matrix only
+from that AutoProject's runs and the UI; the owner's other private
+standalone conversations read it (:data:`DENY_OUTSIDE_AUTOPROJECT`, or the
+public-from-private wording), a public one is also read from the owner's
+private project that lists the AutoProject under Project Access, and every
+other conversation sees Hidden. A user for whom the ``autoprojects`` gate
+is closed sees Hidden everywhere, the UI included
+(``autoprojects_enabled``).
 
 "Read" = rows AND schema denied, both with the same read-only reason.
 
@@ -88,16 +95,18 @@ schema change is gated).
 
 Creation (``create_table`` cards) is for top-level conversations only,
 private or public: :func:`create_table_deny_reason` (a public conversation
-creates only public tables, i.e. tables of its own project; the pre-card
-refuses ``target="user"`` there). A hidden table and a missing id
+creates only public tables, i.e. tables of its own project or AutoProject;
+the pre-card refuses ``target="user"`` there). A hidden table and a missing id
 produce the same text: :func:`not_found_message`, built on
 ``chat.tables.constants.table_not_found_message``.
 
 Callers pass ``is_public=False`` and ``project_id=None`` for the ``ui`` run
-kind; a ``script`` caller carries the ``project_id`` and ``is_public`` of the
-conversation that launched it (from its sandbox lease). Everything but a
-private project conversation (a script launched from one included) passes
-the empty default ``doc_source_project_ids``.
+kind; a ``script`` caller carries the ``project_id``, ``autoproject_id`` and
+``is_public`` of the conversation that launched it (from its sandbox lease).
+A run of a public AutoProject passes ``is_public=True`` with no
+``project_id``. Everything but a private project conversation (a script
+launched from one included) passes the empty default
+``doc_source_project_ids`` / ``doc_source_autoproject_ids``.
 """
 
 from __future__ import annotations
@@ -163,7 +172,8 @@ DENY_SCRIPT = (
 )
 DENY_READ_ONLY_SHARE = "You have read-only access to this shared table."
 DENY_PUBLIC_TABLE_FROM_PRIVATE = (
-    "Public tables are written only from public-project conversations."
+    "Public tables are written only from public conversations; from this "
+    "private one the table is read-only."
 )
 DENY_OUTSIDE_PROJECT = (
     "This table belongs to a project; its rows and columns are changed only "
@@ -317,6 +327,7 @@ def resolve_table_access(
     project_id: str | None,
     run_kind: str,
     doc_source_project_ids: Collection[str] = (),
+    doc_source_autoproject_ids: Collection[str] = (),
     autoproject_id: str | None = None,
     autoprojects_enabled: bool = False,
 ) -> TableAccess:
@@ -326,9 +337,10 @@ def resolve_table_access(
     or None ``shares`` raises -- never fail open on a partial dict).
     ``is_public`` / ``project_id`` describe the calling conversation;
     ``run_kind`` is one of :data:`RUN_KINDS`; ``doc_source_project_ids``
-    are the public projects whose public tables the calling (private)
-    project may read, empty unless the caller is a private project
-    conversation; ``autoproject_id`` is the calling run's AutoProject, None
+    and ``doc_source_autoproject_ids`` are the public projects and public
+    AutoProjects whose tables the calling (private) project may read,
+    empty unless the caller is a private project conversation;
+    ``autoproject_id`` is the calling run's AutoProject, None
     outside a run; ``autoprojects_enabled`` is whether the ``autoprojects``
     gate is open for the user (``artifact_access.autoprojects_open``), and
     an AutoProject table is hidden without it.
@@ -343,6 +355,7 @@ def resolve_table_access(
         project_id=project_id,
         run_kind=run_kind,
         source_project_ids=doc_source_project_ids,
+        source_autoproject_ids=doc_source_autoproject_ids,
         autoproject_id=autoproject_id,
         autoprojects_enabled=autoprojects_enabled,
         kind="table",
@@ -437,10 +450,10 @@ def create_table_deny_reason(*, is_public: bool, run_kind: str) -> str | None:
     """Why this caller may not propose a ``create_table`` card, or None.
 
     Only top-level conversations propose them (spec 5.1 "Creation"); the
-    table is created in the conversation's mode (private from a standalone
-    conversation or one of a private project, public from a public
-    project's conversation, where only ``target="project"`` is possible
-    since user tables are private). ``is_public`` is accepted for the
+    table is created in the conversation's mode (private from a private
+    conversation, public from a public project's conversation or a public
+    AutoProject's run, where only its own ``target`` is possible since user
+    tables are private). ``is_public`` is accepted for the
     signature's symmetry with the rows rule; it never denies. The UI
     creates tables through ``POST /tables``, not a card, so
     ``run_kind="ui"`` raises ValueError, as does an unknown run kind.

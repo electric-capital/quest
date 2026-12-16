@@ -196,6 +196,17 @@
   color: var(--text-secondary);
 }
 
+.project-doc-sources-group-title {
+  margin: 0 0 0.5rem 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.project-doc-sources-list + .project-doc-sources-group-title {
+  margin-top: 1.25rem;
+}
+
 .project-doc-sources-empty {
   padding: 0.75rem 0.875rem;
   border: 1px dashed var(--border-strong);

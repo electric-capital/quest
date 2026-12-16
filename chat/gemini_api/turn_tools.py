@@ -49,6 +49,7 @@ from chat.gemini_api.sub_agent import (
 )
 from chat.gemini_api.turn_core import validate_sub_agent_model
 from chat.llm.config import get_provider_for_model, get_provider_instance, model_instance_id
+from chat.llm.run_profiles import PUBLIC_PROFILE, RunProfile
 from chat.llm.tool_schemas import PUBLIC_ACTION_REQUEST_TYPES
 
 logger = logging.getLogger(__name__)
@@ -79,7 +80,16 @@ ASK_AUTOPROJECT_QUESTION_VIA_TOOL_CALL_KEY = "tool_call:ask_autoproject_question
 UPDATE_AUTOPROJECT_AGENT_BRIEF_KEY = "update_autoproject_agent_brief"
 UPDATE_AUTOPROJECT_AGENT_BRIEF_VIA_TOOL_CALL_KEY = "tool_call:update_autoproject_agent_brief"
 
-# Loop-handled tool arms hard-rejected in public-project conversations
+_AUTOPROJECT_RUN_LOOP_KEYS = frozenset({
+    COMPLETE_AUTOPROJECT_RUN_KEY,
+    COMPLETE_AUTOPROJECT_RUN_VIA_TOOL_CALL_KEY,
+    ASK_AUTOPROJECT_QUESTION_KEY,
+    ASK_AUTOPROJECT_QUESTION_VIA_TOOL_CALL_KEY,
+    UPDATE_AUTOPROJECT_AGENT_BRIEF_KEY,
+    UPDATE_AUTOPROJECT_AGENT_BRIEF_VIA_TOOL_CALL_KEY,
+})
+
+# Loop-handled tool arms hard-rejected in public conversations
 # (defense in depth beside the trimmed PUBLIC_TOOLS schema): sub-agent
 # spawners, wait_for_handles, and the origin-specific finish/reply tools.
 # Keyed by registry key, so the tool_call-riding wait_for_handles arm is
@@ -89,8 +99,9 @@ UPDATE_AUTOPROJECT_AGENT_BRIEF_VIA_TOOL_CALL_KEY = "tool_call:update_autoproject
 # ``create_action_request`` is absent too: its arm admits only the
 # public-safe request types there (PUBLIC_ACTION_REQUEST_TYPES, the Quest
 # Docs and Quest Tables cards) and rejects every other type itself. The
-# AutoProject-run tools are listed although an AutoProject run is never public (its
-# arms also refuse outside an AutoProject run): defense in depth.
+# AutoProject-run tools are blocked in public projects and pass in the runs
+# of a public AutoProject (``public_loop_tool_blocked``), which act only on
+# their own AutoProject and user.
 _PUBLIC_BLOCKED_LOOP_TOOLS = frozenset({
     "agent_task",
     "agent_task_parallel",
@@ -100,13 +111,7 @@ _PUBLIC_BLOCKED_LOOP_TOOLS = frozenset({
     "return_final_response",
     WAIT_FOR_HANDLES_KEY,
     REQUEST_SERVICE_CONNECTION_KEY,
-    COMPLETE_AUTOPROJECT_RUN_KEY,
-    COMPLETE_AUTOPROJECT_RUN_VIA_TOOL_CALL_KEY,
-    ASK_AUTOPROJECT_QUESTION_KEY,
-    ASK_AUTOPROJECT_QUESTION_VIA_TOOL_CALL_KEY,
-    UPDATE_AUTOPROJECT_AGENT_BRIEF_KEY,
-    UPDATE_AUTOPROJECT_AGENT_BRIEF_VIA_TOOL_CALL_KEY,
-})
+}) | _AUTOPROJECT_RUN_LOOP_KEYS
 
 
 # Hard caps mirroring the wait_for_handles tool description so the resume
@@ -364,18 +369,24 @@ def registry_key_for(tool_name: str, args: dict[str, Any]) -> str:
     return tool_name
 
 
-def public_blocked_result(key: str) -> str:
-    """Error result for a loop-handled arm rejected in a public project.
+def public_loop_tool_blocked(profile: RunProfile, key: str) -> bool:
+    """Whether the loop arm *key* is refused under *profile* because the run
+    is public: every arm of ``_PUBLIC_BLOCKED_LOOP_TOOLS``, except that a
+    public AutoProject's run keeps its own run tools."""
+    if not profile.is_public or key not in _PUBLIC_BLOCKED_LOOP_TOOLS:
+        return False
+    return not (profile.is_autoproject and key in _AUTOPROJECT_RUN_LOOP_KEYS)
 
-    PUBLIC_TOOLS never advertises these tools, but prompt/schema trimming
-    is not a security boundary -- this reject is.
+
+def public_blocked_result(key: str, profile: RunProfile = PUBLIC_PROFILE) -> str:
+    """Error result for a loop-handled arm rejected in a public run.
+
+    The public tool tiers never advertise these tools, but prompt/schema
+    trimming is not a security boundary -- this reject is.
     """
     blocked_name = key.removeprefix("tool_call:")
     return json.dumps({
-        "error": (
-            f"'{blocked_name}' is not available in "
-            "public-project conversations."
-        ),
+        "error": f"'{blocked_name}' is not available in {profile.public_scope_label}.",
     })
 
 
@@ -1410,16 +1421,17 @@ async def _handle_create_action_request(
     req_reasoning = args.get("reasoning", "")
 
     if not profile.allows_action_request_type(req_type):
-        # Public-project hard reject, before the registry is consulted:
+        # Public hard reject, before the registry is consulted:
         # only the Quest Docs and Quest Tables cards exist there (the
         # public tool schema advertises exactly these, but schema trimming
         # is not a security boundary -- this is). Every other type reads
         # or writes internal data; plugin types are never listed.
         allowed = sorted(profile.allowed_action_request_types or ())
+        owner = "AutoProject" if profile.is_autoproject else "project"
         return json.dumps({
             "error": (
                 f"Request type {req_type!r} is not available in "
-                "public-project conversations: only this project's public "
+                f"{profile.public_scope_label}: only this {owner}'s public "
                 "docs and tables can be changed here, and writes to "
                 "external services, memories, skills and routines need a "
                 "regular (private) conversation."
@@ -1474,6 +1486,17 @@ async def _handle_create_action_request(
         })
 
     try:
+        if ctx.autoproject_id is not None:
+            # The pre-card checks read the run's AutoProject, and with it the
+            # run's mode, from the conversation row. If the row was deleted
+            # under the live run they would see a private standalone
+            # conversation.
+            from db.conversation_store import get_conversation_autoproject_id
+            if (
+                await get_conversation_autoproject_id(ctx.conversation_id)
+                != ctx.autoproject_id
+            ):
+                raise ValueError("this run's conversation no longer exists.")
         validated_params = handler.validate_params(req_params)
         # Second-stage validation against the upstream service (e.g. a
         # plugin's upstream dry-run endpoint). Default no-op on the base

@@ -9,7 +9,7 @@
  * takes its project's mode, which a line under the select names. Opened
  * from an AutoProject page it takes `autoproject`: the location is that
  * AutoProject (a read-only line, no select) and the table is created with
- * its `autoproject_id`.
+ * its `autoproject_id`; a public AutoProject's mode is named too.
  *
  * Create validates the draft with the same rules as the Columns panel
  * (`validateDraft` with the title, on an empty table: the title is checked
@@ -66,7 +66,7 @@ export interface NewTableDialogProps {
   /** Preselected location (the filtered project), or null for "Your tables". */
   initialProjectId: string | null;
   /** The AutoProject the table is created in; the location is then fixed. */
-  autoproject?: { id: string; title: string } | null;
+  autoproject?: { id: string; title: string; public: boolean } | null;
 }
 
 export function NewTableDialog({
@@ -259,6 +259,11 @@ export function NewTableDialog({
               ))}
             </select>
           </>
+        )}
+        {autoproject?.public && (
+          <p className="new-doc-mode-inherited">
+            Mode: <strong>Public</strong> — an AutoProject table takes its AutoProject's mode
+          </p>
         )}
         {selectedProject && (
           <p className="new-doc-mode-inherited">

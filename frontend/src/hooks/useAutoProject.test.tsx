@@ -46,6 +46,7 @@ function detail(overrides: Partial<AutoProject> = {}): AutoProject {
     id: 'ap1',
     title: 'Quarterly report',
     title_is_default: false,
+    public: false,
     folder_id: null,
     folder_path: [],
     archived: false,

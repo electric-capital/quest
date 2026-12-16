@@ -45,10 +45,10 @@ TABLES_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                 "List the Quest Tables this conversation can see (typed, "
                 "structured record tables kept inside Quest), newest updated "
                 "first: user tables (scope 'user': the user's own and those "
-                "shared with them; never in a public-project conversation), this "
+                "shared with them; never in a public conversation), this "
                 "conversation's project tables (scope 'project'), and in a "
-                "private project the read-only public tables of the public "
-                "projects it was given access to. Returns {tables, count}; each table: id, "
+                "private project the read-only public tables it was given "
+                "access to. Returns {tables, count}; each table: id, "
                 "title, description, mode ('private' or 'public'), scope, "
                 "project_id, row_count, column_count, columns (\"Name:type\" "
                 "labels; type is text, number, url, boolean, enum or date, and a "
@@ -68,11 +68,11 @@ TABLES_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                         "default": "all",
                         "description": (
                             "'user' = user tables (own and shared; empty in a "
-                            "public-project conversation), 'project' = this "
+                            "public conversation), 'project' = this "
                             "project's tables (outside a project: the read-only "
                             "tables of all of the user's own projects), 'public' "
-                            "= public tables readable here (a private project's "
-                            "linked public projects; in a public-project "
+                            "= public tables readable here (those a private "
+                            "project was given access to; in a public "
                             "conversation, its own tables), 'all' (default) = "
                             "everything visible."
                         ),

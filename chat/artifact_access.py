@@ -31,6 +31,7 @@ __all__ = [
     "READ_ONLY_RUN_KINDS",
     "RUN_KINDS",
     "WRITE_VERDICTS",
+    "ArtifactSources",
     "CoreVerdict",
     "DenyCause",
     "WriteVerdict",
@@ -97,6 +98,19 @@ class CoreVerdict:
 _HIDDEN = CoreVerdict(visible=False, write="denied")
 
 
+@dataclass(frozen=True)
+class ArtifactSources:
+    """What a private project was given read access to (Project Access):
+    the ``source_project_ids`` / ``source_autoproject_ids`` of
+    :func:`resolve_core`. Falsy when both are empty."""
+
+    project_ids: frozenset[str] = frozenset()
+    autoproject_ids: frozenset[str] = frozenset()
+
+    def __bool__(self) -> bool:
+        return bool(self.project_ids or self.autoproject_ids)
+
+
 def _shares(item: Mapping[str, Any], kind: str) -> list:
     """The share rows; a missing/None ``shares`` key is a caller bug.
 
@@ -156,6 +170,7 @@ def resolve_core(
     project_id: str | None,
     run_kind: str,
     source_project_ids: Collection[str] = (),
+    source_autoproject_ids: Collection[str] = (),
     autoproject_id: str | None = None,
     autoprojects_enabled: bool = False,
     kind: str = "doc",
@@ -164,6 +179,9 @@ def resolve_core(
 
     ``item`` carries ``owner_id``, ``project_id``, ``mode``, ``shares`` and
     optionally ``autoproject_id`` and ``require_approval``.
+    ``source_project_ids`` / ``source_autoproject_ids`` are the public
+    projects and public AutoProjects a private project was given read
+    access to (Project Access).
     ``autoproject_id`` is the calling run's AutoProject (None outside a
     run). ``autoprojects_enabled`` is whether the ``autoprojects`` gate is
     open for the calling user (:func:`autoprojects_open`); without it an
@@ -179,11 +197,12 @@ def resolve_core(
         raise ValueError(f"unknown {kind} mode: {stored_mode!r}")
     shares = _shares(item, kind)  # fail closed before any verdict
 
-    # A user or AutoProject (non-project) artifact is always private,
-    # whatever its row says.
+    # A user artifact (neither a project nor an AutoProject) is always
+    # private, whatever its row says.
     item_project_id = item["project_id"]
     item_autoproject_id = item.get("autoproject_id")
-    mode = "private" if item_project_id is None else stored_mode
+    is_user_item = item_project_id is None and item_autoproject_id is None
+    mode = "private" if is_user_item else stored_mode
 
     # AutoProject artifacts exist only behind the autoprojects gate.
     if item_autoproject_id is not None and not autoprojects_enabled:
@@ -215,17 +234,25 @@ def resolve_core(
         elif mode != "public" or item_project_id not in source_project_ids:
             return _HIDDEN
 
-    # AutoProject artifacts: from that AutoProject's runs (or the UI) they
-    # follow the matrix. From elsewhere only the owner's other private
-    # standalone conversations (another AutoProject's runs included) reach
-    # them, read-only; project and public conversations see nothing.
+    # AutoProject artifacts: the same shape as the project rule above. From
+    # that AutoProject's runs (or the UI) they follow the matrix. From
+    # elsewhere only the owner reaches them, read-only: from the other
+    # private standalone conversations (another AutoProject's runs included),
+    # and, for the public artifacts of a listed source, from a private
+    # project's conversations. Every other conversation, public ones first
+    # of all, sees nothing.
     outside_autoproject = (
         item_autoproject_id is not None
         and run_kind != "ui"
         and autoproject_id != item_autoproject_id
     )
-    if outside_autoproject and (is_public or project_id is not None or not is_owner):
-        return _HIDDEN
+    if outside_autoproject:
+        if is_public or not is_owner:
+            return _HIDDEN
+        if project_id is not None and (
+            mode != "public" or item_autoproject_id not in source_autoproject_ids
+        ):
+            return _HIDDEN
 
     # Public conversations never learn of private artifacts.
     if is_public and mode == "private":
@@ -235,9 +262,9 @@ def resolve_core(
     if run_kind in READ_ONLY_RUN_KINDS:
         return _read_only(run_kind, is_owner)  # type: ignore[arg-type]
 
-    # A private project artifact reached from outside its project (the
-    # owner's standalone conversation) is read-only; a public one reached
-    # that way falls under the public-from-private rule below.
+    # A private project or AutoProject artifact reached from outside its
+    # home is read-only; a public one reached that way falls under the
+    # public-from-private rule below.
     if (
         item_project_id is not None
         and run_kind != "ui"
@@ -245,7 +272,7 @@ def resolve_core(
         and mode != "public"
     ):
         return _read_only("outside_project", is_owner)
-    if outside_autoproject:
+    if outside_autoproject and mode != "public":
         return _read_only("outside_autoproject", is_owner)
 
     may_write = is_owner or share == "write"

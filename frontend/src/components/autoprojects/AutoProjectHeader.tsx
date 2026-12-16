@@ -19,7 +19,8 @@
  *   wording; on success the page navigates to the AutoProjects list
  *   (replace: the AutoProject route would 404), failures show in the dialog.
  *
- * The "Archived" chip sits beside the title. Writes hand the returned AutoProject
+ * The "Public" chip (a public AutoProject; there is no switch, the mode is set
+ * at creation) and the "Archived" chip sit beside the title. Writes hand the returned AutoProject
  * to `onAutoProjectDetail` (useAutoProject.applyDetail) rather than waiting for the
  * realtime re-fetch. Failures show as a dismissible AutoProjectNotice under the
  * title until dismissed or the next menu action; the archive confirmation is
@@ -63,10 +64,12 @@ import {
 } from '../../api/autoprojectsApi'
 import { apiErrorCode } from '../../api/request'
 import type { AutoProject } from '../../api/types'
+import { PUBLIC_AUTOPROJECT_TITLE } from '../../constants/autoprojects'
 import { useAutoProjectFolders } from '../../hooks/useAutoProjectFolders'
 import { autoprojectFolderPath, autoprojectsListPath } from '../../utils/autoprojectsRoute'
 import { errorMessage } from '../../utils/errorMessage'
 import { DocConfirmDialog } from '../docs/DocConfirmDialog'
+import { GlobeIcon } from '../sidebar/icons'
 import { FolderPickerDialog } from './AutoProjectFolderDialogs'
 import { AutoProjectNotice } from './AutoProjectNotice'
 import './AutoProjectHeader.css'
@@ -560,6 +563,13 @@ export function AutoProjectHeader({ autoproject, onAutoProjectDetail, jump }: Au
             <Folder size={12} strokeWidth={2.25} aria-hidden="true" />
             <span>{containingFolder.name}</span>
           </Link>
+        )}
+
+        {autoproject.public && (
+          <span className="autoproject-header-chip" title={PUBLIC_AUTOPROJECT_TITLE}>
+            <GlobeIcon />
+            Public
+          </span>
         )}
 
         {autoproject.archived && <span className="autoproject-header-chip">Archived</span>}

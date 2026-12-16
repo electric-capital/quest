@@ -1,5 +1,6 @@
 // The AutoProjects list (/autoprojects and /autoprojects?archived=true): rows
-// linking to each page with the working / "Needs you" / unread marks, Archive
+// linking to each page with the working / "Needs you" / unread marks and the
+// public globe, Archive
 // on an active AutoProject (disabled while a run is active), Unarchive and a
 // confirmed Delete on an archived one, a failed action shown inline, the
 // empty states and the switch between the two lists. useAutoProjects is
@@ -47,6 +48,7 @@ function row(title: string, overrides: Partial<AutoProjectListRow> = {}): AutoPr
   return {
     id: `list-ap-${nextId}`,
     title,
+    public: false,
     folder_id: null,
     archived: false,
     last_activity_at: '2026-11-10T10:00:00',
@@ -105,6 +107,14 @@ describe('AutoProjectsListView, active list', () => {
     expect(within(item('Hiring plan')).getByText('Needs you')).toBeTruthy();
     expect(within(item('Market study')).getByRole('img', { name: 'Unread' })).toBeTruthy();
     expect(within(item('Site build')).queryByRole('img', { name: 'Unread' })).toBeNull();
+  });
+
+  it('marks a public AutoProject with the globe badge', () => {
+    mocks.rows = [row('Filings survey', { public: true }), row('Hiring plan')];
+    renderList();
+    const badge = 'Public AutoProject — internet access, no internal data';
+    expect(within(item('Filings survey')).getByTitle(badge)).toBeTruthy();
+    expect(within(item('Hiring plan')).queryByTitle(badge)).toBeNull();
   });
 
   it('archives an idle AutoProject and refreshes; Archive is disabled while a run is active', async () => {

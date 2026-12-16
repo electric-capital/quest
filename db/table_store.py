@@ -363,9 +363,9 @@ async def create_table(
         owner_id: Owning user (the project owner for project tables).
         title: 1..200 chars after stripping; unique case-insensitively per
             ``(owner_id, project_id, autoproject_id, mode)``.
-        mode: ``"private"`` or ``"public"`` (project tables: the caller
-            passes the project's mode). A user or AutoProject table must
-            be ``"private"``.
+        mode: ``"private"`` or ``"public"`` (project and AutoProject
+            tables: the caller passes the project's or AutoProject's mode).
+            A user table must be ``"private"``.
         schema: Ordered column list, already validated by the caller.
         description: 0..500 chars after stripping.
         project_id: The owning project, None otherwise.
@@ -398,9 +398,10 @@ async def create_table(
     clean_title = _validate_title(title)
     clean_description = _validate_description(description)
     _validate_mode(mode)
-    if project_id is None and mode != "private":
+    if project_id is None and autoproject_id is None and mode != "private":
         raise TableValidationError(
-            "User tables are always private; only project tables can be public."
+            "User tables are always private; only project and AutoProject "
+            "tables can be public."
         )
     _validate_schema(schema)
 
@@ -462,6 +463,7 @@ async def list_accessible_tables(
     include_project_tables: bool = False,
     include_owned_project_tables: bool = False,
     source_project_ids: Collection[str] = (),
+    source_autoproject_ids: Collection[str] = (),
     autoproject_id: Optional[str] = None,
     include_autoproject_tables: bool = False,
     include_owned_autoproject_tables: bool = False,
@@ -483,9 +485,10 @@ async def list_accessible_tables(
         - ``include_project_tables`` with ``project_id``: that project's tables;
         - ``include_owned_project_tables``: the tables of every project the
           user owns (any mode) -- what a standalone conversation may read;
-        - ``source_project_ids``: the public tables (``mode="public"``) of
-          those projects -- a private project's linked sources, readable
-          from its conversations;
+        - ``source_project_ids`` / ``source_autoproject_ids``: the public
+          tables (``mode="public"``) of those projects and AutoProjects --
+          a private project's linked sources, readable from its
+          conversations;
         - ``include_autoproject_tables`` with ``autoproject_id``: that
           AutoProject's tables;
         - ``include_owned_autoproject_tables``: the tables of every
@@ -500,6 +503,7 @@ async def list_accessible_tables(
         include_project_tables: Include ``project_id``'s tables.
         include_owned_project_tables: Include the project tables the user owns.
         source_project_ids: Projects whose public tables to include.
+        source_autoproject_ids: AutoProjects whose public tables to include.
         autoproject_id: AutoProject whose tables to include (with
             include_autoproject_tables).
         include_autoproject_tables: Include ``autoproject_id``'s tables.
@@ -536,6 +540,13 @@ async def list_accessible_tables(
         scope_conds.append(
             and_(
                 DataTable.project_id.in_(list(source_project_ids)),
+                DataTable.mode == "public",
+            )
+        )
+    if source_autoproject_ids:
+        scope_conds.append(
+            and_(
+                DataTable.autoproject_id.in_(list(source_autoproject_ids)),
                 DataTable.mode == "public",
             )
         )

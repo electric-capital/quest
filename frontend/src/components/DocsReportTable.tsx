@@ -66,7 +66,7 @@ export function DocsReportTable() {
             <th className="col-w10" title="Docs the user owns now, split into user docs and project docs">
               Docs
             </th>
-            <th className="col-w7" title="Docs of public projects">
+            <th className="col-w7" title="Docs of public projects and public AutoProjects">
               Public
             </th>
             <th className="col-w7" title="Docs with at least one share (a user or everyone)">

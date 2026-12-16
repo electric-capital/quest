@@ -17,6 +17,7 @@ import { UploadProgress, type UploadStatus } from '../UploadProgress'
 import { AutoProjectComposer } from './AutoProjectComposer'
 import { FolderPickerDialog } from './AutoProjectFolderDialogs'
 import { AutoProjectNotice, autoprojectNoticeState } from './AutoProjectNotice'
+import { PublicAutoProjectSwitch } from './PublicAutoProjectSwitch'
 import {
   initialUploadStatus,
   startAutoProjectRunFromComposer,
@@ -37,13 +38,12 @@ const MODEL_REFUSALS = new Set(['model_not_allowed', 'invalid_model', 'invalid_t
  */
 async function createAutoProjectForSubmission(
   submission: AutoProjectComposerSubmission,
-  modelPicked: boolean,
   folderId: string | null,
+  isPublic: boolean,
 ): Promise<AutoProject> {
-  const baseBody: CreateAutoProjectRequest = folderId
-    ? { prompt: submission.text, folder_id: folderId }
-    : { prompt: submission.text }
-  if (!modelPicked || !submission.model) return createAutoProject(baseBody)
+  const baseBody: CreateAutoProjectRequest = { prompt: submission.text, public: isPublic }
+  if (folderId) baseBody.folder_id = folderId
+  if (!submission.modelPicked || !submission.model) return createAutoProject(baseBody)
   try {
     return await createAutoProject({
       ...baseBody,
@@ -78,6 +78,11 @@ async function createAutoProjectForSubmission(
  *    start, or some attachments failed to upload, the message rides the
  *    router state to the AutoProject page's AutoProjectNotice.
  *
+ * The "Create public AutoProject" switch is sent as `public` and cannot be
+ * changed after the create. Turning it on puts the composer in its public
+ * state (the warning above the input) before anything is sent; a model picked
+ * before that stays picked when it is allowed there.
+ *
  * The composer is bound to AUTOPROJECT_DRAFT_KEY (AutoProjectComposer's header covers the
  * draft-key rules). Send is guarded against a double submit.
  */
@@ -96,11 +101,7 @@ export function NewAutoProjectPage({
   const submittingRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
   const [uploadStatus, setUploadStatus] = useState<UploadStatus | null>(null)
-  // Set once the user picks a model in the selector (the seed does not count).
-  const modelPickedRef = useRef(false)
-  const onModelChange = useCallback(() => {
-    modelPickedRef.current = true
-  }, [])
+  const [isPublic, setIsPublic] = useState(false)
 
   useEffect(() => {
     setSelectedFolderId(initialFolderId)
@@ -127,8 +128,8 @@ export function NewAutoProjectPage({
       try {
         autoproject = await createAutoProjectForSubmission(
           submission,
-          modelPickedRef.current,
           selectedFolderId,
+          isPublic,
         )
       } catch (err) {
         setError(errorMessage(err, 'The AutoProject could not be created.'))
@@ -160,7 +161,7 @@ export function NewAutoProjectPage({
       setUploadStatus(null)
       navigate(autoprojectPath(autoproject.id), notice ? { state: autoprojectNoticeState(notice) } : undefined)
     },
-    [navigate, selectedFolderId, setQueuedSkillsForConversation],
+    [navigate, selectedFolderId, isPublic, setQueuedSkillsForConversation],
   )
 
   const onSubmit = useCallback(
@@ -194,6 +195,7 @@ export function NewAutoProjectPage({
             </button>
           </div>
         )}
+        <PublicAutoProjectSwitch checked={isPublic} onChange={setIsPublic} disabled={submitting} />
         {error && (
           <div className="autoproject-new-page-error">
             <AutoProjectNotice message={error} onDismiss={() => setError(null)} />
@@ -204,9 +206,9 @@ export function NewAutoProjectPage({
           <AutoProjectComposer
             draftKey={AUTOPROJECT_DRAFT_KEY}
             onSubmit={onSubmit}
+            isPublic={isPublic}
             busy={submitting}
             placeholder={`Describe the goal of the AutoProject and what ${appName} should do first`}
-            onModelChange={onModelChange}
           />
         </div>
       </div>

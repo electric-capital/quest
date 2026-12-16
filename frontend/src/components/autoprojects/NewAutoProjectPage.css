@@ -4,13 +4,16 @@
  * upload strip and the shared composer, which keeps its ChatPanel.css
  * styling (in-flow on phones too: only .chat-panel overlays it). */
 
+/* Anchored from the top so that the column looks centred but only ever grows
+   down: with align-items: center, the warning that the public switch brings up
+   would move the switch away from under the mouse. */
 .autoproject-new-page {
   flex: 1 0 auto;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   min-width: 0;
-  padding: 1.5rem;
+  padding: max(1.5rem, calc(50vh - 10.5rem)) 1.5rem 1.5rem;
   box-sizing: border-box;
 }
 
@@ -96,7 +99,6 @@
 
 @media (max-width: 768px) {
   .autoproject-new-page {
-    align-items: flex-start;
     padding: 2.5rem 16px 1.5rem;
   }
 

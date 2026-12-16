@@ -725,8 +725,8 @@ class ChatStorage:
 
         Mirrors create_inference_api_conversation(): ``chat_history.json``
         and the row both carry ``origin="autoproject"`` and ``autoproject_id``. The row
-        never has a ``project_id`` (an AutoProject run is private and never belongs
-        to a project), takes no unread state of its own (unread lives on the
+        never has a ``project_id`` (an AutoProject run never belongs to a
+        project; its mode is ``autoprojects.public``), takes no unread state of its own (unread lives on the
         AutoProject) and stays out of the Conversations sidebar and search
         (``list_conversations_meta(include_autoproject_runs=False)``).
 

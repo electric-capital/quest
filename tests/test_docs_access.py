@@ -4,7 +4,8 @@ pinned on :func:`chat.docs.access.resolve_doc_access`.
 
 User docs are always private: the matrix's public rows are public-project
 docs, and a user doc whose stored mode still says "public" (pre-migration
-leftover) gets exactly the private user doc's verdicts.
+leftover) gets exactly the private user doc's verdicts. The docs of a public
+AutoProject have their own table further down, with every kind of caller.
 """
 
 import itertools
@@ -480,6 +481,107 @@ def test_source_grants_nothing_in_the_ui_or_the_same_project():
 
 
 # ---------------------------------------------------------------------------
+# Docs of a public AutoProject
+# ---------------------------------------------------------------------------
+
+AP = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+OTHER_AP = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+
+# Every context a conversation can ask from. Inside "own_run" the doc
+# follows the matrix; "read" contexts read it as the owner and never write
+# it; in "hidden" ones it does not exist.
+AP_CONTEXTS = {
+    "own_run": {"is_public": True, "autoproject_id": AP},
+    "standalone": {},
+    "private_run": {"autoproject_id": OTHER_AP},
+    "project_with_source": {
+        "project_id": PROJECT, "doc_source_autoproject_ids": frozenset({AP}),
+    },
+    "other_public_run": {"is_public": True, "autoproject_id": OTHER_AP},
+    "public_project": {
+        "is_public": True, "project_id": PROJECT,
+        "doc_source_autoproject_ids": frozenset({AP}),
+    },
+    "project_without_source": {
+        "project_id": PROJECT,
+        "doc_source_project_ids": frozenset({AP, OTHER_PROJECT}),
+        "doc_source_autoproject_ids": frozenset({OTHER_AP}),
+    },
+}
+AP_READ_CONTEXTS = {"standalone", "private_run", "project_with_source"}
+CONVERSATION_KINDS = [k for k in RUN_KINDS if k != "ui"]
+
+
+def _ap_doc(mode="public", shares=(), *, require_approval=False):
+    return {
+        **_doc(mode, shares), "autoproject_id": AP, "require_approval": require_approval,
+    }
+
+
+def _ap_access(doc, context=None, *, user_id=OWNER, run_kind="top_level", gate=True):
+    kwargs = {"is_public": False, "project_id": None, **AP_CONTEXTS.get(context, {})}
+    return resolve_doc_access(
+        doc, user_id=user_id, run_kind=run_kind, autoprojects_enabled=gate, **kwargs,
+    )
+
+
+@pytest.mark.parametrize("run_kind", CONVERSATION_KINDS)
+@pytest.mark.parametrize("context", AP_CONTEXTS)
+@pytest.mark.parametrize("shares", [(), [(RECIPIENT, "write")]])
+def test_public_autoproject_doc_for_the_owner(shares, context, run_kind):
+    doc = _ap_doc(shares=shares)
+    if context not in AP_READ_CONTEXTS | {"own_run"}:
+        expected = H
+    elif run_kind in READ_ONLY_RUN_KINDS:
+        expected = READ_ONLY_COLUMNS[f"owner_{run_kind}"]
+    elif context == "own_run":
+        expected = FREE
+    else:
+        expected = RO(DENY_PUBLIC_DOC_FROM_PRIVATE)
+    assert _ap_access(doc, context, run_kind=run_kind) == expected
+
+
+@pytest.mark.parametrize("run_kind", CONVERSATION_KINDS)
+@pytest.mark.parametrize("context", sorted(set(AP_CONTEXTS) - {"own_run"}))
+def test_public_autoproject_doc_hidden_from_share_recipients(context, run_kind):
+    for grantee, user_id in ((RECIPIENT, RECIPIENT), (None, STRANGER)):
+        doc = _ap_doc(shares=[(grantee, "write")])
+        assert _ap_access(doc, context, user_id=user_id, run_kind=run_kind) == H
+
+
+def test_public_autoproject_doc_require_approval_and_ui():
+    switched = _ap_doc(require_approval=True)
+    assert _ap_access(switched, "own_run") == AR_REQ
+    assert _ap_access(switched, "own_run", run_kind="slack") == RO(DENY_SLACK_APPROVAL_REQUIRED)
+    for context in AP_READ_CONTEXTS:
+        assert _ap_access(switched, context) == RO(DENY_PUBLIC_DOC_FROM_PRIVATE)
+    for doc in (switched, _ap_doc(shares=[(RECIPIENT, "read")])):
+        assert _ap_access(doc, run_kind="ui") == FREE
+    read, write = (_ap_doc(shares=[(RECIPIENT, p)]) for p in ("read", "write"))
+    assert _ap_access(read, user_id=RECIPIENT, run_kind="ui") == RO(DENY_UI_READ_ONLY)
+    assert _ap_access(write, user_id=RECIPIENT, run_kind="ui") == FREE
+    assert _ap_access(_ap_doc(), user_id=STRANGER, run_kind="ui") == H
+
+
+@pytest.mark.parametrize("run_kind", RUN_KINDS)
+def test_public_autoproject_doc_hidden_while_the_gate_is_closed(run_kind):
+    for context in AP_CONTEXTS:
+        for user_id in (OWNER, RECIPIENT):
+            doc = _ap_doc(shares=[(RECIPIENT, "write")])
+            assert _ap_access(doc, context, user_id=user_id, run_kind=run_kind, gate=False) == H
+
+
+@pytest.mark.parametrize("run_kind", CONVERSATION_KINDS)
+def test_private_autoproject_doc_never_reaches_a_public_conversation(run_kind):
+    """Nor, whatever the sources say, a project conversation."""
+    for context, kwargs in AP_CONTEXTS.items():
+        if kwargs.get("is_public") or kwargs.get("project_id"):
+            assert _ap_access(_ap_doc("private"), context, run_kind=run_kind) == H
+        else:
+            assert _ap_access(_ap_doc("private"), context, run_kind=run_kind).write == "denied"
+
+
+# ---------------------------------------------------------------------------
 # Public conversations never learn of private docs
 # ---------------------------------------------------------------------------
 
@@ -767,7 +869,8 @@ def test_deny_reason_texts_are_pinned():
     )
     assert DENY_READ_ONLY_SHARE == "You have read-only access to this shared doc."
     assert DENY_PUBLIC_DOC_FROM_PRIVATE == (
-        "Public docs are written only from public-project conversations."
+        "Public docs are written only from public conversations; from this private "
+        "one the doc is read-only."
     )
     assert DENY_OUTSIDE_PROJECT == (
         "This doc belongs to a project and is written only from that project's "

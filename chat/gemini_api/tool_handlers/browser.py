@@ -1,9 +1,9 @@
-"""Browser tool handlers (public projects only): the ``browser_*`` dynamic
+"""Browser tool handlers (public runs only): the ``browser_*`` dynamic
 tools, each one agent action on the conversation's browser session
 (``chat/browser_sessions.py``).
 
-Every handler first refuses anything that is not a public-project
-conversation and then applies the ``browser`` feature gate for the acting
+Every handler first refuses anything that is not a public project's
+conversation or a public AutoProject's run and then applies the ``browser`` feature gate for the acting
 user, before any container work. See docs/architecture/public-browser.md.
 """
 
@@ -36,8 +36,8 @@ def _gate(ctx) -> str | None:
             "error": "browser_unavailable",
             "message": (
                 "The browser tools are only available in conversations of a "
-                "public project (they drive an internet-only browser with no "
-                "access to internal data)."
+                "public project and runs of a public AutoProject (they drive "
+                "an internet-only browser with no access to internal data)."
             ),
         })
     if not ctx.conversation_id:

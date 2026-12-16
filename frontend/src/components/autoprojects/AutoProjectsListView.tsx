@@ -27,6 +27,7 @@ import {
   updateAutoProjectFolder,
 } from '../../api/autoprojectsApi'
 import type { AutoProjectFolder, AutoProjectListRow } from '../../api/types'
+import { PUBLIC_AUTOPROJECT_TITLE } from '../../constants/autoprojects'
 import { useAutoProjects } from '../../hooks/useAutoProjects'
 import { useAutoProjectFolders } from '../../hooks/useAutoProjectFolders'
 import { useAutoProjectUnread } from '../../hooks/useAutoProjectUnread'
@@ -45,6 +46,7 @@ import {
 } from '../../utils/autoprojectsRoute'
 import { errorMessage } from '../../utils/errorMessage'
 import { DocConfirmDialog } from '../docs/DocConfirmDialog'
+import { GlobeIcon } from '../sidebar/icons'
 import { FolderNameDialog, FolderPickerDialog } from './AutoProjectFolderDialogs'
 import { AutoProjectNotice } from './AutoProjectNotice'
 import { AutoProjectLoadError, AutoProjectViewState } from './AutoProjectViewState'
@@ -908,6 +910,9 @@ function AutoProjectsListRow({
         <span className={`autoprojects-list-row-title${unread ? ' unread' : ''}`}>
           {row.title}
         </span>
+        {row.public && (
+          <GlobeIcon className="autoprojects-list-row-public" title={PUBLIC_AUTOPROJECT_TITLE} />
+        )}
         {folderLabel && (
           <span className="autoprojects-list-row-folder" title={folderLabel}>
             <Folder size={12} aria-hidden="true" />

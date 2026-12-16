@@ -59,11 +59,12 @@ All sync file IO runs in ``asyncio.to_thread``. Doc content is never
 logged. Realtime events go to the doc's whole audience (owner, share
 recipients, every connected user for an everyone share; chat/docs/events.py).
 
-User docs are always private: POST with ``mode: "public"`` and no project
-is 400 ``user_doc_mode_private``; the only public docs are the docs of a
-public project, which take the project's mode. No doc's mode can be
-switched in v1: ``PUT /docs/{id}/mode`` stays registered but refuses every
-doc, and ``access.can_switch_mode`` is always false.
+User docs are always private: POST with ``mode: "public"`` and neither a
+project nor an AutoProject is 400 ``user_doc_mode_private``; the only public
+docs are the docs of a public project or AutoProject, which take its mode.
+No doc's mode can be switched in v1: ``PUT /docs/{id}/mode`` stays
+registered but refuses every doc, and ``access.can_switch_mode`` is always
+false.
 
 Errors are ``HTTPException(detail={"error": <code>, "message": ...})``
 except the optimistic-concurrency conflict, which is a flat 409
@@ -708,12 +709,13 @@ async def create_ui_doc(
 
     A user doc is always private: ``mode`` omitted or ``"private"`` gives
     a private doc, ``"public"`` is 400 ``user_doc_mode_private`` (a public
-    doc is created inside a public project). A project doc takes its
-    project's mode, and a supplied ``mode`` that disagrees is 400
+    doc is created inside a public project or AutoProject). A project doc
+    takes its project's mode, and a supplied ``mode`` that disagrees is 400
     ``project_doc_mode_inherited``. An AutoProject doc (``autoproject_id``;
     404 ``autoproject_not_found`` unless the AutoProject is the user's and
     the ``autoprojects`` gate is open, 400 ``invalid_request`` together with
-    ``project_id``) is always private. Errors also:
+    ``project_id``) takes its AutoProject's mode the same way (400
+    ``autoproject_doc_mode_inherited``). Errors also:
     409 ``duplicate_title``, 400 ``invalid_title`` / ``invalid_description``
     / ``invalid_mode``. Returns the row (201).
     """
@@ -891,9 +893,11 @@ async def set_ui_doc_mode(
 
     Checked in order: 404 ``doc_not_found`` (missing or hidden); 403
     ``forbidden`` for a non-owner; then 400 ``user_doc_mode_private`` for a
-    user doc (always private) or 400 ``project_doc_mode_inherited`` for a
-    project doc (its mode is the project's). Nothing changes and no event
-    is sent. Kept registered so an old client gets a clear error.
+    user doc (always private), 400 ``project_doc_mode_inherited`` for a
+    project doc (its mode is the project's) or 400
+    ``autoproject_doc_mode_inherited`` for an AutoProject doc. Nothing
+    changes and no event is sent. Kept registered so an old client gets a
+    clear error.
     """
     doc, _access = await _get_doc_for_ui(user, doc_id)
     _require_owner(user, doc, "change its mode")

@@ -45,9 +45,9 @@ from chat.action_request_types._skill_content_edit import (
 )
 from chat.action_request_types.write_doc import (
     OPERATION_TOOLS,
+    ProposalContextError,
     operation_params,
-    conversation_autoproject_id,
-    project_is_public,
+    proposal_context,
 )
 from chat.docs import constants as doc_constants
 from chat.docs import notes as doc_notes
@@ -120,9 +120,10 @@ async def doc_precard_check(
     operation = validated_params["operation"]
     doc_id = validated_params["doc_id"]
     try:
-        is_public = await project_is_public(user, project_id)
-    except RuntimeError as e:
-        # Missing / foreign project row: refuse same-turn, not run-fatal.
+        is_public, autoproject_id = await proposal_context(user, project_id, conversation_id)
+    except ProposalContextError as e:
+        # Missing / foreign project or AutoProject row: refuse same-turn,
+        # not run-fatal.
         raise ValueError(str(e)) from None
     caller = doc_service.Caller(
         user=user,
@@ -130,7 +131,7 @@ async def doc_precard_check(
         project_id=project_id,
         is_public=is_public,
         run_kind="top_level",
-        autoproject_id=await conversation_autoproject_id(conversation_id),
+        autoproject_id=autoproject_id,
     )
     try:
         preview = await doc_service.preview_write_operation(
