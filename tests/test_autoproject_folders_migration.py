@@ -77,7 +77,8 @@ def test_upgrade_fk_behavior_orm_and_downgrade(keyed):
     assert "folder_id" in columns(db_path, "autoprojects")
     assert rows(db_path, "SELECT id, folder_id FROM autoprojects") == [("ap1", None)]
 
-    # ORM operations on nested folders and AutoProjects.
+    # ORM operations on nested folders and AutoProjects (the models need head).
+    keyed.alembic("upgrade", "head")
     import db.autoproject_store as store
 
     keyed.bind_orm([store])

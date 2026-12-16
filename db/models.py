@@ -883,6 +883,39 @@ class ProjectDocSource(Base):
     )
 
 
+class ProjectAutoProjectSource(Base):
+    """A private project's read access to the docs and tables of one public
+    AutoProject: the AutoProject half of Project Access, beside
+    :class:`ProjectDocSource` and with the same rules (read-only, same owner
+    on both sides, private ``project_id``, public source). Cascade-deletes
+    with either side.
+    """
+
+    __tablename__ = "project_autoproject_sources"
+    __table_args__ = (
+        sa.Index(
+            "ix_project_autoproject_sources_source_autoproject_id",
+            "source_autoproject_id",
+        ),
+    )
+
+    project_id: Mapped[str] = mapped_column(
+        String(36),
+        sa.ForeignKey("projects.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+    source_autoproject_id: Mapped[str] = mapped_column(
+        String(36),
+        sa.ForeignKey("autoprojects.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc)
+    )
+
+
 class Routine(Base):
     """A canned prompt attached to a project that can be run in one click.
 
@@ -1176,7 +1209,7 @@ class AutoProject(Base):
     fresh model context; what carries over between runs lives on this row
     (the ``brief``, kept by the runs and editable by the user), in the
     runs' log entries and in the AutoProject workspace on disk
-    (``AUTOPROJECTS_DIR/<id>/workspace``). Private and owned by one user; every
+    (``AUTOPROJECTS_DIR/<id>/workspace``). Owned by one user, never shared; every
     write goes through db/autoproject_store.py, and the caps come from
     chat/autoprojects/constants.py (enforced at the application layer).
     """
@@ -1219,6 +1252,13 @@ class AutoProject(Base):
     # for good.
     title_is_default: Mapped[bool] = mapped_column(
         sa.Boolean, nullable=False, default=True, server_default=sa.true()
+    )
+
+    # Public mode, the AutoProject counterpart of ``Project.public``: runs get
+    # the internet-enabled sandbox and no internal resource. Immutable: set
+    # at creation, never updated (docs/architecture/public-projects.md).
+    public: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, default=False, server_default=sa.false()
     )
 
     # The current user-facing state of the work (markdown), rewritten by runs

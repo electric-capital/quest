@@ -89,6 +89,8 @@ class CreateAutoProjectRequest(BaseModel):
     model: Optional[str] = None
     thinking_effort: Optional[str] = None
     folder_id: Optional[str] = None
+    # Public mode, chosen once: UpdateAutoProjectRequest has no such field.
+    public: bool = False
 
 
 class UpdateAutoProjectRequest(BaseModel):
@@ -187,6 +189,7 @@ async def create_autoproject_endpoint(
             model=body.model,
             thinking_effort=body.thinking_effort,
             folder_id=body.folder_id,
+            public=body.public,
         )
     except AutoProjectStoreError as exc:
         raise autoproject_http_exception(exc) from exc
