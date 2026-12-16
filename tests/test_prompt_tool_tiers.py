@@ -37,7 +37,9 @@ from tests.prompt_support import core_bullet, named_under_skill, skill_tools, to
 
 GMAIL_TOOLS = {
     "get_gmail_messages", "get_gmail_message_urls", "create_gmail_draft",
+    "update_gmail_draft", "delete_gmail_draft", "save_gmail_attachment",
     "send_gmail_to_self", "modify_gmail_labels", "archive_gmail_message",
+    "unarchive_gmail_message", "triage_gmail_messages",
     "list_gmail_labels", "list_gmail_quest_labels",
 }
 

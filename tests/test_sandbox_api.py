@@ -48,6 +48,8 @@ EXPECTED_SANDBOX_ROUTES = {
     ("GET", "/api/gmail-simple/urls/{message_id}/{identifiers}"),
     ("GET", "/api/gmail-simple/urls/{message_id}"),
     ("POST", "/api/gmail-simple/drafts"),
+    ("PUT", "/api/gmail-simple/drafts/{draft_id}"),
+    ("DELETE", "/api/gmail-simple/drafts/{draft_id}"),
     ("POST", "/api/gmail-simple/send-self"),
     ("GET", "/health"),
 }

@@ -32,8 +32,11 @@ from .simple_endpoints import (
 
 from .draft_endpoints import (
     _resolve_gmail_attachment,
+    build_composed_email_message,
     create_draft,
+    delete_draft,
     send_email_to_self,
+    update_draft,
 )
 
 from .instructions import get_instructions
@@ -59,8 +62,11 @@ __all__ = [
     "list_labels_simple",
     # Draft endpoints
     "_resolve_gmail_attachment",
+    "build_composed_email_message",
     "create_draft",
+    "delete_draft",
     "send_email_to_self",
+    "update_draft",
     # Instructions
     "get_instructions",
 ]

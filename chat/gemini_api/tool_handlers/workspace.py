@@ -861,8 +861,7 @@ async def _handle_load_gmail_attachment(
             "backend": backend_label,
             "suggestion": (
                 "The attachment cannot be attached inline for this model. "
-                "Ask the user to download the attachment themselves, or -- "
-                "if a copy exists in the workspace via another route -- "
+                "Save it to the workspace with save_gmail_attachment and "
                 "process it there with run_python or run_script (e.g. split "
                 "a PDF into smaller chunks with the preinstalled pypdf)."
             ),

@@ -361,7 +361,7 @@ _CORE_READ_OR_WORKSPACE_TOOLS = {
     "download_drive_file", "google_export_doc",  # external read -> workspace
     "google_export_sheet", "google_export_slides",
     "list_gmail_quest_labels", "get_gmail_messages", "list_gmail_labels",
-    "get_gmail_message_urls",
+    "get_gmail_message_urls", "save_gmail_attachment",
     "set_conversation_name",  # the run's own row
     # Opens an inline connect card at the top level only; the arm refuses
     # inference runs before any write.
@@ -392,8 +392,10 @@ _CORE_READ_OR_WORKSPACE_TOOLS = {
     "list_autoproject_runs", "read_autoproject_run",
 }
 _CORE_MUTATING_TOOLS = {
-    "archive_gmail_message", "modify_gmail_labels",
-    "create_gmail_draft", "send_gmail_to_self",
+    "archive_gmail_message", "unarchive_gmail_message", "triage_gmail_messages",
+    "modify_gmail_labels",
+    "create_gmail_draft", "update_gmail_draft", "delete_gmail_draft",
+    "send_gmail_to_self",
     # Quest Docs writes (no card when free; inference runs are read-only)
     "create_doc", "edit_doc", "append_to_doc", "add_doc_image",
     # Quest Tables row writes (same terms as the doc writes)

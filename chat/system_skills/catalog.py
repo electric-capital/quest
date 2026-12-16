@@ -803,8 +803,10 @@ per-run profile.
   `get_slack_conversation_replies`, `search_slack_messages`,
   `get_slack_user_info`, `list_slack_users`, `find_slack_channel`), the Gmail
   Simple tools (`get_gmail_messages`, `list_gmail_labels`,
-  `get_gmail_message_urls`, `create_gmail_draft`, `send_gmail_to_self`,
-  `archive_gmail_message`, `list_gmail_quest_labels`, `modify_gmail_labels`),
+  `get_gmail_message_urls`, `create_gmail_draft`, `update_gmail_draft`,
+  `delete_gmail_draft`, `send_gmail_to_self`, `archive_gmail_message`,
+  `unarchive_gmail_message`, `triage_gmail_messages`,
+  `list_gmail_quest_labels`, `modify_gmail_labels`),
   the Telegram reads (`telegram_get_me`, `telegram_list_dialogs`,
   `telegram_get_messages`, `telegram_list_contacts`), the memory reads
   (`memory_search`, `memory_list`), and -- when Quest Docs / Quest Tables
@@ -859,7 +861,7 @@ catalog** — exact `request_type` names and their required / optional
 - Telegram sends → `system:telegram`
 - Twitter/X DMs → `system:twitter`
 - Google Calendar invites → `system:calendar`
-- Gmail forwards of an existing message (`forward_gmail_message`) → `system:gmail`
+- Gmail sends, replies, draft sends, and forwards (`send_gmail_message`, `forward_gmail_message`) → `system:gmail`
 - Google Drive uploads, folder creation, and sharing/permissions (`upload_to_drive`, `create_drive_folder`, `update_drive_sharing`) → `system:drive`
 - Google Sheets cell edits (`edit_google_spreadsheet`) → `system:sheets`
 - GCP VM hard resets (`reset_gcp_instance`) → `system:gcp`
@@ -2088,7 +2090,7 @@ def register_system_skill(skill: SystemSkill) -> None:
 _register(SystemSkill(
     id="system:gmail",
     name="Gmail",
-    description="Read, draft, send-self, archive email via Gmail Simple tools and the Raw API; forward_gmail_message action request.",
+    description="Read, draft, triage, archive, save attachments via Gmail tools/Raw API; send_gmail_message, forward_gmail_message.",
     when_to_load="Load when the user asks about email, inbox, drafts, or attachments.",
     requires="google_services",
     content_builder=lambda base_url, _api_key: gmail_get_instructions(base_url),

@@ -24,6 +24,8 @@ PER_SERVICE_TYPE_NAMES = [
     "upload_to_drive",
     "create_drive_folder",
     "update_drive_sharing",
+    "send_gmail_message",
+    "forward_gmail_message",
     "create_skill",
     "edit_skill",
 ]
@@ -138,6 +140,7 @@ def test_system_calendar_documents_invite():
 def test_system_gmail_documents_forward():
     content = _skill_content("system:gmail")
     assert "forward_gmail_message" in content
+    assert "send_gmail_message" in content
     assert "message_id" in content
 
 

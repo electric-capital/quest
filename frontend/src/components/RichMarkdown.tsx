@@ -47,9 +47,16 @@ interface RichMarkdownProps {
   components?: Components;
   /** Syntax-highlight fenced code blocks (default true; math always renders). */
   highlight?: boolean;
+  /** Optional override for react-markdown's URL sanitiser. */
+  urlTransform?: (url: string) => string;
 }
 
-export function RichMarkdown({ children, components, highlight = true }: RichMarkdownProps) {
+export function RichMarkdown({
+  children,
+  components,
+  highlight = true,
+  urlTransform: customUrlTransform,
+}: RichMarkdownProps) {
   const chunk = useCodeAndMath(needsCodeAndMath(children, highlight));
   const rehypePlugins = useMemo(() => {
     if (!chunk) return [];
@@ -61,7 +68,7 @@ export function RichMarkdown({ children, components, highlight = true }: RichMar
       remarkPlugins={REMARK_PLUGINS}
       rehypePlugins={rehypePlugins}
       components={components}
-      urlTransform={urlTransform}
+      urlTransform={customUrlTransform ?? urlTransform}
     >
       {children}
     </ReactMarkdown>

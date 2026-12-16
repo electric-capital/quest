@@ -39,6 +39,7 @@ def _snippet(type_name: str, params: dict) -> str:
     ("edit_skill", "Saved"),
     ("edit_google_spreadsheet", "Saved"),
     ("upload_to_drive", "Uploaded"),
+    ("send_gmail_message", "Sent"),
     ("run_user_subagent", "Launched"),
     ("subagent_return", "Returned"),
 ])
@@ -80,6 +81,10 @@ def test_drive_snippets_cover_multi_and_legacy_shapes():
         "add": [{"type": "user", "email": "alice@example.com", "role": "writer"}],
         "current_sharing": {"file_name": "Q3 Budget"},
     }) == "Q3 Budget -- alice@example.com (Editor)"
+    assert _snippet("send_gmail_message", {
+        "to": ["alice@example.com"],
+        "subject": "Weekly Update",
+    }) == "Weekly Update → alice@example.com"
 
 
 def test_spreadsheet_and_skill_snippets():
