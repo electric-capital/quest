@@ -32,13 +32,14 @@ Conventions (shared by the three handlers):
 - The feature gate is checked first, before any DB work (``tables_disabled``).
 - The pre-card caller is the proposal's conversation: ``run_kind`` "slack"
   for a Slack-driven run, else "top_level", ``is_public`` from the
-  conversation's project. Slack runs never reach here
+  conversation's project or AutoProject
+  (``write_doc.proposal_context``). Slack runs never reach here
   (``ctx.is_slack_origin``); the arms still refuse them as defense in
   depth. Public conversations do reach here: the three table types are
   public-safe action requests (``PUBLIC_ACTION_REQUEST_TYPES``), and the
   access rule confines them to the conversation's own public tables (a
   private table is hidden there; ``create_table`` makes a public table
-  of the conversation's project, never a user table).
+  of the conversation's project or AutoProject, never a user table).
 - Execute re-resolves everything with the PROPOSAL's conversation context
   (:func:`execute_caller`, never a UI caller: invariant 1), records
   ``write_source(request_id)`` = ``action_request:<id>`` and the approver as
@@ -55,10 +56,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from chat.action_request_types.doc_precard import share_summary
-from chat.action_request_types.write_doc import (
-    conversation_autoproject_id,
-    project_is_public,
-)
+from chat.action_request_types.write_doc import ProposalContextError, proposal_context
 from chat.tables import service
 from chat.tables.access import create_table_deny_reason
 from chat.tables.constants import TABLE_MAX_PER_OWNER
@@ -194,20 +192,20 @@ async def precard_caller(
 ) -> service.Caller:
     """The proposal's caller.
 
-    Derives ``is_public`` from the conversation's project (a missing or
-    foreign project refuses with ``project_not_found``). ``run_kind`` is
-    ``"slack"`` for a Slack-driven run, else ``"top_level"``. A proposal
-    from an AutoProject run carries the run's ``autoproject_id``.
+    Derives ``is_public`` from the conversation's project or AutoProject (a
+    missing or foreign one refuses with ``project_not_found`` /
+    ``autoproject_not_found``). ``run_kind`` is ``"slack"`` for a
+    Slack-driven run, else ``"top_level"``. A proposal from an AutoProject
+    run carries the run's ``autoproject_id``.
     """
     run_kind = "slack" if is_slack_origin else "top_level"
     try:
-        is_public = await project_is_public(user, project_id)
-    except RuntimeError as exc:
-        raise refuse("project_not_found", str(exc)) from None
+        is_public, autoproject_id = await proposal_context(user, project_id, conversation_id)
+    except ProposalContextError as exc:
+        raise refuse(exc.code, str(exc)) from None
     return service.Caller(
         user=user, conversation_id=conversation_id, project_id=project_id,
-        is_public=is_public, run_kind=run_kind,
-        autoproject_id=await conversation_autoproject_id(conversation_id),
+        is_public=is_public, run_kind=run_kind, autoproject_id=autoproject_id,
     )
 
 
@@ -218,17 +216,17 @@ async def execute_caller(
     (``run_kind="top_level"``), never a UI caller (invariant 1).
 
     Raises:
-        RuntimeError: ``project_not_found: ...`` (the conversation's project
-            row is gone or not the user's).
+        RuntimeError: ``project_not_found: ...`` / ``autoproject_not_found:
+            ...`` (the conversation's project or AutoProject row is gone or
+            not the user's).
     """
     try:
-        is_public = await project_is_public(user, project_id)
-    except RuntimeError as exc:
-        raise RuntimeError(f"project_not_found: {exc}") from None
+        is_public, autoproject_id = await proposal_context(user, project_id, conversation_id)
+    except ProposalContextError as exc:
+        raise RuntimeError(f"{exc.code}: {exc}") from None
     return service.Caller(
         user=user, conversation_id=conversation_id, project_id=project_id,
-        is_public=is_public, run_kind="top_level",
-        autoproject_id=await conversation_autoproject_id(conversation_id),
+        is_public=is_public, run_kind="top_level", autoproject_id=autoproject_id,
     )
 
 
@@ -320,11 +318,12 @@ async def precard_create_table(
     propose a table (``denied``: Slack runs) -> ``target: "project"``
     needs a project conversation (``invalid_args``) and the user's project
     (``project_not_found``); ``target: "autoproject"`` needs an AutoProject
-    run (``invalid_args``) and the user's AutoProject
+    run (``invalid_args``) and the user's AutoProject with the
+    ``autoprojects`` gate open
     (``autoproject_not_found``); ``target: "user"`` is refused from a public
     conversation (``invalid_args``: user tables are always private) ->
-    the mode, which must be the conversation's own (the project's flag
-    for a project table, private for a user table; a disagreement with
+    the mode, which must be the conversation's own (the project's or
+    AutoProject's flag, private for a user table; a disagreement with
     ``caller.is_public`` refuses ``mode_mismatch``, fail-closed, as the
     service does) -> title / description (``invalid_request``) -> column
     specs (the ``ColumnSpecError`` code, naming the column) -> the title
@@ -347,6 +346,12 @@ async def precard_create_table(
         raise refuse("denied", reason)
 
     target = validated_params.get("target") or "user"
+    if not caller.is_public:
+        usable_target = "use target 'user' for a table of your own."
+    elif caller.autoproject_id:
+        usable_target = "use target 'autoproject' to create a public table of this AutoProject."
+    else:
+        usable_target = "use target 'project' to create a public table of this project."
     table_project_id: str | None = None
     table_autoproject_id: str | None = None
     project_title: str | None = None
@@ -356,8 +361,7 @@ async def precard_create_table(
         if not project_id:
             raise refuse(
                 "invalid_args",
-                "target 'project' needs a project conversation; use target "
-                "'user' for a table of your own.",
+                f"target 'project' needs a project conversation; {usable_target}",
             )
         project = await project_store.get_project(user["id"], project_id)
         if project is None:
@@ -369,15 +373,17 @@ async def precard_create_table(
         if not caller.autoproject_id:
             raise refuse(
                 "invalid_args",
-                "target 'autoproject' needs an AutoProject run; use target "
-                "'user' for a table of your own.",
+                f"target 'autoproject' needs an AutoProject run; {usable_target}",
             )
         from chat.autoprojects.constants import autoproject_not_found_message
+        from config import feature_gates
         from db import autoproject_store
 
-        autoproject = await autoproject_store.get_autoproject(
-            user["id"], caller.autoproject_id,
-        )
+        autoproject = None
+        if feature_gates.autoprojects_enabled_for(user.get("email") or ""):
+            autoproject = await autoproject_store.get_autoproject(
+                user["id"], caller.autoproject_id,
+            )
         if autoproject is None:
             raise refuse(
                 "autoproject_not_found",
@@ -385,12 +391,12 @@ async def precard_create_table(
             )
         table_autoproject_id = caller.autoproject_id
         autoproject_title = autoproject.get("title")
+        mode = "public" if autoproject["public"] else "private"
     elif caller.is_public:
         raise refuse(
             "invalid_args",
             "User tables are always private and cannot be created from a "
-            "public-project conversation; use target 'project' to create a "
-            "public table of this project.",
+            f"public conversation; {usable_target}",
         )
     if (mode == "public") != caller.is_public:
         raise refuse("mode_mismatch", _MODE_MISMATCH)

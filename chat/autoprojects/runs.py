@@ -256,8 +256,9 @@ async def settle_finished_run(
     """Everything that follows a run reaching a finished status (completed,
     stopped or failed), after the status write: close the run
     conversation's open cards (:func:`close_conversation_cards`, reason
-    ``autoproject_run_finished``), then mark the AutoProject unread when
-    ``mark_unread`` and publish (:func:`_after_status_change`).
+    ``autoproject_run_finished``), mark the AutoProject unread when
+    ``mark_unread`` and publish (:func:`_after_status_change`), then stop
+    the run's browser (:func:`_stop_run_browser`).
 
     The one follow-up of every finish: ``complete_autoproject_run``, a
     run completed without it, the user's Stop, a cancelled or failed
@@ -288,6 +289,23 @@ async def settle_finished_run(
             user_id, [run["conversation_id"]], reason=RUN_FINISHED_REASON,
         )
     await _after_status_change(run, mark_unread=mark_unread)
+    await _stop_run_browser(run["conversation_id"])
+
+
+async def _stop_run_browser(conversation_id: str) -> None:
+    """Stop the browser session a public AutoProject's run may have left: a
+    finished run takes no further message, so until the idle reap it would
+    only hold one of the user's ``BROWSER_MAX_PER_USER`` sessions. Never
+    raises."""
+    from chat.browser_sessions import browser_sessions
+
+    try:
+        await browser_sessions.stop(conversation_id, reason="AutoProject run finished")
+    except Exception:
+        logger.warning(
+            "[autoproject-run] stopping the browser session failed (conversation=%s)",
+            conversation_id, exc_info=True,
+        )
 
 
 async def end_run(

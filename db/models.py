@@ -2141,8 +2141,8 @@ class Doc(Base):
     ``<data_dir>/docs/<id>/`` (resolved only via ``ChatStorage.get_doc_dir``;
     see chat/docs/files.py). Rows are read and written through
     db/doc_store.py, which also enforces case-insensitive title uniqueness
-    per ``(owner_id, project_id, mode)`` -- a plain unique index cannot,
-    because the NULL ``project_id`` (user doc) case never collides in
+    per ``(owner_id, project_id, autoproject_id, mode)`` -- a plain unique
+    index cannot, because the NULL ids (user doc) case never collides in
     SQLite; the per-mode scope keeps a public conversation's create_doc
     from revealing private titles through the collision error.
     """
@@ -2177,8 +2177,7 @@ class Doc(Base):
     )
 
     # Non-NULL = AutoProject doc (deleted with the AutoProject); never set
-    # together with project_id (enforced in db/doc_store.py). An AutoProject
-    # doc is always "private".
+    # together with project_id (enforced in db/doc_store.py).
     autoproject_id: Mapped[Optional[str]] = mapped_column(
         String(36),
         sa.ForeignKey("autoprojects.id", ondelete="CASCADE"),
@@ -2192,9 +2191,10 @@ class Doc(Base):
         Text, nullable=False, default="", server_default=""
     )
 
-    # "private" | "public" (chat/docs/constants.py DOC_MODES). Project docs
-    # copy the project's immutable ``public`` flag at creation; user docs
-    # (NULL project_id) are always "private".
+    # "private" | "public" (chat/docs/constants.py DOC_MODES). Project and
+    # AutoProject docs copy the immutable ``public`` flag of their project
+    # or AutoProject at creation; user docs (neither id) are always
+    # "private".
     mode: Mapped[str] = mapped_column(String(16), nullable=False)
 
     # Cached bytes of doc.md and file count of assets/, for list views.
@@ -2457,9 +2457,9 @@ class DataTable(Base):
     through db/table_store.py; the table's data rows and change log live in
     ``<data_dir>/tables/<id>/table.db`` (resolved only via
     ``ChatStorage.get_table_dir``). The store also enforces case-insensitive
-    title uniqueness per ``(owner_id, project_id, mode)`` exactly as for
-    :class:`Doc` (a plain unique index cannot, because the NULL
-    ``project_id`` case never collides in SQLite). The SQL table is
+    title uniqueness per ``(owner_id, project_id, autoproject_id, mode)``
+    exactly as for :class:`Doc` (a plain unique index cannot, because the
+    NULL ids case never collides in SQLite). The SQL table is
     ``data_tables`` because ``tables`` reads badly next to SQLAlchemy
     metadata.
     """
@@ -2494,8 +2494,7 @@ class DataTable(Base):
     )
 
     # Non-NULL = AutoProject table (deleted with the AutoProject); never set
-    # together with project_id (enforced in db/table_store.py). An
-    # AutoProject table is always "private".
+    # together with project_id (enforced in db/table_store.py).
     autoproject_id: Mapped[Optional[str]] = mapped_column(
         String(36),
         sa.ForeignKey("autoprojects.id", ondelete="CASCADE"),
@@ -2510,8 +2509,9 @@ class DataTable(Base):
     )
 
     # "private" | "public" (chat/tables/constants.py TABLE_MODES). Project
-    # tables copy the project's immutable ``public`` flag at creation; user
-    # tables (NULL project_id) are always "private".
+    # and AutoProject tables copy the immutable ``public`` flag of their
+    # project or AutoProject at creation; user tables (neither id) are
+    # always "private".
     mode: Mapped[str] = mapped_column(String(16), nullable=False)
 
     # Ordered column list (DB column ``schema``; the attribute is renamed so

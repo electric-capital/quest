@@ -8,8 +8,8 @@ import type { TableListRow } from '../api/types';
 /**
  * What sharing does for this table, as the owner's Share dialog explains it
  * (matching chat/tables/access.py):
- * - private tables: once shared, conversation writes need approval (a user or
- *   AutoProject table is always private);
+ * - private tables: once shared, conversation writes need approval (a user
+ *   table is always private);
  * - scope: recipients' conversations can use a shared user table, never a
  *   project or AutoProject table;
  * - history and columns: editors (owner and write shares) see and restore the
@@ -18,7 +18,8 @@ import type { TableListRow } from '../api/types';
  */
 export function tableShareDialogNotes(table: TableListRow): string[] {
   const notes: string[] = [];
-  const isPrivate = !table.project_id || table.mode === 'private';
+  const isUserTable = !table.project_id && !table.autoproject_id;
+  const isPrivate = isUserTable || table.mode === 'private';
   if (isPrivate) {
     notes.push('Once shared, Quest asks for approval before any conversation changes this table.');
   }

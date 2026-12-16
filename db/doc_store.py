@@ -326,9 +326,10 @@ async def _title_taken(
     public conversation's ``create_doc(title=...)`` must never learn from
     the collision error whether a private doc of that title exists. Since
     user docs are always private (``create_doc`` refuses a public one) and
-    project docs all carry their project's mode, a public conversation's
-    creates only ever land in its public project's namespace and the mode
-    key is a belt-and-braces no-op.
+    project and AutoProject docs all carry their project's or AutoProject's
+    mode, a public conversation's creates only ever land in that public
+    project's or AutoProject's namespace and the mode key is a
+    belt-and-braces no-op.
 
     Check-then-insert: two simultaneous creates (or renames) with the same
     title can both pass, exactly like the skills store. The UI and the
@@ -427,9 +428,9 @@ async def create_doc(
         title: 1..200 chars after stripping; unique case-insensitively per
             ``(owner_id, project_id, autoproject_id, mode)``.
         description: 0..500 chars after stripping.
-        mode: ``"private"`` or ``"public"`` (project docs: the caller passes
-            the project's mode). A user or AutoProject doc must be
-            ``"private"``.
+        mode: ``"private"`` or ``"public"`` (project and AutoProject docs:
+            the caller passes the project's or AutoProject's mode). A user
+            doc must be ``"private"``.
         project_id: The owning project, None otherwise.
         autoproject_id: The owning AutoProject, None otherwise; never
             together with ``project_id``.
@@ -454,9 +455,10 @@ async def create_doc(
     clean_title = _validate_title(title)
     clean_description = _validate_description(description)
     _validate_mode(mode)
-    if project_id is None and mode != "private":
+    if project_id is None and autoproject_id is None and mode != "private":
         raise DocValidationError(
-            "User docs are always private; only project docs can be public."
+            "User docs are always private; only project and AutoProject docs "
+            "can be public."
         )
     _validate_count(content_size, "content_size")
 
@@ -509,6 +511,7 @@ async def list_accessible_docs(
     include_project_docs: bool = False,
     include_owned_project_docs: bool = False,
     source_project_ids: Collection[str] = (),
+    source_autoproject_ids: Collection[str] = (),
     autoproject_id: Optional[str] = None,
     include_autoproject_docs: bool = False,
     include_owned_autoproject_docs: bool = False,
@@ -533,9 +536,9 @@ async def list_accessible_docs(
         - ``include_project_docs`` with ``project_id``: that project's docs;
         - ``include_owned_project_docs``: the docs of every project the
           user owns (any mode) -- what a standalone conversation may read;
-        - ``source_project_ids``: the public docs (``mode="public"``) of
-          those projects -- a private project's doc sources, readable from
-          its conversations;
+        - ``source_project_ids`` / ``source_autoproject_ids``: the public
+          docs (``mode="public"``) of those projects and AutoProjects -- a
+          private project's doc sources, readable from its conversations;
         - ``include_autoproject_docs`` with ``autoproject_id``: that
           AutoProject's docs;
         - ``include_owned_autoproject_docs``: the docs of every AutoProject
@@ -549,14 +552,15 @@ async def list_accessible_docs(
         include_project_docs: Include ``project_id``'s docs.
         include_owned_project_docs: Include the project docs the user owns.
         source_project_ids: Projects whose public docs to include.
+        source_autoproject_ids: AutoProjects whose public docs to include.
         autoproject_id: AutoProject whose docs to include (with
             include_autoproject_docs).
         include_autoproject_docs: Include ``autoproject_id``'s docs.
         include_owned_autoproject_docs: Include the AutoProject docs the
             user owns.
-        mode: Optional ``"private"`` / ``"public"`` filter. Public-project
-            callers pass ``"public"`` so the SQL ``LIMIT`` applies to the
-            set they can actually see instead of being eaten by hidden rows.
+        mode: Optional ``"private"`` / ``"public"`` filter. Public callers
+            pass ``"public"`` so the SQL ``LIMIT`` applies to the set they
+            can actually see instead of being eaten by hidden rows.
         owned_only: Only docs ``user_id`` owns (no share-based candidates).
         limit: Optional row cap (callers fetch ``limit + 1`` for has_more).
         before: Optional keyset cursor ``(updated_at, id)``: only rows
@@ -584,6 +588,10 @@ async def list_accessible_docs(
     if source_project_ids:
         scope_conds.append(
             and_(Doc.project_id.in_(list(source_project_ids)), Doc.mode == "public")
+        )
+    if source_autoproject_ids:
+        scope_conds.append(
+            and_(Doc.autoproject_id.in_(list(source_autoproject_ids)), Doc.mode == "public")
         )
     if not scope_conds:
         return []

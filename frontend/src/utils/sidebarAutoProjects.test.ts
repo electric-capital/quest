@@ -8,6 +8,7 @@ function row(id: string, last_activity_at: string | null): AutoProjectListRow {
   return {
     id,
     title: id,
+    public: false,
     folder_id: null,
     archived: false,
     last_activity_at,

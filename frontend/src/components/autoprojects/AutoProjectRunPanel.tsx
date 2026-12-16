@@ -85,6 +85,7 @@ export function AutoProjectRunPanel({
   onOpenFile: (workspacePath: string, filename: string, source: FileSource) => void
 }) {
   const autoprojectId = autoproject.id
+  const isPublic = autoproject.public
   const lookup = useAutoProjectRun(autoprojectId, conversationId, changeSeq)
   const run = lookup.run
   // AutoProjectPage keys the panel by conversation: another run starts on its transcript.
@@ -96,8 +97,8 @@ export function AutoProjectRunPanel({
   }, [onResolved, conversationId, resolvedSeq])
 
   const ctx = useMemo<AutoProjectRunPanelContextValue | null>(
-    () => (run ? { autoprojectId, questions: run.questions } : null),
-    [autoprojectId, run],
+    () => (run ? { autoprojectId, isPublic, questions: run.questions } : null),
+    [autoprojectId, isPublic, run],
   )
   const chatSource = useMemo(() => conversationSource(conversationId), [conversationId])
 

@@ -2,7 +2,8 @@
 // app, and the first Send creating the AutoProject (POST /autoprojects with
 // the prompt), then the run conversation (POST /autoprojects/{id}/runs), then
 // the `send_message` on the socket, before it navigates to the new page. A
-// refused create shows inline and starts nothing. The composer is stubbed:
+// refused create shows inline and starts nothing. The "Public AutoProject"
+// box goes out as `public` and switches the composer. The composer is stubbed:
 // AutoProjectComposer has its own tests.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -60,20 +61,23 @@ vi.mock('../../contexts/ConversationSkillsContext', () => ({
 vi.mock('./AutoProjectComposer', async () => {
   const { useState } = await import('react');
   return {
-    AutoProjectComposer: ({ onSubmit, placeholder, busy }: {
+    AutoProjectComposer: ({ onSubmit, onModelChange, isPublic, placeholder, busy }: {
       onSubmit: (s: AutoProjectComposerSubmission) => void;
+      onModelChange?: () => void;
+      isPublic?: boolean;
       placeholder?: string;
       busy?: boolean;
     }) => {
       const [text, setText] = useState('');
       return (
-        <div>
+        <div data-testid="composer" data-public={String(isPublic)}>
+          <button type="button" onClick={() => onModelChange?.()}>Pick model</button>
           <textarea placeholder={placeholder} value={text} onChange={(e) => setText(e.target.value)} />
           <button
             type="button"
             disabled={busy}
             onClick={() => onSubmit({
-              text: text.trim(), model: null, thinkingEffort: null, skillIds: ['s1'], files: [], imageFiles: [],
+              text: text.trim(), model: 'm1', thinkingEffort: null, skillIds: ['s1'], files: [], imageFiles: [],
             })}
           >
             Send
@@ -139,7 +143,7 @@ describe('NewAutoProjectPage', () => {
 
     await waitFor(() => expect(mocks.sent).toHaveLength(1));
     expect(mocks.log).toEqual(['POST /autoprojects', 'POST /autoprojects/ap1/runs', 'ws:send_message']);
-    expect(mocks.createAutoProject).toHaveBeenCalledWith({ prompt: 'Plan the offsite in March' });
+    expect(mocks.createAutoProject).toHaveBeenCalledWith({ prompt: 'Plan the offsite in March', public: false });
     expect(mocks.sent[0]).toMatchObject({
       op: 'send_message',
       conversation_id: 'run-c1',
@@ -175,6 +179,38 @@ describe('NewAutoProjectPage', () => {
     expect(mocks.sent).toEqual([]);
     expect(mocks.setQueuedSkills).toHaveBeenCalledWith(expect.any(String), ['s1']);
     expect(screen.getByTestId('location').textContent).toBe('/autoprojects/new');
+  });
+
+  it('creates a public AutoProject from the checkbox, the composer public from the tick on', async () => {
+    renderPage();
+    const box = screen.getByRole('checkbox', { name: /Public AutoProject/ }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(screen.getByTestId('composer').dataset.public).toBe('false');
+    expect(screen.getByText(/Cannot be changed later\./)).toBeTruthy();
+
+    // A model picked before the tick is no pick for the public menu.
+    fireEvent.click(screen.getByRole('button', { name: 'Pick model' }));
+    fireEvent.click(box);
+    expect(screen.getByTestId('composer').dataset.public).toBe('true');
+    typeAndSend('Survey the public filings');
+    expect(box.disabled).toBe(true);
+    await waitFor(() => expect(mocks.createAutoProject).toHaveBeenCalledTimes(1));
+    expect(mocks.createAutoProject).toHaveBeenCalledWith({ prompt: 'Survey the public filings', public: true });
+  });
+
+  it('stays public when the create is retried without a refused model', async () => {
+    mocks.createAutoProject.mockReset()
+      .mockRejectedValueOnce(new ApiClientError('Not allowed', 400, 'model_not_allowed'))
+      .mockResolvedValueOnce({ id: 'ap1', title: 'Survey' });
+    renderPage();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Public AutoProject/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Pick model' }));
+    typeAndSend('Survey');
+    await waitFor(() => expect(mocks.createAutoProject).toHaveBeenCalledTimes(2));
+    expect(mocks.createAutoProject.mock.calls.map(([body]) => body)).toEqual([
+      { prompt: 'Survey', public: true, model: 'm1', thinking_effort: null },
+      { prompt: 'Survey', public: true },
+    ]);
   });
 
   it('asks for a prompt when Send carries none', () => {

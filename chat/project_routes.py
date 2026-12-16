@@ -12,9 +12,11 @@ from chat.conversation_access import require_owned_project
 from chat.docs import files as doc_files
 from chat.realtime import bus, events as realtime_events
 from chat.storage import ChatStorage, read_conversation_with_retry
+from config.feature_gates import autoprojects_enabled_for
 from db import doc_store
 from db.project_store import (
     create_project,
+    list_doc_source_autoprojects,
     list_doc_source_projects,
     list_projects,
     set_doc_source_projects,
@@ -59,9 +61,12 @@ class UpdateProjectRequest(BaseModel):
 
 
 class UpdateDocSourcesRequest(BaseModel):
-    # Full replacement: the public projects whose Quest Docs this (private)
-    # project's conversations may read. Empty list = no access.
+    # Each list is a full replacement of its own kind: the public projects
+    # and public AutoProjects whose Quest Docs and Tables this (private)
+    # project's conversations may read. Empty list = no access; an omitted
+    # source_autoproject_ids leaves the AutoProject sources unchanged.
     source_project_ids: list[str]
+    source_autoproject_ids: Optional[list[str]] = None
 
 
 class CreateProjectConversationRequest(BaseModel):
@@ -177,8 +182,8 @@ async def create_project_from_conversation(
             },
         )
     if meta.get("autoproject_id"):
-        # An AutoProject run never belongs to a project (it is always private;
-        # its record is the AutoProject, not the conversation).
+        # An AutoProject run never belongs to a project: its record is the
+        # AutoProject, not the conversation.
         raise HTTPException(
             status_code=400,
             detail={
@@ -342,20 +347,36 @@ def _doc_source_row(project: dict) -> dict:
     }
 
 
+async def _doc_sources_body(user: dict, project_id: str, autoprojects_open: bool) -> dict:
+    """The response of both doc-sources routes. No AutoProject is listed
+    while the ``autoprojects`` gate is closed for the user."""
+    sources = await list_doc_source_projects(user["id"], project_id)
+    autoprojects = (
+        await list_doc_source_autoprojects(user["id"], project_id)
+        if autoprojects_open else []
+    )
+    return {
+        "sources": [_doc_source_row(p) for p in sources],
+        "autoproject_sources": autoprojects,
+    }
+
+
 @router.get("/projects/{project_id}/doc-sources")
 async def get_project_doc_sources(
     project_id: str,
     user: dict = Depends(get_current_user_cookie_or_apikey_checked),
 ):
-    """The public projects whose Quest Docs this project's conversations
-    may read (Project Settings > Project Access), by name.
+    """The public projects (``sources``, by name) and public AutoProjects
+    (``autoproject_sources``, by title) whose Quest Docs and Tables this
+    project's conversations may read (Project Settings > Project Access).
 
     404 for unknown projects and other users' projects, like every by-id
     endpoint.
     """
     await require_owned_project(user["id"], project_id)
-    sources = await list_doc_source_projects(user["id"], project_id)
-    return {"sources": [_doc_source_row(p) for p in sources]}
+    return await _doc_sources_body(
+        user, project_id, autoprojects_enabled_for(user.get("email") or ""),
+    )
 
 
 @router.put("/projects/{project_id}/doc-sources")
@@ -367,14 +388,19 @@ async def update_project_doc_sources(
     """Replace the project's doc sources (``set_doc_source_projects``).
 
     The project must be private (400 ``public_project_no_doc_sources``);
-    every source must be one of the caller's public projects and not the
-    project itself (400 ``invalid_doc_source``). Returns the new list like
-    the GET.
+    every source must be one of the caller's public projects or public
+    AutoProjects and not the project itself (400 ``invalid_doc_source``; a
+    closed ``autoprojects`` gate reads like a missing AutoProject). Both
+    lists are validated before either is written. Returns the new lists
+    like the GET.
     """
     await require_owned_project(user["id"], project_id)
+    autoprojects_open = autoprojects_enabled_for(user.get("email") or "")
     try:
         sources = await set_doc_source_projects(
             user["id"], project_id, body.source_project_ids,
+            body.source_autoproject_ids,
+            autoprojects_enabled=autoprojects_open,
         )
     except ValueError as e:
         # ProjectDocSourceError (matched by its ``code`` rather than by
@@ -388,7 +414,7 @@ async def update_project_doc_sources(
             status_code=404,
             detail={"error": "not_found", "message": "Project not found"},
         )
-    return {"sources": [_doc_source_row(p) for p in sources]}
+    return await _doc_sources_body(user, project_id, autoprojects_open)
 
 
 @router.put("/projects/{project_id}/archive")

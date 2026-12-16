@@ -1,5 +1,7 @@
 """Top-level and loop-only tool declarations (sub-agent spawners, action requests, finish arms)."""
 
+import copy
+
 from chat.autoprojects.constants import (
     AUTOPROJECT_AGENT_BRIEF_MAX_CHARS,
     AUTOPROJECT_BRIEF_MAX_CHARS,
@@ -522,6 +524,18 @@ _PUBLIC_CREATE_ACTION_REQUEST: ToolSpec = {
 }
 
 
+# The same tool in a public AutoProject's run, whose docs and tables are the
+# AutoProject's.
+_PUBLIC_AUTOPROJECT_CREATE_ACTION_REQUEST: ToolSpec = {
+    **_PUBLIC_CREATE_ACTION_REQUEST,
+    "description": (
+        _PUBLIC_CREATE_ACTION_REQUEST["description"]
+        .replace("this project", "this AutoProject")
+        .replace('target: "project"', 'target: "autoproject"')
+    ),
+}
+
+
 _RETURN_TO_CALLER: ToolSpec = {
     "name": "return_to_caller",
     "description": (
@@ -632,6 +646,18 @@ _ROUTINE_COMPLETED: ToolSpec = {
 }
 
 
+# How a title that is already set changes: only the user can in a public run
+# (rename_autoproject is not one of its action request types).
+_AUTOPROJECT_RENAME_HINT = (
+    "To change a title that is already set, propose it with "
+    "`create_action_request(request_type=\"rename_autoproject\", "
+    "params={\"title\": \"...\"})`, which the user approves."
+)
+_PUBLIC_AUTOPROJECT_RENAME_HINT = (
+    "Only the user can change a title that is already set, on the AutoProject page."
+)
+
+
 _COMPLETE_AUTOPROJECT_RUN: ToolSpec = {
     "name": "complete_autoproject_run",
     "description": (
@@ -717,17 +743,21 @@ _COMPLETE_AUTOPROJECT_RUN: ToolSpec = {
                     "Optional short title for this AutoProject (at most "
                     f"{AUTOPROJECT_TITLE_MAX_CHARS} characters). Used only while "
                     "the AutoProject still has the default title cut from "
-                    "its first prompt; ignored otherwise. To change a title "
-                    "that is already set, propose it with "
-                    "`create_action_request(request_type="
-                    "\"rename_autoproject\", params={\"title\": \"...\"})`, "
-                    "which the user approves."
+                    "its first prompt; ignored otherwise. "
+                    + _AUTOPROJECT_RENAME_HINT
                 ),
             },
         },
         "required": ["summary", "result", "notes"],
     },
 }
+
+
+_PUBLIC_COMPLETE_AUTOPROJECT_RUN: ToolSpec = copy.deepcopy(_COMPLETE_AUTOPROJECT_RUN)
+_title_schema = _PUBLIC_COMPLETE_AUTOPROJECT_RUN["parameters"]["properties"]["autoproject_title"]
+_title_schema["description"] = _title_schema["description"].replace(
+    _AUTOPROJECT_RENAME_HINT, _PUBLIC_AUTOPROJECT_RENAME_HINT,
+)
 
 
 _ASK_AUTOPROJECT_QUESTION: ToolSpec = {
@@ -770,15 +800,21 @@ _ASK_AUTOPROJECT_QUESTION: ToolSpec = {
 }
 
 
+_AGENT_BRIEF_REFERENCES = (
+    "entity and resource IDs in external systems (Drive folder IDs, "
+    "Doc/Table/Sheet IDs, Slack channel IDs, ticket/account IDs)"
+)
+_PUBLIC_AGENT_BRIEF_REFERENCES = "source URLs, Quest Doc and Quest Table IDs"
+
+
 _UPDATE_AUTOPROJECT_AGENT_BRIEF: ToolSpec = {
     "name": "update_autoproject_agent_brief",
     "description": (
         "Replace this AutoProject's agent-facing brief (internal working notes "
         "and technical documentation for future runs -- collapsed by default "
         "in the UI). Use this for durable details useful to future agent runs "
-        "that a human does not need in the main user-facing brief: entity and "
-        "resource IDs in external systems (Drive folder IDs, Doc/Table/Sheet "
-        "IDs, Slack channel IDs, ticket/account IDs), folder and workspace "
+        "that a human does not need in the main user-facing brief: "
+        f"{_AGENT_BRIEF_REFERENCES}, folder and workspace "
         "locations (`autoproject://` paths, directory structures), API quirks, "
         "schemas, query patterns and conventions. Rewrite to the current state "
         "rather than appending run-by-run logs. Does NOT end the run -- still "
@@ -811,6 +847,14 @@ _UPDATE_AUTOPROJECT_AGENT_BRIEF: ToolSpec = {
         },
         "required": ["agent_brief"],
     },
+}
+
+
+_PUBLIC_UPDATE_AUTOPROJECT_AGENT_BRIEF: ToolSpec = {
+    **_UPDATE_AUTOPROJECT_AGENT_BRIEF,
+    "description": _UPDATE_AUTOPROJECT_AGENT_BRIEF["description"].replace(
+        _AGENT_BRIEF_REFERENCES, _PUBLIC_AGENT_BRIEF_REFERENCES,
+    ),
 }
 
 

@@ -2,8 +2,8 @@
  * Modal for editing project settings.
  *
  * Sidebar navigation with four sections: General, Skills, Project Access (which
- * public projects' Quest Docs and Quest Tables this private project may read)
- * and Danger Zone
+ * public projects' and AutoProjects' Quest Docs and Quest Tables this private
+ * project may read) and Danger Zone
  * (archive / unarchive, then the two-step delete).
  * Follows the same pattern as SettingsModal.tsx, including the mobile
  * full-screen two-tier takeover (section list first, content slides over).
@@ -50,8 +50,8 @@ const MAIN_SECTIONS: SectionEntry[] = [
 ];
 
 /**
- * Public projects cannot have project skills and never read other
- * projects' docs or tables, so the Skills and Project Access sections are hidden.
+ * Public projects cannot have project skills and never read docs or tables
+ * from elsewhere, so the Skills and Project Access sections are hidden.
  */
 const PUBLIC_MAIN_SECTIONS: SectionEntry[] = MAIN_SECTIONS.filter(
   (s) => s.id !== 'skills' && s.id !== 'docs'

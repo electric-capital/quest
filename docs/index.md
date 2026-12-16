@@ -31,8 +31,8 @@
 | [action-requests.md](architecture/action-requests.md) | Agent-proposed writes that need user approval: request types, validation, approval cards, blocking and resume |
 | [project-db.md](architecture/project-db.md) | Deprecated per-project SQLite database behind the project_db_query tool: deprecation gate, limits, ATTACH blocking, table browser |
 | [projects.md](architecture/projects.md) | Projects: conversation and project workspaces, instructions, skills, conversion from a chat, archiving, Project Access (doc and table sources) |
-| [public-projects.md](architecture/public-projects.md) | Public projects: internet-enabled sandbox with internal resources cut off, enforcement layers, public prompt and image |
-| [public-browser.md](architecture/public-browser.md) | Browser for public projects: one headless Chromium container per conversation, agent protocol, session manager and reaping, browser tools and gate |
+| [public-projects.md](architecture/public-projects.md) | Public projects and AutoProjects: internet-enabled sandbox, internal resources cut off, enforcement layers, prompt and image |
+| [public-browser.md](architecture/public-browser.md) | Browser for public projects and AutoProjects: one headless Chromium container per conversation, agent protocol, reaping, tools and gate |
 | [quest-docs.md](architecture/quest-docs.md) | Quest Docs (in-app markdown docs): storage, access rule, sharing, editing, history, model tools, approvals, frontend |
 | [write-doc-request.md](architecture/write-doc-request.md) | The write_doc action request: operations incl. grouped edits, pre-card and per-edit card diffs, approve-time re-check, attribution, card rendering |
 | [doc-notes.md](architecture/doc-notes.md) | Quest Doc notes (per-doc instructions and memories): data model, seen record, delivery, write refusal, write_doc pin, routes, events |

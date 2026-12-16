@@ -211,7 +211,7 @@ export function isModelAllowedFor(model: ModelInfo, visibility: ModelVisibility)
  * Models offerable for new selection in a conversation of the given
  * visibility: everything known except deprecated entries and models the
  * admin has unticked for that visibility (Settings > Model Selection).
- * Defaults to private, which covers every picker outside a public project
+ * Defaults to private, which covers every picker outside a public project or AutoProject
  * (composer, routines, Slack default). Callers still intersect with the
  * server's `available_models` (credentialed, enabled, healthy) before
  * offering them.

@@ -70,7 +70,7 @@ export function TablesReportTable() {
             >
               Tables
             </th>
-            <th className="col-w7" title="Tables of public projects">
+            <th className="col-w7" title="Tables of public projects and public AutoProjects">
               Public
             </th>
             <th className="col-w7" title="Tables with at least one share (a user or everyone)">

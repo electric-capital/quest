@@ -232,7 +232,7 @@ def test_list_accessible_docs_mode_filter_applies_before_limit(env):
             await db.refresh(project)
             return project.id
 
-    # Only project docs can be public.
+    # A user doc cannot be public.
     project_id = _run(_project())
     pub = _run(store.create_doc(alice, "Public one", mode="public", project_id=project_id))
 

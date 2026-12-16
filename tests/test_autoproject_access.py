@@ -95,7 +95,7 @@ class TestFeatureGate:
         assert get_user_connected_services(user)[AUTOPROJECTS_SERVICE_KEY] is False
         fg.set_feature_enabled(fg.FEATURE_AUTOPROJECTS, True)
         assert get_user_connected_services(user)[AUTOPROJECTS_SERVICE_KEY] is True
-        # An AutoProject run is never public.
+        # It gates no public system skill, the one thing this map is for.
         assert get_public_connected_services(user)[AUTOPROJECTS_SERVICE_KEY] is False
 
     def test_me_reports_enabled_features(self, env):

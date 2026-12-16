@@ -829,7 +829,7 @@ async def copy_revision(
     Editors only (owner or write share; a read-only viewer gets
     ``forbidden``, re-checked against a fresh row after the snapshot is
     read and before anything is created), from any doc they can see -- a
-    project doc or a public-project doc included: the copy is always a
+    project, AutoProject or public doc included: the copy is always a
     private user doc of the caller (a recipient cannot write into the
     owner's project; public -> private is taint-safe).
 

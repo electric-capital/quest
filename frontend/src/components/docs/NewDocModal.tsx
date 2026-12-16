@@ -8,8 +8,8 @@
  * mode badge (utils/docMode).
  *
  * Opened from an AutoProject page it takes `autoproject`: the location is
- * that AutoProject (shown as a read-only line, no select) and the doc is
- * created with its `autoproject_id`.
+ * that AutoProject (shown as a read-only line, no select), the doc is
+ * created with its `autoproject_id` and takes its mode the same way.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -34,7 +34,7 @@ interface NewDocModalProps {
   // Preselected location (the filtered project), or null for "Your docs".
   initialProjectId: string | null;
   // The AutoProject the doc is created in; the location is then fixed.
-  autoproject?: { id: string; title: string } | null;
+  autoproject?: { id: string; title: string; public: boolean } | null;
   onCreated: (doc: Doc) => void;
 }
 
@@ -86,8 +86,8 @@ export function NewDocModal({
     autoprojectId || location === USER_DOCS_LOCATION
       ? null
       : (projects.find((p) => p.id === location) ?? null);
-  // The mode a project doc inherits; only a public one is shown.
-  const inheritedMode: DocMode = selectedProject?.public ? 'public' : 'private';
+  // The mode a project or AutoProject doc inherits; only a public one is shown.
+  const inheritedMode: DocMode = (autoproject ?? selectedProject)?.public ? 'public' : 'private';
 
   const handleSubmit = useCallback(
     async (e: React.FormEvent) => {
@@ -189,9 +189,9 @@ export function NewDocModal({
           </>
         )}
 
-        {selectedProject && shouldShowDocModeBadge(inheritedMode) && (
+        {shouldShowDocModeBadge(inheritedMode) && (
           <p className="new-doc-mode-inherited">
-            Mode: <strong>Public</strong> — inherited from the project
+            Mode: <strong>Public</strong> — inherited from the {autoproject ? 'AutoProject' : 'project'}
           </p>
         )}
 

@@ -556,6 +556,12 @@
   color: var(--text-secondary);
 }
 
+/* Same quiet globe as the sidebar's public badge. */
+.autoprojects-list-row-public {
+  flex-shrink: 0;
+  opacity: 0.65;
+}
+
 .autoprojects-list-row-state {
   flex-shrink: 0;
   display: inline-flex;

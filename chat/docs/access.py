@@ -23,20 +23,23 @@ inference_api, user_subagent and script runs)::
     | Public, shared        | Read     | Read         | Free   | read: Read  | Read (*)  |
     |                       |          |              |        | write: Free |           |
 
-(*) scripts included: a sandbox script carries the project and mode of the
-conversation that launched it, so it has that conversation's reach. (Public
-containers have no tool bridge, so no script reads a public doc today; the
-rule needs no special case for it.)
+(*) scripts included: a sandbox script carries the project, AutoProject and
+mode of the conversation that launched it, so it has that conversation's
+reach. (Public containers have no tool bridge, so no script reads a public
+doc today; the rule needs no special case for it.)
 
-A user doc (``project_id`` None) is always private: the "Public" rows only
-ever describe docs of a public project, and every "Public owner / Public
-recipient" cell of a user doc is Hidden. The "Private owner / Private
-recipient" cells of the Public rows are reached from the conversations of
-a private project that lists the doc's project as a doc source (rule 2,
-``doc_source_project_ids``): there a public doc is readable, never
-writable. A stored ``mode="public"`` on a user doc (a leftover of the
-dropped user-doc mode switch; migration ``e1b7c4d9a2f6`` flips them) is
-evaluated as ``private`` for every decision below.
+A user doc (neither ``project_id`` nor ``autoproject_id``) is always
+private: the "Public" rows only ever describe docs of a public project or
+of a public AutoProject, and every "Public owner / Public recipient" cell
+of a user doc is Hidden. Their two "Public" columns are the conversations
+of the doc's own public project or the runs of its own public AutoProject.
+The "Private owner" cell of the Public rows is reached from the owner's
+standalone conversations and, like "Private recipient" (project docs
+only), from the conversations of a private project that lists the doc's
+project or AutoProject under Project Access (rule 2): there a public doc
+is readable, never writable. A stored ``mode="public"`` on a user doc (a
+leftover of the dropped user-doc mode switch; migration ``e1b7c4d9a2f6``
+flips them) is evaluated as ``private`` for every decision below.
 
 (Read-only run kinds read only docs they can see: rules 1-3 below still
 apply to them.)
@@ -73,14 +76,24 @@ Rules layered on the matrix, applied in this order:
    confined to their own project's docs, and a sandbox script reaches what
    the conversation that launched it reaches (it carries that
    conversation's project and mode; ``chat/sandbox_tokens.py``).
-   AutoProject docs (``autoproject_id`` set, always private) follow the
-   same shape: the matrix applies only from the runs of that AutoProject
-   (the caller's ``autoproject_id``) and from the UI. The OWNER's other
-   private standalone conversations, another AutoProject's runs included,
-   read them (``DENY_OUTSIDE_AUTOPROJECT``); project conversations, public
-   conversations and share recipients' conversations see Hidden. All of
-   this holds only while the ``autoprojects`` gate is open for the calling
-   user (``autoprojects_enabled``): without it an AutoProject doc is Hidden
+   AutoProject docs (``autoproject_id`` set, in their AutoProject's mode)
+   follow the same shape: the matrix applies only from the runs of that
+   AutoProject (the caller's ``autoproject_id``) and from the UI. From
+   every other conversation only the OWNER reads them, read-only:
+
+   - from the other private standalone conversations, another private
+     AutoProject's runs included, whatever the doc's mode
+     (``DENY_OUTSIDE_AUTOPROJECT``; the public-from-private wording for a
+     public doc);
+   - a PUBLIC doc from the conversations of a private project that lists
+     the AutoProject under Project Access (``doc_source_autoproject_ids``;
+     stored in ``project_autoproject_sources``).
+
+   Other project conversations, every other public conversation (a public
+   project's, another public AutoProject's run) and share recipients'
+   conversations see Hidden. All of this holds only while the
+   ``autoprojects`` gate is open for the calling user
+   (``autoprojects_enabled``): without it an AutoProject doc is Hidden
    from everyone, the owner and the UI included.
 3. A public conversation never learns of a private doc (Hidden, even for
    the owner and even with a write share).
@@ -96,7 +109,8 @@ Rules layered on the matrix, applied in this order:
    menu): every Free verdict a *conversation* would get becomes Approval
    (``required_by_owner=True`` on the verdict, so the notes say why) --
    the owner's unshared private doc and a public doc in its public
-   project included (public conversations open the ``write_doc`` card;
+   project or AutoProject included (public conversations open the
+   ``write_doc`` card;
    it is one of the public-safe action request types,
    ``PUBLIC_ACTION_REQUEST_TYPES`` in ``chat/llm/tool_schemas.py``).
    Where no approval card can be opened the write is denied instead:
@@ -106,15 +120,17 @@ Rules layered on the matrix, applied in this order:
 
 Taint (invariant 1): a private conversation never gets a non-denied write
 verdict on a public doc, and a conversation only creates docs in its own
-mode -- :func:`creation_mode` for project docs, while user docs (always
-private) cannot be created from a public conversation at all.
+mode -- :func:`creation_mode` for project and AutoProject docs, while user
+docs (always private) cannot be created from a public conversation at all.
 
 Callers pass ``is_public=False`` and ``project_id=None`` for the ``ui`` run
-kind; a ``script`` caller carries the ``project_id`` and ``is_public`` of the
-conversation that launched it (from its sandbox lease) and no conversation
-id. Everything but a private project conversation (a script launched from
-one included) passes the empty default ``doc_source_project_ids``; the doc
-service loads the project's sources.
+kind; a ``script`` caller carries the ``project_id``, ``autoproject_id`` and
+``is_public`` of the conversation that launched it (from its sandbox lease)
+and no conversation id. A run of a public AutoProject passes
+``is_public=True`` with no ``project_id``. Everything but a private project
+conversation (a script launched from one included) passes the empty default
+``doc_source_project_ids`` / ``doc_source_autoproject_ids``; the doc service
+loads the project's sources.
 
 The procedure itself lives in ``chat/artifact_access.py`` (shared with the
 Quest Tables resolver, ``chat/tables/access.py``, whose matrix is the same
@@ -180,7 +196,10 @@ DENY_SCRIPT = (
     "Sandbox scripts have read-only access to docs; the agent writes docs with the doc tools."
 )
 DENY_READ_ONLY_SHARE = "You have read-only access to this shared doc."
-DENY_PUBLIC_DOC_FROM_PRIVATE = "Public docs are written only from public-project conversations."
+DENY_PUBLIC_DOC_FROM_PRIVATE = (
+    "Public docs are written only from public conversations; from this private "
+    "one the doc is read-only."
+)
 DENY_OUTSIDE_PROJECT = (
     "This doc belongs to a project and is written only from that project's "
     "conversations or in the Quest UI; here it is read-only."
@@ -307,6 +326,7 @@ def resolve_doc_access(
     project_id: str | None,
     run_kind: str,
     doc_source_project_ids: Collection[str] = (),
+    doc_source_autoproject_ids: Collection[str] = (),
     autoproject_id: str | None = None,
     autoprojects_enabled: bool = False,
 ) -> DocAccess:
@@ -315,9 +335,10 @@ def resolve_doc_access(
     ``doc`` is the doc_store dict including ``shares`` (a missing or None
     ``shares`` raises -- never fail open on a partial dict). ``is_public`` /
     ``project_id`` describe the calling conversation; ``run_kind`` is one
-    of :data:`RUN_KINDS`; ``doc_source_project_ids`` are the public
-    projects whose docs the calling (private) project may read (rule 2),
-    empty unless the caller is a private project conversation;
+    of :data:`RUN_KINDS`; ``doc_source_project_ids`` and
+    ``doc_source_autoproject_ids`` are the public projects and public
+    AutoProjects whose docs the calling (private) project may read (rule
+    2), empty unless the caller is a private project conversation;
     ``autoproject_id`` is the calling run's AutoProject, None outside a run;
     ``autoprojects_enabled`` is whether the ``autoprojects`` gate is open
     for the user (``artifact_access.autoprojects_open``), and an AutoProject
@@ -336,6 +357,7 @@ def resolve_doc_access(
         project_id=project_id,
         run_kind=run_kind,
         source_project_ids=doc_source_project_ids,
+        source_autoproject_ids=doc_source_autoproject_ids,
         autoproject_id=autoproject_id,
         autoprojects_enabled=autoprojects_enabled,
         kind="doc",
@@ -362,9 +384,9 @@ def creation_mode(is_public: bool) -> str:
     """The mode of a doc created from a conversation: always its own mode.
 
     The creation half of the taint invariant: a private conversation can
-    only create private docs and a public one only public docs. Only
-    project docs can be public, so a public conversation creates docs of
-    its (public) project only; user docs are always private and the
-    service refuses to create one from a public conversation.
+    only create private docs and a public one only public docs. User docs
+    are always private, so a public conversation creates docs of its
+    (public) project or AutoProject only; the service refuses to create a
+    user doc there.
     """
     return "public" if is_public else "private"

@@ -44,7 +44,6 @@ from chat.gemini_api.turn_core import (
     wrap_message_with_metadata as _wrap_message_with_metadata,
 )
 from chat.gemini_api.turn_tools import (
-    _PUBLIC_BLOCKED_LOOP_TOOLS,
     _WAIT_FOR_HANDLES_MAX_IDS,
     TURN_TOOL_HANDLERS,
     ASK_AUTOPROJECT_QUESTION_KEY,
@@ -62,6 +61,7 @@ from chat.gemini_api.turn_tools import (
     _build_wait_for_handles_result,
     _emit_durable,
     public_blocked_result,
+    public_loop_tool_blocked,
     registry_key_for,
 )
 from chat.gemini_api.usage import UsageAccumulator
@@ -481,7 +481,9 @@ async def run_conversation_turn(
             on its first turn, chat.autoprojects.context.load_run_autoproject_context)
             becomes the system prompt's ``## AutoProject`` section, the
             session gets ``AUTOPROJECT_RUN_TOOLS``, and ``flags`` are ignored.
-            An AutoProject run never belongs to a project. Raises RuntimeError when
+            An AutoProject run never belongs to a project; it is public exactly
+            when its AutoProject is (the public-project posture, with
+            ``PUBLIC_AUTOPROJECT_RUN_TOOLS``). Raises RuntimeError when
             the run row or the AutoProject is missing.
 
     Returns:
@@ -605,8 +607,8 @@ async def run_conversation_turn(
             subagent_caller = await _get_user_by_id(subagent_run["caller_user_id"])
 
         # AutoProject runs (conversations.autoproject_id set,
-        # origin="autoproject") are always private standalone conversations
-        # with one autoproject_runs row each; the run-scoped AutoProject tools
+        # origin="autoproject") are conversations outside any project with
+        # one autoproject_runs row each; the run-scoped AutoProject tools
         # act on that row.
         autoproject_run = None
         if autoproject_id:
@@ -640,21 +642,28 @@ async def run_conversation_turn(
         # frozen on the run row on the first turn, so a resume or a restart
         # rebuilds the identical prompt with the same brief_version.
         run_autoproject_context = None
+        autoproject_data = None
         if autoproject_run is not None:
             from chat.autoprojects.context import load_run_autoproject_context
+            from db.autoproject_store import get_autoproject_by_id
+            autoproject_data = await get_autoproject_by_id(autoproject_id)
             run_autoproject_context = await load_run_autoproject_context(autoproject_run)
-            if run_autoproject_context is None:
+            if autoproject_data is None or run_autoproject_context is None:
                 raise RuntimeError(
                     f"Conversation {conversation_id} is a run of AutoProject "
                     f"{autoproject_id}, which no longer exists"
                 )
 
-        # Public-project conversations run with an internet-enabled sandbox
-        # and are cut off from every internal resource (skills, memories,
-        # connectors, action requests). The flag lives on the project row
-        # (already fetched above -- zero extra queries) and is enforced at
-        # the tool tier, the dispatch allowlist, and the loop arms below.
-        is_public = bool(project_data and project_data.get("public"))
+        # Conversations of a public project and runs of a public AutoProject
+        # get an internet-enabled sandbox and are cut off from every internal
+        # resource (skills, memories, connectors, action requests). The flag
+        # is read from the project's or the AutoProject's row (both fetched
+        # above) on every turn, never from the conversation, and is enforced
+        # at the tool tier, the dispatch allowlist, and the loop arms below.
+        if autoproject_data is not None:
+            is_public = autoproject_data["public"]
+        else:
+            is_public = bool(project_data and project_data.get("public"))
 
         # Admin Model Selection usage rules (config/model_selection.py):
         # enforced uniformly via turn_core.check_model_policy.
@@ -769,7 +778,7 @@ async def run_conversation_turn(
         converted_from_standalone = bool(notice_flags.get("converted_from_standalone"))
 
         # The user's saved memories go into the standard prompt only: a
-        # public-project run must not see internal data, a cross-user
+        # public run must not see internal data, a cross-user
         # subagent runs in the target's account for a caller who must not
         # read their memories, and an inference run is headless.
         memories_content = ""
@@ -790,7 +799,7 @@ async def run_conversation_turn(
         connected_services = await with_project_db_service_async(
             get_user_connected_services(user), project_id,
         )
-        # Never rendered into the public-project prompt (spec 11.5).
+        # Never rendered into the public prompt (spec 11.5).
         connected_accounts = (
             "" if is_public else build_connected_accounts_paragraph(user)
         )
@@ -822,9 +831,10 @@ async def run_conversation_turn(
                 connected_accounts=connected_accounts,
             )
         elif is_public:
-            # Public-project prompt: NO proxy preamble (it embeds the
+            # Public prompt: NO proxy preamble (it embeds the
             # user's real API key), no skills, no memory instructions, no
             # system-skills enumeration, no connector docs.
+            from chat.autoprojects.constants import AUTOPROJECTS_SERVICE_KEY
             from chat.browser_sessions import BROWSER_SERVICE_KEY
             from chat.gemini_api.system_prompt import (
                 get_public_project_system_prompt,
@@ -842,10 +852,14 @@ async def run_conversation_turn(
                 legacy_shared_workspace=legacy_shared_workspace,
                 converted_from_standalone=converted_from_standalone,
                 project_memories_content=project_memories_content,
+                autoproject_context=(
+                    run_autoproject_context.text if run_autoproject_context else ""
+                ),
             )
             connected_services = {
                 PROJECT_DB_SERVICE_KEY: project_db_enabled,
                 BROWSER_SERVICE_KEY: browser_enabled,
+                AUTOPROJECTS_SERVICE_KEY: autoproject_run is not None,
             }
         else:
             system_prompt = get_system_prompt(
@@ -865,8 +879,6 @@ async def run_conversation_turn(
                 connected_accounts=connected_accounts,
                 memories_content=memories_content,
                 project_memories_content=project_memories_content,
-                # AutoProject runs only reach this branch: they have no project,
-                # so they are never public.
                 autoproject_context=(
                     run_autoproject_context.text if run_autoproject_context else ""
                 ),
@@ -1381,13 +1393,13 @@ async def run_conversation_turn(
                         fc_event.tool_name, args, result, model, False,
                         user_email=user.get("email"), conversation_id=conversation_id,
                     )
-                elif ctx.is_public and registry_key in _PUBLIC_BLOCKED_LOOP_TOOLS:
-                    # Public-project hard reject for the loop-handled arms.
-                    # PUBLIC_TOOLS never advertises these, but prompt/schema
+                elif public_loop_tool_blocked(ctx.profile, registry_key):
+                    # Public hard reject for the loop-handled arms. The
+                    # public tiers never advertise these, but prompt/schema
                     # trimming is not a security boundary -- this is. Logged
                     # under the provider-visible tool name ("tool_call" for
                     # the wait_for_handles reject).
-                    result = public_blocked_result(registry_key)
+                    result = public_blocked_result(registry_key, ctx.profile)
                     _log_large_tool_result(
                         fc_event.tool_name, args, result, model, False,
                         user_email=user.get("email"), conversation_id=conversation_id,

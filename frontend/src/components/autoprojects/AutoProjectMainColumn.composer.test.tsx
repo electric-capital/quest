@@ -176,6 +176,21 @@ describe('AutoProject page composer', () => {
     await waitFor(() => expect(runs.refresh).toHaveBeenCalled());
   });
 
+  it("puts a public AutoProject's composer in its public state, also while it answers a question", () => {
+    const { unmount } = renderColumn(AP, makeRunsView([makeRun(1)]));
+    expect(mocks.composerProps?.isPublic).toBe(false);
+    unmount();
+
+    const waiting = makeRun(2, { status: 'waiting', result: null, questions: [makeQuestion()] });
+    renderColumn(
+      { ...AP, public: true, active_run: { id: 'run-2', seq: 2, status: 'waiting' } },
+      makeRunsView([waiting]),
+    );
+    expect(prompt().placeholder).toBe('Type your answer');
+    expect(mocks.composerProps?.isPublic).toBe(true);
+    expect(within(screen.getByRole('region', { name: 'Question' })).getByText(/This AutoProject is public/)).toBeTruthy();
+  });
+
   it('asks for a prompt instead of starting an empty update', () => {
     renderColumn(AP, makeRunsView([]));
     send('');

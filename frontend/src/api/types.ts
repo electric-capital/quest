@@ -1162,8 +1162,8 @@ export interface ProjectsListResponse {
 }
 
 /**
- * One public project whose Quest Docs a private project's conversations
- * may read (Project Settings > Project Access). A row of
+ * One public project whose Quest Docs and Quest Tables a private project's
+ * conversations may read (Project Settings > Project Access). A row of
  * GET/PUT /projects/{id}/doc-sources.
  */
 export interface ProjectDocSource {
@@ -1173,8 +1173,27 @@ export interface ProjectDocSource {
   archived: boolean;
 }
 
+/** One public AutoProject whose docs and tables the project may read. */
+export interface AutoProjectDocSource {
+  id: string;
+  title: string;
+  public: boolean;
+  archived: boolean;
+}
+
 export interface ProjectDocSourcesResponse {
   sources: ProjectDocSource[];
+  // Empty while the `autoprojects` gate is closed for the user, whatever is stored.
+  autoproject_sources: AutoProjectDocSource[];
+}
+
+/**
+ * PUT /projects/{id}/doc-sources: each list replaces its own kind in full.
+ * Leaving `source_autoproject_ids` out keeps the stored AutoProject sources.
+ */
+export interface UpdateProjectDocSourcesRequest {
+  source_project_ids: string[];
+  source_autoproject_ids?: string[];
 }
 
 // Routine types
@@ -1196,7 +1215,7 @@ export interface RoutinesListResponse {
 
 // Quest Docs types (/app/api/docs; see docs/api/quest-docs-api.md)
 
-/** A user doc is always private; a project doc mirrors its project's `public` flag. */
+/** A user doc is always private; a project or AutoProject doc mirrors that parent's `public` flag. */
 export type DocMode = 'private' | 'public';
 
 /**
@@ -1413,10 +1432,10 @@ export interface CopyDocRevisionRequest {
 export interface CreateDocRequest {
   title: string;
   description?: string;
-  // No `mode`: a user doc is always private and a project doc takes its
-  // project's mode, so the UI never sends one.
+  // No `mode`: a user doc is always private and a project or AutoProject doc
+  // takes that parent's mode, so the UI never sends one.
   project_id?: string | null;
-  // An AutoProject doc (always private); never together with `project_id`.
+  // An AutoProject doc; never together with `project_id`.
   autoproject_id?: string | null;
 }
 
@@ -1594,7 +1613,7 @@ export interface DocNoteInboxSuggestion extends DocNoteSuggestion {
 // names match chat/tables/routes.py (`_ui_row`, `_ui_detail`) and
 // chat/tables/history_routes.py exactly.
 
-/** A user table is always private; a project table mirrors its project's `public` flag. */
+/** A user table is always private; a project or AutoProject table mirrors that parent's `public` flag. */
 export type TableMode = 'private' | 'public';
 
 /**
@@ -1761,9 +1780,10 @@ export interface ListTablesResponse {
 export interface CreateTableRequest {
   title: string;
   description?: string;
-  // No `mode`: a user table is private, a project table takes its project's.
+  // No `mode`: a user table is private, a project or AutoProject table takes
+  // that parent's.
   project_id?: string | null;
-  // An AutoProject table (always private); never together with `project_id`.
+  // An AutoProject table; never together with `project_id`.
   autoproject_id?: string | null;
   columns: TableColumnSpec[];
 }
@@ -2068,6 +2088,8 @@ export interface UpdateAutoProjectFolderRequest {
 export interface AutoProjectListRow {
   id: string;
   title: string;
+  // Public mode (see AutoProject.public).
+  public: boolean;
   folder_id: string | null;
   archived: boolean;
   last_activity_at: string | null;
@@ -2092,6 +2114,9 @@ export interface AutoProject {
   // True while the title is still the one cut from the first prompt (the
   // first run may rename the AutoProject).
   title_is_default: boolean;
+  // Public mode: the runs have an internet-enabled sandbox and no internal
+  // data access. Set at creation time only; immutable afterwards.
+  public: boolean;
   folder_id: string | null;
   folder_path: AutoProjectFolderCrumb[];
   archived: boolean;
@@ -2213,6 +2238,7 @@ export interface CreateAutoProjectRequest {
   model?: string | null;
   thinking_effort?: string | null;
   folder_id?: string | null;
+  public?: boolean;
 }
 
 /** PATCH /autoprojects/{id}: absent keeps a field, null clears model / thinking_effort / folder_id. */

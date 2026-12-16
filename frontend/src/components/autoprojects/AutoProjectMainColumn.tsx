@@ -150,6 +150,10 @@ function newestElement(section: HTMLElement | null, order: AutoProjectUpdatesOrd
  * returned AutoProject goes to `onAutoProjectDetail`). A refused PATCH (e.g. 400
  * `model_not_allowed`) is only logged: the run still uses the composer's
  * pick, and the send path reports a model it refuses.
+ *
+ * A public AutoProject's composer is in its public state (the warning banner
+ * makes the dock taller, hence the `is-public` class), also while it answers
+ * a question.
  */
 export function AutoProjectMainColumn({
   autoprojectId,
@@ -795,7 +799,7 @@ export function AutoProjectMainColumn({
     : undefined
 
   return (
-    <div className="autoproject-page-main">
+    <div className={`autoproject-page-main${autoproject.public ? ' is-public' : ''}`}>
       <AutoProjectHeader autoproject={autoproject} onAutoProjectDetail={onAutoProjectDetail} jump={jump} />
       {pageNotice}
       <div className="autoproject-page-scroller" ref={scrollerRef}>
@@ -806,6 +810,7 @@ export function AutoProjectMainColumn({
             <AutoProjectUpdates
               ref={updatesRef}
               autoprojectId={autoprojectId}
+              isPublic={autoproject.public}
               archived={autoproject.archived}
               runs={runs}
               pendingStart={pendingVisible ? pendingStart : null}
@@ -893,6 +898,7 @@ export function AutoProjectMainColumn({
                   <AutoProjectComposer
                     draftKey={draftKey}
                     onSubmit={handleSubmit}
+                    isPublic={autoproject.public}
                     busy={composer.busy}
                     disabled={composer.disabled}
                     onStop={composer.disabled && stopConversationId ? handleComposerStop : undefined}

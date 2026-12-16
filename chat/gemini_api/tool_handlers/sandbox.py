@@ -247,7 +247,7 @@ async def _handle_run_script(
     environment variable for authentication; it is minted right before the
     container starts, expires with the container's timeout, and is revoked
     the moment the container exits. The public profile (``public=True``,
-    public-project conversations) inverts this: internet egress with no
+    public projects and public AutoProjects) inverts this: internet egress with no
     proxy bridge and no token -- see _build_script_podman_cmd.
 
     Uses --userns=keep-id to map the host user's UID/GID into the container,
@@ -264,7 +264,7 @@ async def _handle_run_script(
         project_id: Project UUID for project conversations (mounts the
             project workspace at /project and adds the project-scope
             file_list_changed event); None for standalone conversations.
-        public: Run in the public-project sandbox profile (internet-enabled,
+        public: Run in the public sandbox profile (internet-enabled,
             no proxy bridge, no API key; see _build_script_podman_cmd).
         block_mutating_tools: Lease flag for read-only runs (inference,
             cross-user subagents).
@@ -456,7 +456,7 @@ async def _handle_run_python(
         project_id: Project UUID for project conversations (mounts the
             project workspace at /project and adds the project-scope
             file_list_changed event); None for standalone conversations.
-        public: Run in the public-project sandbox profile (internet-enabled,
+        public: Run in the public sandbox profile (internet-enabled,
             no proxy bridge, no API key; see _build_script_podman_cmd).
         block_mutating_tools: Lease flag for read-only runs (inference,
             cross-user subagents).

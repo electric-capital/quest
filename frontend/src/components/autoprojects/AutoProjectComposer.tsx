@@ -17,11 +17,16 @@
  * - `hideFlags`: AutoProject runs take no conversation flags;
  * - the model is seeded on mount (and on a draft key change) with the
  *   `initialModel` when given (an AutoProject's page passes its model), else the
- *   user's last-used private model from a fresh GET /me, and picks are
+ *   user's last-used model from a fresh GET /me, and picks are
  *   draft-safe (setDraftModelForConversation: no conversation PATCH). A
  *   user's pick in the selector is then reported to `onModelChange` (the
  *   AutoProject page persists it as the AutoProject's default model, the New AutoProject page
  *   passes it to the create); the seed never is;
+ * - `isPublic` (a public AutoProject, or the New AutoProject page while its
+ *   box is ticked) is the shared composer's public state: the warning
+ *   banner, the public model menu and last-used model, no Skill button, and
+ *   no skills in the submission. Changing it seeds the model again, since a
+ *   pick may not be allowed in the other mode (as HomeComposer does);
  * - a draft key never keeps "loaded" skills (each run starts from a fresh
  *   context), so the skill picker always offers every skill again;
  * - the unsent text is kept per draft key (store/autoprojectDrafts.ts: in memory,
@@ -43,6 +48,7 @@
 
 import { useCallback, useEffect } from 'react';
 import type { ComposerAttachmentRef } from '../../api/types';
+import type { ModelVisibility } from '../../constants/models';
 import { useConversationModels } from '../../contexts/ConversationModelsContext';
 import { useConversationSkills } from '../../contexts/ConversationSkillsContext';
 import { getAutoProjectDraft, setAutoProjectDraft } from '../../store/autoprojectDrafts';
@@ -56,6 +62,8 @@ export interface AutoProjectComposerProps {
    */
   draftKey: string;
   onSubmit: (submission: AutoProjectComposerSubmission) => void;
+  /** The runs started here are public (internet access, no internal data). */
+  isPublic?: boolean;
   /** A submit is in flight: the input is locked, no Stop. */
   busy?: boolean;
   /** The input is locked for another reason; Stop shows when `onStop` is given. */
@@ -75,6 +83,7 @@ export interface AutoProjectComposerProps {
 export function AutoProjectComposer({
   draftKey,
   onSubmit,
+  isPublic = false,
   busy = false,
   disabled = false,
   onStop,
@@ -95,26 +104,28 @@ export function AutoProjectComposer({
     setLoadedSkillsForConversation,
   } = useConversationSkills();
 
-  // Seed the draft's model on mount and whenever the draft key changes:
-  // the given model, else the freshly-read last-used private model (AutoProject
-  // runs are private conversations).
+  const visibility: ModelVisibility = isPublic ? 'public' : 'private';
+
+  // Seed the draft's model on mount and whenever the draft key or the mode
+  // changes: the given model, else the freshly-read last-used model for the
+  // mode.
   useEffect(() => {
     if (initialModel) {
-      setDraftModelForConversation(draftKey, initialModel, 'private', initialThinkingEffort);
+      setDraftModelForConversation(draftKey, initialModel, visibility, initialThinkingEffort);
       return;
     }
     let cancelled = false;
-    refreshDefaultModel('private').then((resolved) => {
+    refreshDefaultModel(visibility).then((resolved) => {
       if (cancelled) return;
-      setDraftModelForConversation(draftKey, resolved.model, 'private', resolved.thinkingEffort);
+      setDraftModelForConversation(draftKey, resolved.model, visibility, resolved.thinkingEffort);
     });
     return () => {
       cancelled = true;
     };
-    // Seeded once per draft key; a later initialModel change must not
-    // overwrite the user's pick.
+    // Seeded once per draft key and mode; a later initialModel change must
+    // not overwrite the user's pick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftKey]);
+  }, [draftKey, visibility]);
 
   // The composer marks sent skills as loaded on its draft key; a run starts
   // from a fresh context, so drop them again.
@@ -141,13 +152,15 @@ export function AutoProjectComposer({
         text: text.trim(),
         model: model || getModelForConversation(draftKey) || null,
         thinkingEffort: model ? thinkingEffort : getThinkingEffortForConversation(draftKey),
-        skillIds: queued,
+        // A public run loads no skills, whatever was queued before the switch.
+        skillIds: isPublic ? [] : queued,
         files: files ?? [],
         imageFiles: imageFiles ?? [],
       });
     },
     [
       draftKey,
+      isPublic,
       onSubmit,
       getModelForConversation,
       getThinkingEffortForConversation,
@@ -159,10 +172,10 @@ export function AutoProjectComposer({
   // context), so the host hears user picks only.
   const handleModelChange = useCallback(
     (model: string, thinkingEffort: string | null) => {
-      setDraftModelForConversation(draftKey, model, 'private', thinkingEffort);
+      setDraftModelForConversation(draftKey, model, visibility, thinkingEffort);
       onModelChange?.(model, thinkingEffort);
     },
-    [draftKey, onModelChange, setDraftModelForConversation],
+    [draftKey, visibility, onModelChange, setDraftModelForConversation],
   );
 
   const handleTextChange = useCallback(
@@ -184,6 +197,8 @@ export function AutoProjectComposer({
       skipSendLocks
       deferImageUpload
       hideFlags
+      isPublicProject={isPublic}
+      publicNoun="AutoProject"
       placeholder={placeholder}
       onModelChange={handleModelChange}
     />

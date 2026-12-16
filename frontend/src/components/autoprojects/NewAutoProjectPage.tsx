@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Folder } from 'lucide-react'
+import '../NewProjectModal.css'
 import './NewAutoProjectPage.css'
 import { apiErrorCode } from '../../api/request'
 import { createAutoProject } from '../../api/autoprojectsApi'
@@ -39,10 +40,10 @@ async function createAutoProjectForSubmission(
   submission: AutoProjectComposerSubmission,
   modelPicked: boolean,
   folderId: string | null,
+  isPublic: boolean,
 ): Promise<AutoProject> {
-  const baseBody: CreateAutoProjectRequest = folderId
-    ? { prompt: submission.text, folder_id: folderId }
-    : { prompt: submission.text }
+  const baseBody: CreateAutoProjectRequest = { prompt: submission.text, public: isPublic }
+  if (folderId) baseBody.folder_id = folderId
   if (!modelPicked || !submission.model) return createAutoProject(baseBody)
   try {
     return await createAutoProject({
@@ -78,6 +79,12 @@ async function createAutoProjectForSubmission(
  *    start, or some attachments failed to upload, the message rides the
  *    router state to the AutoProject page's AutoProjectNotice.
  *
+ * The "Public AutoProject" checkbox (the New Project modal's, with its
+ * styles) is sent as `public` and cannot be changed after the create. Ticking
+ * it puts the composer in its public state before anything is sent; the
+ * composer then seeds its model again, so a model picked before no longer
+ * counts as the user's pick.
+ *
  * The composer is bound to AUTOPROJECT_DRAFT_KEY (AutoProjectComposer's header covers the
  * draft-key rules). Send is guarded against a double submit.
  */
@@ -100,6 +107,11 @@ export function NewAutoProjectPage({
   const modelPickedRef = useRef(false)
   const onModelChange = useCallback(() => {
     modelPickedRef.current = true
+  }, [])
+  const [isPublic, setIsPublic] = useState(false)
+  const onPublicChange = useCallback((checked: boolean) => {
+    modelPickedRef.current = false
+    setIsPublic(checked)
   }, [])
 
   useEffect(() => {
@@ -129,6 +141,7 @@ export function NewAutoProjectPage({
           submission,
           modelPickedRef.current,
           selectedFolderId,
+          isPublic,
         )
       } catch (err) {
         setError(errorMessage(err, 'The AutoProject could not be created.'))
@@ -160,7 +173,7 @@ export function NewAutoProjectPage({
       setUploadStatus(null)
       navigate(autoprojectPath(autoproject.id), notice ? { state: autoprojectNoticeState(notice) } : undefined)
     },
-    [navigate, selectedFolderId, setQueuedSkillsForConversation],
+    [navigate, selectedFolderId, isPublic, setQueuedSkillsForConversation],
   )
 
   const onSubmit = useCallback(
@@ -194,6 +207,21 @@ export function NewAutoProjectPage({
             </button>
           </div>
         )}
+        <label className="new-project-public-row autoproject-new-page-public">
+          <input
+            type="checkbox"
+            checked={isPublic}
+            onChange={(e) => onPublicChange(e.target.checked)}
+            disabled={submitting}
+          />
+          <span className="new-project-public-label">
+            Public AutoProject
+            <span className="new-project-public-hint">
+              Updates get internet access from the code sandbox, but no access to your internal data
+              or connected services (no email, Slack, memories, or skills). Cannot be changed later.
+            </span>
+          </span>
+        </label>
         {error && (
           <div className="autoproject-new-page-error">
             <AutoProjectNotice message={error} onDismiss={() => setError(null)} />
@@ -204,6 +232,7 @@ export function NewAutoProjectPage({
           <AutoProjectComposer
             draftKey={AUTOPROJECT_DRAFT_KEY}
             onSubmit={onSubmit}
+            isPublic={isPublic}
             busy={submitting}
             placeholder={`Describe the goal of the AutoProject and what ${appName} should do first`}
             onModelChange={onModelChange}

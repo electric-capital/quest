@@ -506,8 +506,9 @@ export function ModelSelectionSection() {
         to the top level of the composer's model menu with a descriptor of your choice
         (everything else stays under "All models"), each fixed to a thinking level of the
         model where it offers one; under "All models" users pick the level themselves.
-        Public-project conversations get their own top level, and each model can be allowed
-        or blocked for private and for public conversations. Models newly added to a
+        Public conversations (those of public projects and public AutoProjects) get their own
+        top level, and each model can be allowed or blocked for private and for public
+        conversations. Models newly added to a
         provider configuration start out blocked for private conversations — tick "Allowed"
         here to open them up. Retire older models from the row menu to hide them and route
         revived conversations and routines onto a compatible replacement. Applies to all users.
@@ -527,14 +528,14 @@ export function ModelSelectionSection() {
                   <th className="model-selection-col-descriptor" rowSpan={2} title="Label shown for the model in the top level of either menu">Descriptor</th>
                   <th className="model-selection-col-effort" rowSpan={2} title="Thinking level the slotted pick runs at (models without levels have no choice)">Thinking</th>
                   <th colSpan={2} className="model-selection-header-group" title="Standalone and project conversations, routines, Slack and API runs">Private conversations</th>
-                  <th colSpan={2} className="model-selection-header-group" title="Public-project conversations (internet-enabled sandbox)">Public conversations</th>
+                  <th colSpan={2} className="model-selection-header-group" title="Conversations of public projects and public AutoProjects (internet-enabled sandbox)">Public conversations</th>
                   <th className="model-selection-col-actions" rowSpan={2} aria-label="Actions" />
                 </tr>
                 <tr>
                   <th className="model-selection-col-slot" title="Position in the top level of the private menu">Slot</th>
                   <th className="model-selection-col-check" title="May be used in private conversations">Allowed</th>
                   <th className="model-selection-col-slot" title="Position in the top level of the public menu">Slot</th>
-                  <th className="model-selection-col-check" title="May be used in public-project conversations">Allowed</th>
+                  <th className="model-selection-col-check" title="May be used in public conversations">Allowed</th>
                 </tr>
               </thead>
               <tbody>

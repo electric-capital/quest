@@ -360,13 +360,35 @@
   box-shadow: none;
 }
 
+/* A public AutoProject's warning banner (ChatPanel.css): as wide as the
+   bubble, and inset between the question header and the input while
+   answering. */
+.autoproject-floating-dock .composer > .public-project-warning {
+  max-width: none;
+}
+
+.autoproject-floating-composer-shell.has-banner .composer > .public-project-warning {
+  width: auto;
+  margin: 0.5rem 0.75rem 0;
+}
+
+/* The banner makes the dock taller: more room under the last card. */
+.autoproject-page-main.is-public .autoproject-page-scroller {
+  scroll-padding-bottom: 14rem;
+}
+
+.autoproject-page-main.is-public .autoproject-page-column {
+  padding-bottom: 14rem;
+}
+
 .autoproject-composer-notice,
 .autoproject-composer-upload {
   pointer-events: auto;
 }
 
 .autoproject-composer-notice .autoproject-notice,
-.autoproject-composer-upload .upload-progress {
+.autoproject-composer-upload .upload-progress,
+.autoproject-floating-composer-shell:not(.has-banner) .public-project-warning {
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
 }
 
@@ -442,7 +464,8 @@
   }
 
   .autoproject-composer-notice .autoproject-notice,
-  .autoproject-composer-upload .upload-progress {
+  .autoproject-composer-upload .upload-progress,
+  .autoproject-floating-composer-shell:not(.has-banner) .public-project-warning {
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
   }
 }
@@ -457,6 +480,15 @@
     gap: 0.875rem;
     max-width: none;
     padding: 1rem 16px calc(9.5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* The banner wraps to about five lines here. */
+  .autoproject-page-main.is-public .autoproject-page-scroller {
+    scroll-padding-bottom: calc(15rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .autoproject-page-main.is-public .autoproject-page-column {
+    padding-bottom: calc(16rem + env(safe-area-inset-bottom, 0px));
   }
 
   .autoproject-floating-dock {

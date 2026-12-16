@@ -1,7 +1,8 @@
 // The AutoProject composer around the shared Composer: the host's
 // placeholder, Send handing the host a submission (never sending on the
 // draft key), the two lock states (busy: no Stop; disabled: Stop), the
-// draft text kept per draft key, and the model seed.
+// draft text kept per draft key, the model seed, and the public state (the
+// warning banner, the public model menu and default, no skills).
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -16,6 +17,7 @@ const MODEL = 'claude-sonnet-5';
 const mocks = vi.hoisted(() => ({
   available: ['claude-sonnet-5', 'claude-opus-4-8'] as string[],
   auth: { sessionSnapshot: { default_model: null }, isAdmin: false, enabledFeatures: [] as string[] },
+  queuedSkills: [] as string[],
 }));
 
 vi.mock('../../contexts/AppConfigContext', () => ({
@@ -39,7 +41,7 @@ vi.mock('../../utils/auth', () => ({
 
 vi.mock('../../contexts/ConversationSkillsContext', () => ({
   useConversationSkills: () => ({
-    getQueuedSkillsForConversation: () => [],
+    getQueuedSkillsForConversation: () => mocks.queuedSkills,
     setQueuedSkillsForConversation: () => {},
     getLoadedSkillsForConversation: () => [],
     setLoadedSkillsForConversation: () => {},
@@ -49,7 +51,7 @@ vi.mock('../../contexts/ConversationSkillsContext', () => ({
 
 vi.mock('../../hooks/useIsMobile', () => ({ useIsMobile: () => false }));
 
-function model(id: string, slot: number): AppModelInfo {
+function model(id: string, slot: number, overrides: Partial<AppModelInfo> = {}): AppModelInfo {
   return {
     id,
     display_name: id,
@@ -65,6 +67,7 @@ function model(id: string, slot: number): AppModelInfo {
     slot_effort: null,
     allow_private: true,
     allow_public: true,
+    ...overrides,
   };
 }
 
@@ -93,6 +96,7 @@ function input(): HTMLTextAreaElement {
 beforeEach(() => {
   setModelCatalog([model('claude-opus-4-8', 1), model(MODEL, 2)]);
   sessionStorage.clear();
+  mocks.queuedSkills = [];
 });
 
 afterEach(() => {
@@ -191,5 +195,68 @@ describe('AutoProjectComposer', () => {
     await waitFor(() => expect(screen.getByTestId('draft-model').textContent).toBe('claude-opus-4-8'));
     rerenderWith({ initialModel: MODEL });
     expect(screen.getByTestId('draft-model').textContent).toBe('claude-opus-4-8');
+  });
+});
+
+describe('AutoProjectComposer on a public AutoProject', () => {
+  const PRIVATE_ONLY = 'claude-opus-4-8';
+
+  beforeEach(() => {
+    // jsdom does not implement scrollIntoView (the model menu uses it).
+    Element.prototype.scrollIntoView = vi.fn();
+    setModelCatalog([model(PRIVATE_ONLY, 1, { allow_public: false, public_slot: null }), model(MODEL, 2)]);
+  });
+
+  it('warns that input may leave, in AutoProject words, and has no Skill button', () => {
+    const { rerenderWith } = renderComposer({ isPublic: true });
+    const banner = document.querySelector('.public-project-warning');
+    expect(banner?.textContent).toBe(
+      'Public AutoProject: its updates have internet access, and anything you write here may be sent to '
+      + 'third-party websites. Do not include private or sensitive information.',
+    );
+    expect(screen.queryByRole('button', { name: 'Load skills' })).toBeNull();
+
+    rerenderWith({ isPublic: false });
+    expect(document.querySelector('.public-project-warning')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Load skills' })).toBeTruthy();
+  });
+
+  it('seeds the default for the mode again when the mode changes', async () => {
+    const { rerenderWith } = renderComposer();
+    await waitFor(() => expect(screen.getByTestId('draft-model').textContent).toBe(PRIVATE_ONLY));
+    rerenderWith({ isPublic: true });
+    await waitFor(() => expect(screen.getByTestId('draft-model').textContent).toBe(MODEL));
+  });
+
+  it('offers only the models allowed for public conversations', async () => {
+    renderComposer({ isPublic: true });
+    const trigger = await screen.findByRole('button', { name: new RegExp(MODEL) });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByText('All models'));
+    expect(screen.getAllByText(MODEL).length).toBeGreaterThan(1);
+    expect(screen.queryByText(PRIVATE_ONLY)).toBeNull();
+  });
+
+  it('keeps a stored model that is not allowed here visible and blocks Send until another is picked', async () => {
+    const { onSubmit } = renderComposer({ isPublic: true, initialModel: PRIVATE_ONLY });
+    expect(await screen.findByText(`${PRIVATE_ONLY} (not allowed here)`)).toBeTruthy();
+    fireEvent.change(input(), { target: { value: 'Survey' } });
+    const send = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    fireEvent.click(send);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('never submits skills queued before the mode was switched', async () => {
+    mocks.queuedSkills = ['s1'];
+    const { onSubmit, rerenderWith } = renderComposer({ isPublic: true, initialModel: MODEL });
+    fireEvent.change(input(), { target: { value: 'Survey' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ text: 'Survey', model: MODEL, skillIds: [] });
+
+    rerenderWith({ isPublic: false });
+    fireEvent.change(input(), { target: { value: 'Survey' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(onSubmit.mock.calls[1][0]).toMatchObject({ skillIds: ['s1'] });
   });
 });

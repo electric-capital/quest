@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { LoaderCircle, MessageCircleQuestionMark } from 'lucide-react'
+import { Globe, LoaderCircle, MessageCircleQuestionMark } from 'lucide-react'
 import { answerAutoProjectQuestion } from '../../api/autoprojectsApi'
 import { apiErrorCode, apiErrorDetail } from '../../api/request'
 import type { AutoProjectQuestion } from '../../api/types'
@@ -14,6 +14,8 @@ export interface AutoProjectQuestionCardProps {
    */
   autoprojectId: string | null
   question: AutoProjectQuestion
+  /** The AutoProject is public: a pending question says where the answer may go. */
+  isPublic?: boolean
   /** Locks the option buttons (e.g. the composer is sending an answer). */
   disabled?: boolean
   /** After a successful answer (or a 409 question_resolved). The page refreshes its runs here. */
@@ -64,6 +66,7 @@ function resolvedOutcome(err: unknown, handleId: string): LocalOutcome | null {
 export function AutoProjectQuestionCard({
   autoprojectId,
   question,
+  isPublic = false,
   disabled = false,
   onAnswered,
   hint,
@@ -172,6 +175,12 @@ export function AutoProjectQuestionCard({
               ? 'Or type your answer in the box above.'
               : 'Type your answer in the box above.')}
           </p>
+          {isPublic && (
+            <p className="autoproject-question-hint autoproject-question-public">
+              <Globe size={12} aria-hidden="true" />
+              <span>This AutoProject is public: your answer may be sent to third-party websites.</span>
+            </p>
+          )}
           {error && (
             <p className="autoproject-question-error" role="alert">
               {error}

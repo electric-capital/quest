@@ -659,11 +659,12 @@ async def _tool_search_skills(ctx: ToolContext, args: dict) -> str:
 
 async def _tool_load_skills(ctx: ToolContext, args: dict) -> str:
     if getattr(ctx, "is_public", False):
-        # Public projects: the PUBLIC_SYSTEM_SKILLS roster only, built
+        # Public runs: the PUBLIC_SYSTEM_SKILLS roster only, built
         # without the proxy URL or the user's API key.
         from chat.gemini_api.tool_handlers.skills import _handle_public_load_skills
         return await _handle_public_load_skills(
             ctx.user, ctx.conversation_id, args.get("skill_ids", []),
+            is_autoproject_run=ctx.is_autoproject_run,
         )
     from chat.gemini_api.constants import get_proxy_base_url
     return await _handle_load_skills(
@@ -793,7 +794,7 @@ async def _tool_list_doc_notes(ctx: ToolContext, args: dict) -> str:
 
 async def _tool_suggest_doc_note(ctx: ToolContext, args: dict) -> str:
     # The suggest_project_memory backstop for doc notes, with routine runs
-    # refused too. Slack and public-project conversations may suggest: the
+    # refused too. Slack and public conversations may suggest: the
     # access rule decides which docs, and every suggestion waits for the
     # user's accept.
     caller = _doc_caller(ctx)
@@ -971,7 +972,8 @@ async def _dispatch_tool_call(
         model: The LLM model ID string (for large result logging).
         is_sub_agent: Whether the caller is a sub-agent (for large result logging).
         agent_name: Sub-agent display name (for large result logging).
-        is_public: Whether the conversation belongs to a public project.
+        is_public: Whether the conversation belongs to a public project or
+            is a run of a public AutoProject.
             When True, only tools in the public allowlist execute (hard
             reject, not just prompt trimming), the sandbox runs with the
             internet-enabled public profile, and the user's API key is
@@ -1031,7 +1033,7 @@ async def _dispatch_tool_call(
         return json.dumps({"error": f"Tool '{label}' failed: {exc}"}), []
 
 
-# The direct (non-tool_call) tools a public conversation may dispatch
+# The direct (non-tool_call) tools a public run may dispatch
 # besides the allowlisted dynamic tools: derived from ToolDefinitions with
 # routing="direct" and public_allowed=True (run_script, run_python, load_skills).
 _PUBLIC_DIRECT_TOOLS: frozenset[str] = (
@@ -1095,19 +1097,21 @@ async def _dispatch_tool_call_inner(
     )
     profile = ctx.profile
 
-    # Public-project enforcement for direct (non-tool_call) tools. Dynamic
+    # Public enforcement for direct (non-tool_call) tools. Dynamic
     # tools are checked uniformly through TOOL_REGISTRY.check_dynamic_tool_dispatch
     # below (which enforces public allowlist, read_only_external, and RunProfile
     # capabilities from one source of truth).
     if profile.is_public and tool_name != "tool_call":
         if (
             tool_name not in _PUBLIC_DIRECT_TOOLS
-            and tool_name not in TOOL_REGISTRY.public_tool_call_allowlist()
+            and tool_name not in TOOL_REGISTRY.public_tool_call_allowlist(
+                autoproject_run=ctx.is_autoproject_run,
+            )
         ):
             return json.dumps({
                 "error": (
-                    f"Tool '{tool_name}' is not available in public-project "
-                    "conversations."
+                    f"Tool '{tool_name}' is not available in "
+                    f"{profile.public_scope_label}."
                 ),
             }), []
 

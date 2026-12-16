@@ -4,7 +4,8 @@
 // Unarchive on an archived AutoProject, Delete behind a confirm that leaves
 // for the list, and the keyboard paths (Enter / ArrowDown / ArrowUp open with
 // the focus on an item, arrows move, Escape closes back to the title, the
-// single-key shortcuts). The jump button is covered for its label and target.
+// single-key shortcuts). The jump button is covered for its label and target,
+// the "Public" chip for when it shows.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
@@ -36,6 +37,7 @@ function autoproject(overrides: Partial<AutoProject> = {}): AutoProject {
     id: 'ap1',
     title: 'Market study',
     title_is_default: false,
+    public: false,
     folder_id: null,
     folder_path: [],
     archived: false,
@@ -298,5 +300,17 @@ describe('AutoProjectHeader jump', () => {
     expect(button.textContent).toBe(text);
     fireEvent.click(button);
     expect(onJump).toHaveBeenCalledWith(partial.target);
+  });
+});
+
+describe('AutoProjectHeader chips', () => {
+  it('shows "Public" on a public AutoProject only, beside "Archived"', () => {
+    const { unmount } = renderHeader();
+    expect(screen.queryByText('Public')).toBeNull();
+    unmount();
+
+    renderHeader(autoproject({ public: true, archived: true }));
+    expect(screen.getByText('Public').title).toBe('Public AutoProject — internet access, no internal data');
+    expect(screen.getByText('Archived')).toBeTruthy();
   });
 });

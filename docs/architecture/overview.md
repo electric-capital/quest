@@ -106,7 +106,7 @@ Exactly one sign-in method is active, Google OAuth or email/password (`login_met
 - **Secrets at rest**: per-user secret columns and the credential store files are encrypted under a password-wrapped data key; the uncovered files are listed in [Encryption at Rest](encryption-at-rest.md).
 - **Paths**: canonical-id and containment checks inside the resolvers ([Data Paths](data-paths.md)).
 - **Code execution**: only in rootless Podman containers with a no-symlink seccomp profile; the restricted image has no egress and reaches only the sandbox tool API ([Script Runner](script-runner.md)).
-- **Public projects**: an internet-enabled sandbox, cut off from skills, memories, connectors and every other internal resource ([Public Projects](public-projects.md)); optionally a headless browser container per conversation under the same network rules ([Browser for Public Projects](public-browser.md)).
+- **Public projects and AutoProjects**: an internet-enabled sandbox, cut off from skills, memories, connectors and every other internal resource ([Public Projects](public-projects.md)); optionally a headless browser container per conversation under the same network rules ([Browser for Public Projects](public-browser.md)).
 - **Quest Docs and Tables**: one access procedure, `resolve_core()` in `chat/artifact_access.py`, behind `resolve_doc_access()` and `resolve_table_access()` ([Quest Docs](quest-docs.md), [Quest Tables](quest-tables.md#access)).
 
 ## Run Modes and Serving

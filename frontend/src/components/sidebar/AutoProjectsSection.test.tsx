@@ -1,7 +1,7 @@
 // The Sidebar's AutoProjects block: at most five rows by newest activity, a
 // "Show all (N)" link when there are more, each row's status slot (working
-// spinner, "Needs you", else the time) and the unread dot, and the header,
-// "+" and Archived links. The gate (block absent while closed) is covered in
+// spinner, "Needs you", else the time), the unread dot and the public globe,
+// and the header, "+" and Archived links. The gate (block absent while closed) is covered in
 // Sidebar.test.tsx.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
@@ -16,6 +16,7 @@ function row(title: string, overrides: Partial<AutoProjectListRow> = {}): AutoPr
   return {
     id: `sec-ap-${nextId}`,
     title,
+    public: false,
     folder_id: null,
     archived: false,
     last_activity_at: `2026-11-${String(10 + (nextId % 10)).padStart(2, '0')}T10:00:00`,
@@ -101,6 +102,13 @@ describe('AutoProjectsSection', () => {
     }
     expect(within(rowFor('Quiet one')).queryByText('Needs you')).toBeNull();
     expect(within(rowFor('Quiet one')).queryByRole('img', { name: 'Working' })).toBeNull();
+  });
+
+  it('marks a public AutoProject with the globe badge', () => {
+    renderSection({ autoprojects: [row('Filings survey', { public: true }), row('Hiring plan')] });
+    const badge = 'Public AutoProject — internet access, no internal data';
+    expect(within(rowButton('Filings survey')).getByTitle(badge)).toBeTruthy();
+    expect(within(rowButton('Hiring plan')).queryByTitle(badge)).toBeNull();
   });
 
   it('opens a row, highlights the active one, and wires the header, "+" and Archived', () => {

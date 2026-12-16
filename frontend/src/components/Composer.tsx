@@ -217,13 +217,16 @@ export interface ComposerProps {
   /**
    * The conversation lives in a PUBLIC project (internet-enabled sandbox,
    * no internal data -- see docs/architecture/public-projects.md). Set by
-   * ChatPanel from the fetched project's ``public`` flag. Drives two things:
-   * a persistent warning banner above the input reminding the user that
-   * anything they type may be sent to third-party websites, and hiding the
-   * Skill button (skills are internal data and the backend ignores
+   * ChatPanel from the fetched project's ``public`` flag, and by the
+   * AutoProjects composer for a public AutoProject. Drives the public model
+   * menu, a persistent warning banner above the input reminding the user
+   * that anything they type may be sent to third-party websites, and hiding
+   * the Skill button (skills are internal data and the backend ignores
    * skill_ids there anyway).
    */
   isPublicProject?: boolean;
+  /** What the public banner is about; 'AutoProject' from the AutoProjects composer. */
+  publicNoun?: 'project' | 'AutoProject';
   /**
    * Non-Slack read-only banner copy (cross-user subagent conversations).
    * When set, the read-only banner shows this text instead of the Slack
@@ -298,6 +301,7 @@ export function Composer({
   conversationFlags = [],
   slackThreadUrl = null,
   isPublicProject = false,
+  publicNoun = 'project',
   readOnlyNotice = null,
   onModelChange,
   hideFlags = false,
@@ -386,7 +390,7 @@ export function Composer({
   // the config fetch hasn't resolved yet -- treat as "all available".
   // Deprecated models and models the admin has not allowed for this
   // conversation's visibility (Settings > Model Selection: private vs
-  // public-project conversations) are excluded here (not offered for
+  // public conversations) are excluded here (not offered for
   // selection); a conversation already on one keeps it via ModelSelector's
   // current-selection fallback.
   const modelVisibility: ModelVisibility = isPublicProject ? 'public' : 'private';
@@ -1106,14 +1110,16 @@ export function Composer({
   // run in an internet-enabled sandbox where the model may submit content to
   // arbitrary third-party websites, so the user must not paste anything
   // private or sensitive. Rendered on EVERY composer bound to a public
-  // project (desktop and mobile, every message -- not just the first).
+  // project or AutoProject (desktop and mobile, every message -- not just
+  // the first).
   const publicProjectBanner = isPublicProject ? (
     <div className="public-project-warning" role="note">
       <Globe size={14} className="public-project-warning-icon" aria-hidden="true" />
       <span>
-        <strong>Public project:</strong> this conversation has internet access, and anything
-        you write here may be sent to third-party websites. Do not include private or
-        sensitive information.
+        <strong>Public {publicNoun}:</strong>{' '}
+        {publicNoun === 'AutoProject' ? 'its updates have' : 'this conversation has'} internet
+        access, and anything you write here may be sent to third-party websites. Do not include
+        private or sensitive information.
       </span>
     </div>
   ) : null;

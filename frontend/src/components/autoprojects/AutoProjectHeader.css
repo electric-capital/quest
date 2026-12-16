@@ -24,9 +24,12 @@
   color: var(--text);
 }
 
-/* Same outline pill as the tables list's public badge. */
+/* "Public" and "Archived": same outline pill as the tables list's public badge. */
 .autoproject-header-chip {
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
   font-size: 0.7rem;
   font-weight: 600;
   padding: 0.1rem 0.45rem;
@@ -365,6 +368,18 @@
 
   .autoproject-header-heading {
     font-size: 1.0625rem;
+  }
+
+  /* The folder chip gives way with the title, so that the Public and
+     Archived chips and the jump button keep their place on the row. */
+  .autoproject-header-folder-chip {
+    flex-shrink: 1;
+    min-width: 2.25rem;
+    max-width: 7rem;
+  }
+
+  .autoproject-header-folder-chip svg {
+    flex-shrink: 0;
   }
 
   .autoproject-header-chevron {

@@ -56,7 +56,7 @@ A 409 `stale_schema`, or the detail's `schema_version` moving while the draft ha
 
 Without `access.can_edit_schema` the panel is read-only, with `schema_deny_reason`. With edits, the panel's Close, Escape, Discard, a switch to History and a same-origin link click (`useUnsavedChangesGuard`) confirm first; back / forward and button navigation such as the Sidebar's rows are not intercepted and drop the draft. A save applies the returned detail through `useTable.applyDetail`, and the grid re-queries on the version change without waiting for `table_changed`.
 
-`NewTableDialog.tsx` puts the same editor body (`SchemaEditorBody`) under a title, description and location: the user's tables or one of their projects, archived ones left out unless preselected. It sends `project_id` only for a project table and never a mode, since a project table takes its project's. `duplicate_title` lands at the title, a column spec error at its column (`detail.column`), anything else (`table_limit`, ...) in a banner; a created table opens in the viewer.
+`NewTableDialog.tsx` puts the same editor body (`SchemaEditorBody`) under a title, description and location: the user's tables or one of their projects, archived ones left out unless preselected. Opened from an AutoProject page, the location is that AutoProject, without a select. It sends `project_id` or `autoproject_id` only for a project or AutoProject table and never a mode, since such a table takes that parent's, which a line names (for an AutoProject only when it is public). `duplicate_title` lands at the title, a column spec error at its column (`detail.column`), anything else (`table_limit`, ...) in a banner; a created table opens in the viewer.
 
 ## History
 

@@ -192,6 +192,14 @@ describe('shareDialogNotes', () => {
     ]);
   });
 
+  it("says recipients' conversations can't use an AutoProject doc, with approval only for a private one", () => {
+    const autoprojectDoc = "People you add can open it in Quest; their conversations can't use AutoProject docs.";
+    expect(shareDialogNotes(doc({ autoproject_id: 'ap1' }))).toEqual([
+      APPROVAL, autoprojectDoc, DIRECT_EDIT, HISTORY,
+    ]);
+    expect(shareDialogNotes(doc({ autoproject_id: 'ap1', mode: 'public' }))).toEqual([autoprojectDoc, HISTORY]);
+  });
+
   it('has no approval notes for a public project doc', () => {
     expect(shareDialogNotes(doc({ project_id: 'p1', mode: 'public' }))).toEqual([
       "People you add can open it in Quest; their conversations can't use project docs.",

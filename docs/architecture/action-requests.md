@@ -4,7 +4,7 @@ This document describes the Action Requests system, which allows the LLM agent t
 
 Plugins register additional request types (loaded via `plugins/` or `QUEST_PLUGIN_PATH` -- see [Plugins](plugins.md)); the mechanics below apply to core and plugin handlers alike.
 
-Public-project conversations open only the artifact cards ([Public Projects](public-projects.md#action-requests)).
+Public conversations open only the artifact cards ([Public Projects](public-projects.md#action-requests)).
 
 ## Overview
 

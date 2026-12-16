@@ -1,4 +1,5 @@
-"""Browser sessions for public-project conversations.
+"""Browser sessions for public conversations: those of public projects and the
+runs of public AutoProjects.
 
 A public conversation that uses the ``browser_*`` tools gets one long-lived
 podman container (image ``quest-browser-sidecar-<mode>``, see
@@ -7,7 +8,7 @@ agent script inside it (``browser-sidecar-agent.py``). The container is
 the session: open tabs, cookies and logins live there, every browser tool
 call of that conversation talks to the same container, and it is reaped
 after :data:`BROWSER_IDLE_SECONDS` without a call, when the conversation
-is archived, or at server shutdown. Cookies and web storage are saved by
+is archived, when the AutoProject run finishes, or at server shutdown. Cookies and web storage are saved by
 the agent to ``<conversation dir>/browser/storage_state.json`` and restored
 by the next container, so logins outlive the reap; nothing else of the
 browser profile persists.

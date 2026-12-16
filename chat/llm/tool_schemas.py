@@ -19,6 +19,7 @@ from chat.llm.run_profiles import (
     AUTOPROJECT_PROFILE,
     INFERENCE_API_PROFILE,
     PUBLIC_ACTION_REQUEST_TYPES,
+    PUBLIC_AUTOPROJECT_PROFILE,
     PUBLIC_PROFILE,
     PUBLIC_ROUTINE_PROFILE,
     PUBLIC_SYSTEM_SKILLS,
@@ -47,7 +48,10 @@ from chat.llm.tools.loop_tools import (
     _ASK_AUTOPROJECT_QUESTION,
     _COMPLETE_AUTOPROJECT_RUN,
     _CREATE_ACTION_REQUEST,
+    _PUBLIC_AUTOPROJECT_CREATE_ACTION_REQUEST,
+    _PUBLIC_COMPLETE_AUTOPROJECT_RUN,
     _PUBLIC_CREATE_ACTION_REQUEST,
+    _PUBLIC_UPDATE_AUTOPROJECT_AGENT_BRIEF,
     _RETURN_FINAL_RESPONSE,
     _RETURN_TO_CALLER,
     _ROUTINE_COMPLETED,
@@ -141,7 +145,16 @@ def _build_provider_tools_for_profile(
     if profile.is_public:
         tools: list[ToolSpec] = [
             t for t in BASE_TOOLS if t["name"] in _PUBLIC_BASE_TOOL_NAMES
-        ] + [_PUBLIC_CREATE_ACTION_REQUEST, _PUBLIC_LOAD_SKILLS]
+        ]
+        if profile.is_autoproject:
+            return tools + [
+                _PUBLIC_AUTOPROJECT_CREATE_ACTION_REQUEST,
+                _PUBLIC_LOAD_SKILLS,
+                _PUBLIC_COMPLETE_AUTOPROJECT_RUN,
+                _ASK_AUTOPROJECT_QUESTION,
+                _PUBLIC_UPDATE_AUTOPROJECT_AGENT_BRIEF,
+            ]
+        tools += [_PUBLIC_CREATE_ACTION_REQUEST, _PUBLIC_LOAD_SKILLS]
         if profile.is_routine:
             tools.append(_ROUTINE_COMPLETED)
         return tools
@@ -199,6 +212,7 @@ USER_SUBAGENT_TOOLS: list[ToolSpec] = _build_provider_tools_for_profile(USER_SUB
 INFERENCE_API_TOOLS: list[ToolSpec] = _build_provider_tools_for_profile(INFERENCE_API_PROFILE)
 PUBLIC_TOOLS: list[ToolSpec] = _build_provider_tools_for_profile(PUBLIC_PROFILE)
 PUBLIC_ROUTINE_TOOLS: list[ToolSpec] = _build_provider_tools_for_profile(PUBLIC_ROUTINE_PROFILE)
+PUBLIC_AUTOPROJECT_RUN_TOOLS: list[ToolSpec] = _build_provider_tools_for_profile(PUBLIC_AUTOPROJECT_PROFILE)
 
 _CANONICAL_PROFILE_TOOLS: dict[tuple[str, bool], list[ToolSpec]] = {
     (WEB_PROFILE.name, False): TOP_LEVEL_TOOLS,
@@ -209,6 +223,7 @@ _CANONICAL_PROFILE_TOOLS: dict[tuple[str, bool], list[ToolSpec]] = {
     (INFERENCE_API_PROFILE.name, False): INFERENCE_API_TOOLS,
     (PUBLIC_PROFILE.name, False): PUBLIC_TOOLS,
     (PUBLIC_ROUTINE_PROFILE.name, False): PUBLIC_ROUTINE_TOOLS,
+    (PUBLIC_AUTOPROJECT_PROFILE.name, False): PUBLIC_AUTOPROJECT_RUN_TOOLS,
     (SUB_AGENT_PROFILE.name, False): SUB_AGENT_TOOLS,
     (SUB_AGENT_PROFILE.name, True): SUB_AGENT_TOOLS_NESTED,
 }

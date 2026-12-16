@@ -44,6 +44,7 @@ export const AutoProjectUpdates = forwardRef<
   HTMLElement,
   {
     autoprojectId: string
+    isPublic: boolean
     archived: boolean
     runs: AutoProjectRunsView
     pendingStart: PendingStart | null
@@ -68,6 +69,7 @@ export const AutoProjectUpdates = forwardRef<
 >(function AutoProjectUpdates(
   {
     autoprojectId,
+    isPublic,
     archived,
     runs,
     pendingStart,
@@ -124,6 +126,7 @@ export const AutoProjectUpdates = forwardRef<
       <AutoProjectRunEntry
         key={run.id}
         autoprojectId={autoprojectId}
+        isPublic={isPublic}
         run={run}
         cards={isActiveRunStatus(run.status) ? keptCards[run.id] ?? run.open_requests : run.open_requests}
         activity={run.id === activeRunId ? activity : null}

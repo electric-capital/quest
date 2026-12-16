@@ -62,6 +62,7 @@ import type {
   UserSearchResponse,
   Project,
   ProjectDocSourcesResponse,
+  UpdateProjectDocSourcesRequest,
   ProjectsListResponse,
   Routine,
   RoutineCostReport,
@@ -801,24 +802,23 @@ export function unarchiveProject(projectId: string): Promise<Project> {
 }
 
 /**
- * The public projects whose Quest Docs this (private) project's
- * conversations may read (Project Settings > Project Access).
+ * The public projects and public AutoProjects whose Quest Docs and Quest
+ * Tables this (private) project's conversations may read (Project Settings >
+ * Project Access).
  */
 export function fetchProjectDocSources(projectId: string): Promise<ProjectDocSourcesResponse> {
   return apiGet(`${endpoints.project(projectId)}/doc-sources`);
 }
 
 /**
- * Replace the project's doc sources with the given public project ids
- * (full replacement; an empty list removes every source).
+ * Replace the project's doc sources (an empty list removes every source of
+ * its kind; `source_autoproject_ids` left out keeps the AutoProject ones).
  */
 export function updateProjectDocSources(
   projectId: string,
-  sourceProjectIds: string[],
+  body: UpdateProjectDocSourcesRequest,
 ): Promise<ProjectDocSourcesResponse> {
-  return apiPut(`${endpoints.project(projectId)}/doc-sources`, {
-    body: { source_project_ids: sourceProjectIds },
-  });
+  return apiPut(`${endpoints.project(projectId)}/doc-sources`, { body });
 }
 
 export function fetchProjectConversations(

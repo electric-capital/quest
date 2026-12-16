@@ -3,7 +3,8 @@
  * AutoProjects are top-level, so the drill-down has none): the user's unarchived
  * AutoProjects with the newest activity first. The whole header is a button that
  * opens the AutoProjects list, with a "+" beside it for New AutoProject; a row opens that
- * AutoProject's page. Each row carries the unread dot and one status slot: a
+ * AutoProject's page. Each row carries the unread dot, the globe badge of a
+ * public AutoProject (as on a public project's row) and one status slot: a
  * working spinner while a run is running, "Needs you" while one waits on the
  * user, otherwise the last-activity time. A quiet footer links to the full
  * list (when there are more AutoProjects than rows) and to the archived list.
@@ -18,11 +19,12 @@
 import { useMemo } from 'react';
 import { Folder, ListChecks, LoaderCircle, Pin } from 'lucide-react';
 import type { AutoProjectFolder, AutoProjectListRow } from '../../api/types';
+import { PUBLIC_AUTOPROJECT_TITLE } from '../../constants/autoprojects';
 import { useAutoProjectUnread } from '../../hooks/useAutoProjectUnread';
 import { derivePinnedFolders, formatFolderPathLabel } from '../../utils/autoprojectFolders';
 import { deriveSidebarAutoProjectItems, SIDEBAR_AUTOPROJECT_LIMIT } from '../../utils/sidebarAutoProjects';
 import { formatSidebarDocTime, formatSidebarDocTimeTitle } from '../../utils/sidebarDocs';
-import { ChevronRightIcon, PlusIcon } from './icons';
+import { ChevronRightIcon, GlobeIcon, PlusIcon } from './icons';
 
 export const EMPTY_HINT = 'No AutoProjects yet';
 
@@ -100,6 +102,9 @@ function AutoProjectRow({
         )}
         {autoproject.title}
       </span>
+      {autoproject.public && (
+        <GlobeIcon className="project-public-badge" title={PUBLIC_AUTOPROJECT_TITLE} />
+      )}
       <AutoProjectRowStatus autoproject={autoproject} />
     </button>
   );

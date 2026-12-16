@@ -80,6 +80,13 @@
   cursor: default;
 }
 
+/* The New Project modal's checkbox row (NewProjectModal.css), in the measure
+   of the note above it. */
+.new-project-public-row.autoproject-new-page-public {
+  margin: 0 auto 1.25rem;
+  max-width: 34rem;
+}
+
 .autoproject-new-page-error {
   margin: 0 0 0.75rem;
 }

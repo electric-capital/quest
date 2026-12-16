@@ -11,8 +11,8 @@ enabled, non-deprecated model) and persisted as JSON in ``DATA_DIR /
   level of the composer's model menu (the part above the "All models"
   flyout) in private conversations, ``None`` otherwise. Slots are unique
   across models; the top level lists slotted models in slot order.
-- ``public_slot`` -- the same for the menu shown in public-project
-  conversations, which is a separate top level (a public sandbox usually
+- ``public_slot`` -- the same for the menu shown in public projects and
+  public AutoProjects, which is a separate top level (a public sandbox usually
   wants cheaper or more locked-down picks). Only meaningful while public
   mode is on (see below).
 - ``descriptor`` -- the free-text label shown for a slotted model in
@@ -28,10 +28,10 @@ enabled, non-deprecated model) and persisted as JSON in ``DATA_DIR /
   name; the admin endpoint rejects a level the model does not list, and
   the catalog projection drops one it no longer lists.
 - ``allow_private`` / ``allow_public`` -- whether the model may be used in
-  private conversations (everything that is not in a public project:
-  standalone chats, project chats, routines, Slack, subagent and inference
-  API runs) and in public-project conversations (internet-enabled sandbox,
-  see docs/architecture/public-projects.md). Unlike the Inference
+  private conversations (everything that is not in a public project or
+  public AutoProject: standalone chats, project chats, routines, private
+  AutoProjects, Slack, subagent and inference API runs) and in public ones
+  (internet-enabled sandbox, see docs/architecture/public-projects.md). Unlike the Inference
   Providers enable checkbox -- which only hides a model from the picker --
   these are *usage* rules: the composer hides disallowed models from the
   menu and ``run_conversation_turn`` refuses a turn on a disallowed model,

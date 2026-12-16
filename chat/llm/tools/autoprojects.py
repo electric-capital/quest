@@ -48,6 +48,7 @@ AUTOPROJECT_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         core=True,
         requires_service=AUTOPROJECTS_SERVICE_KEY,
         scope="autoproject_only",
+        public_allowed=True,
         script_allowed=True,
     ),
     ToolDefinition(
@@ -88,6 +89,7 @@ AUTOPROJECT_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         core=True,
         requires_service=AUTOPROJECTS_SERVICE_KEY,
         scope="autoproject_only",
+        public_allowed=True,
         script_allowed=True,
     ),
 )

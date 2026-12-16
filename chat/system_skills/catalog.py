@@ -601,8 +601,8 @@ _WORKSPACE_AUTOPROJECT_RUN_NOTE = (
 # every other conversation) never names it.
 _QUEST_DOCS_AUTOPROJECT_RUN_NOTE = (
     "**In an AutoProject run:** a doc can belong to this AutoProject. "
-    "`create_doc(target=\"autoproject\")` creates one (always private; "
-    "titles are unique per AutoProject); every run of this AutoProject "
+    "`create_doc(target=\"autoproject\")` creates one (private, like this "
+    "AutoProject; titles are unique per AutoProject); every run of this AutoProject "
     "reads and writes it like one of the user's own docs, the user sees it "
     "on the AutoProject page, and it is deleted with the AutoProject. "
     "`list_docs` / `search_docs` take `scope: \"autoproject\"` for this "
@@ -617,7 +617,7 @@ _QUEST_DOCS_AUTOPROJECT_RUN_NOTE = (
 _TABLES_AUTOPROJECT_RUN_NOTE = (
     "**In an AutoProject run:** a table can belong to this AutoProject. "
     "A `create_table` request with `target: \"autoproject\"` proposes one "
-    "(always private; titles are unique per AutoProject); every run of this "
+    "(private, like this AutoProject; titles are unique per AutoProject); every run of this "
     "AutoProject reads it and writes its rows like one of the user's own "
     "tables, the user sees it on the AutoProject page, and it is deleted "
     "with the AutoProject. `list_tables` takes `scope: \"autoproject\"` "
@@ -628,6 +628,16 @@ _TABLES_AUTOPROJECT_RUN_NOTE = (
     "AutoProject table but not change it. The tables of the user's other "
     "AutoProjects are read-only here. There is no `target: \"project\"` "
     "in a run."
+)
+
+
+_BROWSER_AUTOPROJECT_RUN_NOTE = (
+    "**In an AutoProject run:** the browser belongs to this run and closes "
+    "when it finishes; a later run starts a fresh one, with no logins. "
+    "`browser_screenshot` saves into this run's workspace (`chat://`): "
+    "`copy_file` a screenshot the user or a later run needs to "
+    "`autoproject://` and link it there. Before signing in anywhere, ask the "
+    "user with `ask_autoproject_question`."
 )
 
 
@@ -1484,13 +1494,13 @@ History view; point them there.
 ### Modes and who may write
 
 Every doc is `private` or `public`. **User docs are always private.**
-Public docs live only in public projects: a project doc takes its
-project's mode for good. A doc's mode never changes -- there is no mode
-switch, in the tools or in the UI. Private conversations (standalone chats,
-private projects and their routines, Slack) create private docs, user or
-project. Public-project conversations (and their routines) create only
-public docs of their own project, with `create_doc(target="project")`;
-`target="user"` is refused there.
+Public docs live only in public projects and public AutoProjects: a doc
+takes its project's or AutoProject's mode for good. A doc's mode never changes
+-- there is no mode switch, in the tools or in the UI. Private
+conversations (standalone chats, private projects and their routines,
+Slack) create private docs. Public-project conversations (and their
+routines) create only public docs of their own project, with
+`create_doc(target="project")`; `target="user"` is refused there.
 
 `list_docs` and `read_doc` report the verdict for each doc in `writable`:
 `free` (the write tools work directly), `approval` (a shared private doc,
@@ -1510,16 +1520,17 @@ through a `write_doc` action request) or `denied` (read-only here;
   (`write_note`: "{doc_access.APPROVAL_REQUIRED_WRITE_NOTE}") and a public
   doc in its own public project (the card is one of the few action
   requests a public-project conversation can open).
-- **Public docs** (the docs of a public project) are written only from
-  that project's conversations (by the owner and people with write
-  access). The conversations of a private project can read them -- never
-  change them -- when the user listed that public project under the
-  private project's **Project Access** setting (Project Settings); they then
-  appear in `list_docs` with scope `public` or `all`. The user's own
-  public projects' docs are also readable from a standalone chat (see
-  Project docs below); everywhere else they are invisible. Read-only
-  means: "{doc_access.DENY_PUBLIC_DOC_FROM_PRIVATE}"
-- **Private docs (every user doc included) are invisible to public-project
+- **Public docs** (the docs of a public project or public AutoProject) are
+  written only from that project's conversations or that AutoProject's
+  runs (by the owner and people with write access). The conversations of a
+  private project can read them -- never change them -- when the user
+  listed that public project or AutoProject under the private project's
+  **Project Access** setting (Project Settings); they then appear in
+  `list_docs` with scope `public` or `all`. The docs of the user's own
+  public projects and AutoProjects are also readable from a standalone
+  chat (see Project docs below); everywhere else they are invisible.
+  Read-only means: "{doc_access.DENY_PUBLIC_DOC_FROM_PRIVATE}"
+- **Private docs (every user doc included) are invisible to public
   conversations** -- there they behave exactly like a nonexistent id.
 - **Project docs** are written only from conversations of their own
   project (and in the Quest UI). A standalone chat (one outside any
@@ -1786,7 +1797,8 @@ suggestions are refused until the user reviews them.
   standalone chat reads them read-only, so it is refused, and you ask the
   user to continue in the project or put the note in your reply:
   "{doc_access.DENY_OUTSIDE_PROJECT}"
-- **Public docs**: only from their own public project's conversations.
+- **Public docs**: only from their own public project's conversations or
+  public AutoProject's runs.
 - `suggest_doc_note` is not offered to routine runs, sub-agents,
   cross-user subagents, inference API runs or sandbox scripts. There,
   include the proposed note in your response instead.
@@ -2317,6 +2329,7 @@ _register(SystemSkill(
     when_to_load="Load before any browser_* call; for sites needing JavaScript, a login, or clicking through pages.",
     requires=BROWSER_SERVICE_KEY,
     content_builder=_browser_content,
+    autoproject_run_note=_BROWSER_AUTOPROJECT_RUN_NOTE,
 ))
 
 _register(SystemSkill(

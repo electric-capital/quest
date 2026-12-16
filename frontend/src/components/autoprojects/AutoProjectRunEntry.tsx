@@ -68,6 +68,7 @@ export interface AutoProjectRunActivityView {
  */
 export const AutoProjectRunEntry = memo(function AutoProjectRunEntry({
   autoprojectId,
+  isPublic,
   run,
   cards,
   activity,
@@ -81,6 +82,8 @@ export const AutoProjectRunEntry = memo(function AutoProjectRunEntry({
   claimArrival,
 }: {
   autoprojectId: string
+  /** The AutoProject is public (its question cards say so). */
+  isPublic: boolean
   run: AutoProjectRun
   cards: AutoProjectRunCard[]
   activity: AutoProjectRunActivityView | null
@@ -158,6 +161,7 @@ export const AutoProjectRunEntry = memo(function AutoProjectRunEntry({
             key={question.handle_id}
             autoprojectId={autoprojectId}
             question={question}
+            isPublic={isPublic}
             disabled={answeringHandleId === question.handle_id}
             onAnswered={onQuestionAnswered}
           />

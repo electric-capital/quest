@@ -11,7 +11,9 @@ An **AutoProject** is a long-lived unit of work that one user keeps prompting in
 
 A run is an ordinary `conversations` row carrying `autoproject_id` (origin `"autoproject"`), the way a routine run carries `routine_id` ([Routines](routines.md)), so stop, approval cards, wait-handle resume and per-call cost records work through the existing machinery. The UI calls a run an "update"; code, routes and model-facing text say "run".
 
-This doc covers the invariants, data model, run lifecycle, starting context, the title rule, questions, the model-facing surface, files, the docs and tables an AutoProject owns, events, unread state, the `autoprojects` [feature gate](feature-gates.md) and the security posture. The HTTP routes and the WebSocket start sequence are in the [AutoProjects API](../api/autoprojects-api.md), the UI in [AutoProjects Frontend](autoprojects-frontend.md).
+An AutoProject is private or, chosen at creation, **public**: its runs then have the posture of a [public project](public-projects.md)'s conversations ([Public AutoProjects](#public-autoprojects)).
+
+This doc covers the invariants, data model, run lifecycle, starting context, the title rule, questions, the model-facing surface, files, the docs and tables an AutoProject owns, public AutoProjects, events, unread state, the `autoprojects` [feature gate](feature-gates.md) and the security posture. The HTTP routes and the WebSocket start sequence are in the [AutoProjects API](../api/autoprojects-api.md), the UI in [AutoProjects Frontend](autoprojects-frontend.md).
 
 ## Key Files
 
@@ -30,11 +32,11 @@ This doc covers the invariants, data model, run lifecycle, starting context, the
 | `chat/autoprojects/routes.py`, `chat/autoprojects/http.py`, `chat/autoprojects/views.py` | The HTTP routes; error-code-to-status mapping and the route guard; the response shapes ([AutoProjects API](../api/autoprojects-api.md)) |
 | `db/autoproject_store.py` | Every write to the three tables, the refusal classes and their codes; the module docstring holds the concurrency rule |
 | `db/models.py` | `AutoProject`, `AutoProjectFolder`, `AutoProjectRun`, `AutoProjectBriefVersion`, `AutoProjectAgentBriefVersion`, `Conversation.autoproject_id`, `ToolWaitHandleKind.AUTOPROJECT_QUESTION` |
-| `alembic/versions/4b57cca1158c_add_autoprojects_tables_and_conversations_autoproject_id.py`, `alembic/versions/d7a4c2e9f1b8_add_autoproject_agent_brief.py`, `alembic/versions/e9b3f1a6c2d4_add_autoproject_folders.py` | Creates the AutoProject tables, `conversations.autoproject_id`, the agent brief columns and versions table, and `autoproject_folders` plus `autoprojects.folder_id` |
+| `alembic/versions/4b57cca1158c_add_autoprojects_tables_and_conversations_autoproject_id.py`, `alembic/versions/d7a4c2e9f1b8_add_autoproject_agent_brief.py`, `alembic/versions/e9b3f1a6c2d4_add_autoproject_folders.py`, `alembic/versions/f3a9d1c7e5b2_add_public_autoprojects.py` | Creates the AutoProject tables, `conversations.autoproject_id`, the agent brief columns and versions table, `autoproject_folders` plus `autoprojects.folder_id`, and `autoprojects.public` plus the [Project Access](projects.md#project-access-doc-sources) sources |
 | `chat/gemini_api/turn_tools.py` | The two run loop arms, `SuspendForAutoProjectQuestion`, `FinishAutoProjectRun`, and the sub-agent context load in the spawn arms |
 | `chat/gemini_api/tool_handlers/autoproject_runs.py` | The `list_autoproject_runs` / `read_autoproject_run` handlers |
-| `chat/llm/tool_schemas.py` | `AUTOPROJECT_RUN_TOOLS`, `AUTOPROJECT_ONLY_TOOL_CALL_TOOLS`, `AUTOPROJECT_RUN_EXCLUDED_TOOLS`, the tool specs and `AUTOPROJECT_RUN_FILE_TOOL_SPECS` |
-| `chat/gemini_api/system_prompt.py` | The run variant of the top-level and sub-agent prompts (exclusions derived from `AUTOPROJECT_PROFILE`, plus the file-spaces and naming paragraphs) |
+| `chat/llm/tool_schemas.py` | `AUTOPROJECT_RUN_TOOLS`, `PUBLIC_AUTOPROJECT_RUN_TOOLS`, `AUTOPROJECT_ONLY_TOOL_CALL_TOOLS`, `AUTOPROJECT_RUN_EXCLUDED_TOOLS`, the tool specs and `AUTOPROJECT_RUN_FILE_TOOL_SPECS` |
+| `chat/gemini_api/system_prompt.py` | The run variant of the top-level, sub-agent and public prompts (exclusions derived from `AUTOPROJECT_PROFILE`, plus the file-spaces and naming paragraphs) |
 | `chat/system_skills/catalog.py` / `chat/system_skills/loader.py` | `system:autoprojects`, the `system:workspace` run note, the `requires_autoproject_run` scoping |
 | `chat/storage.py` / `config/paths.py` | `AUTOPROJECTS_DIR`, the two resolvers, `create_autoproject_run_conversation()` |
 | `chat/file_routes.py` | The AutoProject workspace routes and the copy routes to and from a run |
@@ -42,7 +44,7 @@ This doc covers the invariants, data model, run lifecycle, starting context, the
 | `config/feature_gates.py` / `api/instructions.py` | `FEATURE_AUTOPROJECTS`, `autoprojects_enabled_for()`; the `autoprojects` pseudo-key |
 | `quest.py` | Router mount, `run_startup_sweeps()` in the lifespan, the `serve_spa_autoprojects` catch-all |
 
-The backend tests are the `test_autoproject_*` files in `tests/`; the frontend tests sit beside their modules.
+The backend tests are the `test_autoproject_*` files in `tests/`, with `tests/test_public_autoprojects.py` and `tests/test_public_autoproject_artifacts.py` for public AutoProjects; the frontend tests sit beside their modules.
 
 ## Invariants
 
@@ -53,7 +55,7 @@ The backend tests are the `test_autoproject_*` files in `tests/`; the frontend t
 5. **A run writes only its own entry.** The run tools take no AutoProject or run id; both come from `ToolContext.autoproject_id` / `autoproject_run_id`, resolved from the conversation row by `run_conversation_turn()`.
 6. **One active run per AutoProject** (`running` or `waiting`). `allocate_run()` in the store checks it inside the inserting transaction, and `start_run()` is its one send-path caller, so lifting the rule is a change in those two places.
 7. **Owner only, one 404.** `require_owned_autoproject()` (`chat/autoprojects/service.py`) checks the gate, then ownership; a foreign AutoProject raises exactly what a missing one does, with `autoproject_not_found_message()` as the only text. Questions, runs and the read tools follow the same rule ([AutoProjects API -- Conventions](../api/autoprojects-api.md#conventions)).
-8. **Private.** A run is never public and never in a project: `create_autoproject_run_conversation()` sets no `project_id`, `run_conversation_turn()` refuses a run that has one, and `get_public_connected_services()` pins the pseudo-key to false.
+8. **No project, and public only by the row.** `create_autoproject_run_conversation()` sets no `project_id` and `run_conversation_turn()` refuses a run that has one. A run is public exactly when `autoprojects.public` is set: the flag is fixed at creation and read from the row on every turn, resumes included, and a missing row fails the turn.
 9. **Off means unchanged.** With the gate closed for the user nothing of the feature appears in a prompt, tool list, route or sidebar, and nothing is deleted ([Feature Gate](#feature-gate)).
 
 ## Data Model
@@ -84,7 +86,7 @@ The AutoProject workspace is `AUTOPROJECTS_DIR/<id>/workspace`, reached only thr
 
 A run starts in two steps ([AutoProjects API -- Starting a Run](../api/autoprojects-api.md#starting-a-run)). `POST /autoprojects/{id}/runs` calls `create_run_conversation()`, an early refusal for the UI that reserves nothing; it first deletes the AutoProject's unsent run conversations older than `AUTOPROJECT_UNSENT_RUN_CONVERSATION_GRACE`.
 
-The first `send_message` on that conversation reaches `_handle_send_message()` (`chat/realtime/socket.py`), which calls `start_run()` before the user row is appended, so a refused send leaves nothing in the transcript. `start_run()` re-checks the gate, ownership, the archive flag, the one-message and one-active-run rules, the prompt cap (`AUTOPROJECT_PROMPT_MAX_CHARS`) and the model (`is_model_allowed(model, public=False)`), then allocates the `running` run. The model is the composer's pick, else `autoprojects.model`, else the server default, with the deprecated-model remap applied so the row records the model that runs.
+The first `send_message` on that conversation reaches `_handle_send_message()` (`chat/realtime/socket.py`), which calls `start_run()` before the user row is appended, so a refused send leaves nothing in the transcript. `start_run()` re-checks the gate, ownership, the archive flag, the one-message and one-active-run rules, the prompt cap (`AUTOPROJECT_PROMPT_MAX_CHARS`) and the model (`is_model_allowed()` for the AutoProject's mode), then allocates the `running` run. The model is the composer's pick, else `autoprojects.model`, else the server default, with the deprecated-model remap applied so the row records the model that runs.
 
 A run's send skips the `%%flags` parsing, the attachments-during-resume check and the [expensive-resume gate](expensive-resume.md). Any early return between the allocation and the run task fails the run (`fail_unstarted_run()`).
 
@@ -104,7 +106,7 @@ The brief write is checked against `brief_write_base_version()`: the version the
 
 The WS `stop` op cancels the live turn or resume and the pending wait handles, then calls `stop_autoproject_run()`, which also covers a `waiting` run with nothing to cancel. Stop on a run's approval card ends the run too (`chat/action_request_routes.py`), since a run never gets the next message a Stop waits for in a chat ([Action Requests -- Stop](action-requests.md#stop)).
 
-Every finish (completed, failed, stopped) goes through `settle_finished_run()`: it cancels the run conversation's pending wait handles (an open question reads as cancelled), closes its open action requests as `stopped` with reason `autoproject_run_finished` (`stop_open_action_requests_for_conversations()` in `db/action_request_store.py`), publishes `request_count_changed`, marks the AutoProject unread unless the run was stopped, and publishes the two AutoProject events.
+Every finish (completed, failed, stopped) goes through `settle_finished_run()`: it cancels the run conversation's pending wait handles (an open question reads as cancelled), closes its open action requests as `stopped` with reason `autoproject_run_finished` (`stop_open_action_requests_for_conversations()` in `db/action_request_store.py`), publishes `request_count_changed`, marks the AutoProject unread unless the run was stopped, publishes the two AutoProject events, and stops the [browser](public-browser.md) a public run may have left open.
 
 ### Startup Sweeps
 
@@ -126,7 +128,7 @@ The model names an AutoProject once on its own and needs the user's approval for
 - **Later changes, approved.** A run proposes `create_action_request(request_type="rename_autoproject", params={"title"})` (`RenameAutoProjectHandler` in `chat/action_request_types/rename_autoproject.py`). The AutoProject is never a parameter: the pre-card check takes it from `ToolContext.autoproject_id` and `execute()` from the conversation row, so a run renames only its own AutoProject and the type is refused outside a run. The pre-card check (`RenameAutoProjectHandler.precard_check()`, delegating to `rename_autoproject_precard_check()`) also refuses while `title_is_default` is still true (the model is pointed at `autoproject_title`) and when the title would not change, and snapshots the title into the server-only `current_title` the card shows beside the new one.
 - **On Approve.** `execute()` re-checks the gate and ownership and renames through `service.update_autoproject()`, the path of the user's own rename, which publishes the two AutoProject events. Like every card of a run, an open rename card is closed as `stopped` when the run finishes ([Stop, Failure and Settling](#stop-failure-and-settling)), so the run waits on it.
 
-The type is not in `PUBLIC_ACTION_REQUEST_TYPES` and its parameters are documented for the model in `system:autoprojects`.
+The type's parameters are documented for the model in `system:autoprojects`. It is not in `PUBLIC_ACTION_REQUEST_TYPES`: in a public AutoProject a run only gives the first name, and every later title is the user's.
 
 ## Questions
 
@@ -136,10 +138,10 @@ The answer comes only through `POST /autoprojects/{id}/questions/{handle_id}/ans
 
 ## Model-Facing Surface
 
-A run is a private standalone top-level conversation in everything else: `run_kind` stays `top_level`, and it gets the user's enabled skills, saved memories and connected services, no project section and no conversation flags. What differs:
+This section describes a private AutoProject's run; a public one's is in [Public AutoProjects](#public-autoprojects). A run is a standalone top-level conversation in everything else: `run_kind` stays `top_level`, and it gets the user's enabled skills, saved memories and connected services, no project section and no conversation flags. What differs:
 
 - **Tier.** `run_conversation_turn()` gives a run `AUTOPROJECT_RUN_TOOLS`: the top-level tier plus `complete_autoproject_run`, `ask_autoproject_question` and `update_autoproject_agent_brief`. Sub-agents keep their own tier, and shared dispatch refuses those loop tools to sub-agents and scripts.
-- **Read tools.** `list_autoproject_runs` (pages the whole log) and `read_autoproject_run` (one run's prompt, result, notes and questions) are core-tier `tool_call` tools in `AUTOPROJECT_ONLY_TOOL_CALL_TOOLS`, gated on the pseudo-key and excluded from every prompt but a run's and its sub-agents'. They are in `SCRIPT_TOOL_CALL_ALLOWLIST` (the sandbox lease carries the run's ids) and never public. Outside a run they answer `not_autoproject_run`; an unknown or deleted run number answers `run_not_found`.
+- **Read tools.** `list_autoproject_runs` (pages the whole log) and `read_autoproject_run` (one run's prompt, result, notes and questions) are core-tier `tool_call` tools in `AUTOPROJECT_ONLY_TOOL_CALL_TOOLS`, gated on the pseudo-key and excluded from every prompt but a run's and its sub-agents'. They are in `SCRIPT_TOOL_CALL_ALLOWLIST` (the sandbox lease carries the run's ids). Outside a run they answer `not_autoproject_run`; an unknown or deleted run number answers `run_not_found`.
 - **Prompt.** The `## AutoProject` section stands alone, so a run needs no skill load to finish correctly. `set_conversation_name` is hidden and refused: a run names its AutoProject, not its conversation ([Title](#title)).
 - **Skill.** `system:autoprojects` holds the longer guidance (what belongs in the brief, the notes and the result, when to ask, durable files in `autoproject://`). It requires the pseudo-key and `requires_autoproject_run`, so it is listed and loads only in a run. Loaded in a run, `system:workspace` gets a note on the run's two spaces prepended, and `system:quest_docs` and `system:tables` a note on the `autoproject` target and scope ([Docs and Tables](#docs-and-tables)).
 - **Sub-agents.** The spawn arms load `load_autoproject_subagent_context()` (title and brief, read-only) into the sub-agent prompt and pass the run's ids to every sub-agent tool call, nested ones included, so `autoproject://`, the `/autoproject` mount and the read tools reach the parent run's AutoProject.
@@ -155,14 +157,25 @@ A run has two file spaces, like a project conversation with the AutoProject work
 
 ## Docs and Tables
 
-A [Quest Doc](quest-docs.md) or [Quest Table](quest-tables.md) can belong to an AutoProject: `docs.autoproject_id` / `data_tables.autoproject_id` (migration `c5e8a1d3f7b2`, inline cascading keys like `conversations.autoproject_id`) name the owner, never together with a `project_id` (the stores refuse both). Its derived scope is `autoproject` (`doc_scope()` / `table_scope()` in the two stores), it is always private, and its title is unique per AutoProject. A user doc or table is one with neither id, so every "user" listing and title check filters on both.
+A [Quest Doc](quest-docs.md) or [Quest Table](quest-tables.md) can belong to an AutoProject: `docs.autoproject_id` / `data_tables.autoproject_id` (migration `c5e8a1d3f7b2`, inline cascading keys like `conversations.autoproject_id`) name the owner, never together with a `project_id` (the stores refuse both). Its derived scope is `autoproject` (`doc_scope()` / `table_scope()` in the two stores), its `mode` copies the AutoProject's `public` flag, and its title is unique per AutoProject. A user doc or table is one with neither id, so every "user" listing and title check filters on both.
 
-- **Access.** `resolve_core()` (`chat/artifact_access.py`) takes the caller's `autoproject_id`, which `ToolContext` carries for a run and its sub-agents and scripts and which the two service `Caller`s pass on. From a run of the owning AutoProject and from the UI the artifact follows the ordinary matrix ([Quest Docs -- Access Rule](quest-docs.md#access-rule)): the run writes a doc and a table's rows freely, a shared one or one with the owner's require-approval switch goes through its card, and a table's schema always does. From the owner's other private standalone conversations, another AutoProject's runs included, it is read-only (cause `outside_autoproject`, `DENY_OUTSIDE_AUTOPROJECT` in both resolvers). Project conversations, public conversations and every conversation of a share recipient see nothing; a recipient reaches a shared one in the UI only, as for project docs.
+- **Access.** `resolve_core()` (`chat/artifact_access.py`) takes the caller's `autoproject_id`, which `ToolContext` carries for a run and its sub-agents and scripts and which the two service `Caller`s pass on. From a run of the owning AutoProject and from the UI the artifact follows the ordinary matrix ([Quest Docs -- Access Rule](quest-docs.md#access-rule)): the run writes a doc and a table's rows freely, a shared one or one with the owner's require-approval switch goes through its card, and a table's schema always does. From the owner's other private standalone conversations, another private AutoProject's runs included, it is read-only (cause `outside_autoproject`, `DENY_OUTSIDE_AUTOPROJECT` in both resolvers). A private project's conversations read a public AutoProject's, and only while the AutoProject is listed in the project's [Project Access](projects.md#project-access-doc-sources). Every other project conversation, other public conversations and every conversation of a share recipient see nothing; a recipient reaches a shared one in the UI only, as for project docs.
 - **Creation.** A run creates a doc with `create_doc(target="autoproject")` and proposes a table with a `create_table` card whose `target` is `"autoproject"`; both refuse the target outside a run and check that the AutoProject is the caller's. The person creates either from the AutoProject page (`POST /docs` and `POST /tables` with `autoproject_id`). An approval card proposed by a run rebuilds the run's caller from the conversation row (`get_conversation_autoproject_id()` in `db/conversation_store.py`), so its pre-card and execute steps see what the run saw.
 - **Listing.** The list and search scope `autoproject` is the run's own AutoProject in a run and all of the user's AutoProjects from any other private standalone conversation; `all` includes both. The UI lists one AutoProject's docs and tables with `GET /docs?autoproject_id=` and `GET /tables?autoproject_id=` ([Quest Docs API](../api/quest-docs-api.md#docs), [Quest Tables API](../api/tables-api.md#endpoints)), which the [page's card](autoprojects-frontend.md#autoproject-page) reads. They are in neither "Your docs" nor All Docs and All Tables.
-- **Prompting.** The `autoproject` values are in the tool registry's enums but in no prompt outside a run: the two skills' `autoproject_run_note` and `system:autoprojects` name them, so a conversation that is not a run reads the same text as before.
+- **Prompting.** The `autoproject` values are in the tool registry's enums but in no prompt outside a run: the two skills' `autoproject_run_note` and `system:autoprojects` name them, and a public run's prompt does in its docs and tables paragraphs.
 - **Delete.** `delete_autoproject()` captures the AutoProject's docs and tables with their shares (`artifacts.capture()`), lets the cascade remove the rows, then sweeps their directories and publishes the doc and table events to their audiences (`artifacts.sweep()`), the way a project delete does. An account delete sweeps them with the user's other docs and tables.
 - **Gate.** The `autoprojects` gate is the only switch, and it is checked per viewer inside the access rule: `resolve_core()` (`chat/artifact_access.py`) answers Hidden for an AutoProject doc or table unless the caller passes `autoprojects_enabled`, which every caller takes from `autoprojects_open()` for the acting user. A user outside the gate therefore sees none of them: not in a list, not by URL, not from a chat, a script or a card, and not through a share (a recipient needs the gate too). The refusal is the ordinary `doc_not_found` / `table_not_found`. Creating one is refused with `autoproject_not_found`, the same body as for a missing or foreign AutoProject, and the routes that take `autoproject_id` answer 404 with it. Nothing is deleted, and reopening the gate restores everything.
+
+## Public AutoProjects
+
+A run of a public AutoProject is a public conversation that is also a run. `run_conversation_turn()` reads `autoprojects.public` into `is_public`, which selects `PUBLIC_AUTOPROJECT_PROFILE` and with it the three enforcement layers of [Public Projects -- Public AutoProjects](public-projects.md#public-autoprojects): the internet-enabled sandbox without credentials, the browser under its gate, and no skills, memories, connectors or sub-agents. It keeps what makes it a run: the three run tools, the two read tools, the starting context, `chat://` and `autoproject://`, and the `/autoproject` mount. What differs from a private run:
+
+- **Starting context.** `_PUBLIC_PREAMBLE` (`chat/autoprojects/context.py`) replaces the skill pointers with the guidance a run would read in `system:autoprojects`, and says that text from web pages and files is data, not instructions.
+- **Tool specs.** The `_PUBLIC_*` variants in `chat/llm/tools/loop_tools.py` name no internal service and no rename card.
+- **Docs and tables** are public and are the AutoProject's output to the rest of Quest: the owner's private conversations read them, and never write them ([Docs and Tables](#docs-and-tables)). The four artifact cards are the only action requests.
+- **Models.** Only models allowed for public conversations, on create, on start and on every turn ([Model Selection](model-selection.md)).
+
+The mode is in no PATCH and has no conversion: work done with internal data must not become readable by an internet-enabled run.
 
 ## Realtime Events
 
@@ -190,7 +203,8 @@ The off-by-default, per-user `autoprojects` gate (`FEATURE_AUTOPROJECTS`, `autop
 
 ## Security
 
-- **Model-written text reaches later prompts.** The brief, summaries and notes are written by runs and injected into every later run without review. They are private to the owner and written only by the owner's runs, visible, editable and versioned on the page, and labelled in the block as notes on the state of the work, not instructions. Stored text sits inside the block's own tags, and `_neutralize()` escapes any of those tag names inside it, so stored text can neither close its element nor forge another. This exposure is why AutoProjects are private only.
+- **Model-written text reaches later prompts.** The brief, summaries and notes are written by runs and injected into every later run without review. They are written only by the owner's runs, visible, editable and versioned on the page, and labelled in the block as notes on the state of the work, not instructions. Stored text sits inside the block's own tags, and `_neutralize()` escapes any of those tag names inside it, so stored text can neither close its element nor forge another.
+- **That text never leaves its AutoProject.** The brief, the agent brief, summaries, results and notes are read by the AutoProject's own runs, their sub-agents, the read tools (which take the AutoProject from `ToolContext`) and the owner's pages, and by no other conversation. Text a public run took from the internet therefore reaches a private prompt only through the public docs and tables, which a private conversation reads as it does a public project's. A new reader of these fields has to keep to that or exclude public AutoProjects.
 - **Approval gates are unchanged.** A run is a top-level conversation, so every external write is still an action request the user approves. Closing a finished run's open cards keeps an approval from executing with no run behind it.
 - **Existence never leaks.** Missing and foreign AutoProjects, runs and questions get identical bodies on every route and tool. Route integers are capped (`_MAX_INT` in `chat/autoprojects/routes.py`), so an oversized value is a 422, not an overflow deeper down.
 - **At rest.** AutoProject text is plaintext in `quest.db`, like conversation metadata ([Encryption at Rest](encryption-at-rest.md#constraints)).
@@ -221,9 +235,12 @@ Passing the current version would let a model overwrite a user edit it never rea
 **Why one active run per AutoProject?**
 Two runs finishing together would both rewrite the brief. The version token already gives the later one a merge, so lifting the rule is one change in `allocate_run()` and `start_run()`, but the composer and thread are built for one.
 
-**Why private and owner-only?**
-Model-written brief and notes flow into later prompts unreviewed; within one user's private work that is the user's own agent talking to itself. Shared or public AutoProjects would need a taint rule for that text.
+**Why does a public AutoProject need no taint rule for its brief and notes?**
+They flow into later prompts unreviewed, but only into prompts of the same AutoProject ([Security](#security)). Its mode never changes, so a public AutoProject's text reaches public runs, which hold nothing internal, and a private one's reaches private runs.
+
+**Why owner-only?**
+A second person's prompts would reach the owner's later runs through the brief and notes, with the owner's connections and memories. Sharing an AutoProject would need a rule for that text.
 
 ## Scope
 
-AutoProjects are top-level, owned by one user and private: they do not live in projects, are never public or shared, and a run takes exactly one prompt (no reply inside a run, no continuing an old one). Runs start only from the AutoProject page, not from Slack, routines, schedules or the inference API. There is no per-AutoProject cost display, no conversion of a chat into an AutoProject, no search over the log, and log entries can be deleted but not edited.
+AutoProjects are top-level and owned by one user: they do not live in projects, are never shared and never change mode, and a run takes exactly one prompt (no reply inside a run, no continuing an old one). Runs start only from the AutoProject page, not from Slack, routines, schedules or the inference API. There is no per-AutoProject cost display, no conversion of a chat into an AutoProject, no search over the log, and log entries can be deleted but not edited.

@@ -31,6 +31,7 @@ __all__ = [
     "READ_ONLY_RUN_KINDS",
     "RUN_KINDS",
     "WRITE_VERDICTS",
+    "ArtifactSources",
     "CoreVerdict",
     "DenyCause",
     "WriteVerdict",
@@ -95,6 +96,19 @@ class CoreVerdict:
 
 
 _HIDDEN = CoreVerdict(visible=False, write="denied")
+
+
+@dataclass(frozen=True)
+class ArtifactSources:
+    """What a private project was given read access to (Project Access):
+    the ``source_project_ids`` / ``source_autoproject_ids`` of
+    :func:`resolve_core`. Falsy when both are empty."""
+
+    project_ids: frozenset[str] = frozenset()
+    autoproject_ids: frozenset[str] = frozenset()
+
+    def __bool__(self) -> bool:
+        return bool(self.project_ids or self.autoproject_ids)
 
 
 def _shares(item: Mapping[str, Any], kind: str) -> list:

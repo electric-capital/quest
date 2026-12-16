@@ -42,8 +42,9 @@ DOC_SEARCH_MAX_SCAN_BYTES = 50 * 1024 * 1024
 DOC_SEARCH_SNIPPETS_PER_DOC = 3
 DOC_SEARCH_SNIPPET_CHARS = 200
 
-# A user doc (no project) is always "private"; only project docs can be
-# "public", copying their project's immutable ``public`` flag.
+# A user doc (no project, no AutoProject) is always "private"; a project or
+# AutoProject doc copies its project's or AutoProject's immutable ``public``
+# flag.
 DOC_MODES = ("private", "public")
 DOC_SHARE_PERMISSIONS = ("read", "write")
 
@@ -93,22 +94,28 @@ def doc_not_found_message(doc_id: str) -> str:
 
 
 def user_doc_mode_private_message() -> str:
-    """UI-facing text (400 ``user_doc_mode_private``): a user (non-project)
-    doc is always private, so ``POST /docs`` with ``mode: "public"`` and no
-    project, and every ``PUT /docs/{id}/mode`` on a user doc, are refused.
-    The only public docs are the docs of a public project."""
+    """UI-facing text (400 ``user_doc_mode_private``): a user doc (no
+    project, no AutoProject) is always private, so ``POST /docs`` with
+    ``mode: "public"`` and neither id, and every ``PUT /docs/{id}/mode`` on
+    a user doc, are refused. The only public docs are the docs of a public
+    project or AutoProject."""
     return (
         "User docs are always private. Create the doc inside a public "
         "project to make it public."
     )
 
 
-def user_doc_in_public_conversation_message() -> str:
+def user_doc_in_public_conversation_message(*, in_autoproject: bool = False) -> str:
     """Model-facing ``create_doc`` refusal for ``target="user"`` (the
-    default) in a public-project conversation: user docs are always
-    private, and a public conversation never creates a private doc."""
+    default) in a public conversation: user docs are always private, and a
+    public conversation never creates a private doc. Names the target that
+    works there: ``in_autoproject`` for a run of a public AutoProject, else
+    a public project's conversation."""
+    target, home = (
+        ("autoproject", "AutoProject") if in_autoproject else ("project", "project")
+    )
     return (
         "User docs are always private and cannot be created from a public "
-        'conversation; use create_doc(target="project") to create a doc in '
-        "this project."
+        f'conversation; use create_doc(target="{target}") to create a doc in '
+        f"this {home}."
     )

@@ -28,6 +28,7 @@ The UI of [AutoProjects](autoprojects.md) at `/autoprojects`: the sidebar sectio
 | `components/autoprojects/AutoProjectComposer.tsx`, `autoprojectComposerSend.ts`, `autoprojectComposerState.ts` + `store/autoprojectDrafts.ts` | The shared composer set up for AutoProjects, the submission helper, the composer state machine, the kept drafts |
 | `components/autoprojects/autoprojectArrival.ts`, `autoprojectUpdatesOrder.ts` | The arrival animation and the stored sort order |
 | `components/autoprojects/AutoProjectsGateClosed.tsx` | Shown on an `/autoprojects*` URL while the gate is closed |
+| `components/ProjectDocSourcesSection.tsx` | Project Settings > Project Access, with the public AutoProjects group ([Public AutoProjects](#public-autoprojects)) |
 | `App.tsx`, `components/MobileShell.tsx`, `components/Sidebar.tsx` | Route rendering, the `/chats/<run id>` redirect, sidebar mounting |
 
 ## Routes
@@ -41,6 +42,15 @@ A run opened by its conversation URL (`/chats/<run id>`, e.g. from a doc's "writ
 `AutoProjectsSection` sits in the main sidebar panel between Projects and Docs (AutoProjects are top-level, so the project drill-down has none). Pinned folders from `useAutoProjectFolders` appear at the top as navigational shortcuts (in pin order, with full-path tooltips), followed by recent AutoProject rows from `useAutoProjects` carrying the unread dot and one status slot: working while a run runs, "Needs you" while one waits on the user, otherwise the last activity. `AutoProjectsListView` serves root, nested folders and the archive: in root and folder views, direct subfolders render in a responsive grid layout above the list of AutoProjects in that folder, with breadcrumbs for arbitrary depth, folder create/rename/move/pin/delete dialogs (`AutoProjectFolderDialogs`), and Move / Archive / Unarchive / Delete actions on AutoProjects.
 
 New AutoProject is an empty page whose composer creates the AutoProject on the first Send (`NewAutoProjectPage`): `POST /autoprojects` with the prompt (and optional `folder_id` seeded from `?folder=` or chosen in the folder picker), so the server cuts the title from it and a run may still rename it, then the run start, then navigation to the page. A model refusal on the create is retried without the model, so it never blocks the AutoProject; a run that did not start rides the router state to the page as a notice. On an AutoProject page, `AutoProjectHeader` shows a clickable chip for the containing folder and offers Move to folder in its menu.
+
+## Public AutoProjects
+
+The UI side of the mode ([Public Projects](public-projects.md)), with the public project's labels, globe, banner and checkbox styles rather than its own:
+
+- **Create.** "Public AutoProject" on the New page is sent as `public` and is the only place the mode is chosen. Ticking it switches the composer before anything is sent, and the model picked before the tick no longer counts as the user's pick, because the composer seeds its model again for the other menu.
+- **Identify.** A globe on the sidebar and list rows, a "Public" chip in the page header, and the mode badge on the docs and tables it owns, read from each item's `mode` (the Docs and tables card, the viewers, All Docs and All Tables). New doc and New table name the inherited mode.
+- **Compose.** `AutoProjectComposer` takes `isPublic` and runs the shared composer in its public state: the warning banner (`publicNoun` gives its wording), the public model menu and last-used model, no Skill button, and no skills in the submission. An AutoProject model the admin has since disallowed for public use shows "(not allowed here)" and blocks Send until another is picked. The banner makes the floating dock taller, so `.autoproject-page-main.is-public` reserves more room under the last card. A pending question's card, on the page and in the run transcript, says the answer may reach third-party websites.
+- **Project Access.** A private project's settings list the user's public AutoProjects beside their public projects, archived ones flagged, only while the `autoprojects` feature is on. The PUT carries `source_autoproject_ids` only when that selection was changed: with the feature off the server reports no AutoProject sources, and sending the empty list back would delete the stored ones.
 
 ## AutoProject Page
 

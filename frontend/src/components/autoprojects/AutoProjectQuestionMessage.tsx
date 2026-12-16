@@ -106,5 +106,12 @@ export function AutoProjectQuestionMessage({ message }: { message: AutoProjectQu
     'Answer in the AutoProject.'
   )
 
-  return <AutoProjectQuestionCard autoprojectId={autoprojectId} question={question} hint={hint} />
+  return (
+    <AutoProjectQuestionCard
+      autoprojectId={autoprojectId}
+      question={question}
+      isPublic={runView?.isPublic}
+      hint={hint}
+    />
+  )
 }

@@ -10,8 +10,9 @@ agree on one number.
 TABLE_TITLE_MAX_LEN = 200
 TABLE_DESCRIPTION_MAX_LEN = 500
 
-# A user table (no project) is always "private"; only project tables can be
-# "public", copying their project's immutable ``public`` flag at creation.
+# A user table (no project, no AutoProject) is always "private"; a project or
+# AutoProject table copies its project's or AutoProject's immutable
+# ``public`` flag at creation.
 TABLE_MODES = ("private", "public")
 TABLE_SHARE_PERMISSIONS = ("read", "write")
 

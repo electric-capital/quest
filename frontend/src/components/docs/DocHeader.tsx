@@ -12,8 +12,8 @@
  * card even on an unshared doc; the menu stays open so the new state is
  * visible), the two downloads (always), Delete (can_delete, behind a
  * confirm). There is no mode switch: user docs are always private and a
- * project doc takes its project's mode (`access.can_switch_mode` is always
- * false).
+ * project or AutoProject doc takes that parent's mode
+ * (`access.can_switch_mode` is always false).
  *
  * Beside the title sit the mode badge (a public doc only, see utils/docMode),
  * a folder chip for a project doc (a link to that project's docs when the
@@ -78,8 +78,6 @@ const REQUIRE_APPROVAL_OFF_NOTICE = 'Agents can change this doc without approval
 /** The chip and the checkbox's tooltip, for every viewer. */
 export const REQUIRE_APPROVAL_CHIP_TITLE =
   "Conversations need the owner's approval before changing this doc.";
-const REQUIRE_APPROVAL_PUBLIC_HINT =
-  'Public-project conversations cannot open approval cards, so this leaves the doc read-only for them.';
 /** Rename rejections the user fixes by editing the typed title. */
 const KEEP_EDITING_ERRORS = new Set(['duplicate_title', 'invalid_title']);
 
@@ -393,11 +391,7 @@ export function DocHeader({
                     aria-busy={approvalSaving}
                     disabled={approvalSaving}
                     onClick={() => void toggleRequireApproval()}
-                    title={
-                      doc.mode === 'public'
-                        ? `${REQUIRE_APPROVAL_CHIP_TITLE} ${REQUIRE_APPROVAL_PUBLIC_HINT}`
-                        : REQUIRE_APPROVAL_CHIP_TITLE
-                    }
+                    title={REQUIRE_APPROVAL_CHIP_TITLE}
                   >
                     {doc.require_approval
                       ? <SquareCheck size={16} className="doc-header-menu-icon" aria-hidden="true" />

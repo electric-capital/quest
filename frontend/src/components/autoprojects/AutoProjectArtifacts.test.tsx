@@ -3,7 +3,7 @@
 // while its gate is open (nothing at all with both closed), the two lists
 // asked for this AutoProject's stream, and New doc / New table opening the
 // dialogs with the AutoProject as their fixed location (not on an archived
-// AutoProject).
+// AutoProject). Public items carry the public badge.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -53,12 +53,12 @@ vi.mock('../../hooks/useTables', () => ({
   },
 }));
 vi.mock('../docs/NewDocModal', () => ({
-  NewDocModal: (props: { isOpen: boolean; autoproject?: { id: string; title: string } | null }) =>
-    props.isOpen ? <div data-testid="new-doc">{`${props.autoproject?.id}|${props.autoproject?.title}`}</div> : null,
+  NewDocModal: (props: { isOpen: boolean; autoproject?: { id: string; title: string; public: boolean } | null }) =>
+    props.isOpen ? <div data-testid="new-doc">{`${props.autoproject?.id}|${props.autoproject?.title}|${props.autoproject?.public}`}</div> : null,
 }));
 vi.mock('../tables/NewTableDialog', () => ({
-  NewTableDialog: (props: { isOpen: boolean; autoproject?: { id: string; title: string } | null }) =>
-    props.isOpen ? <div data-testid="new-table">{`${props.autoproject?.id}|${props.autoproject?.title}`}</div> : null,
+  NewTableDialog: (props: { isOpen: boolean; autoproject?: { id: string; title: string; public: boolean } | null }) =>
+    props.isOpen ? <div data-testid="new-table">{`${props.autoproject?.id}|${props.autoproject?.title}|${props.autoproject?.public}`}</div> : null,
 }));
 
 function doc(id: string, updatedAt: string, overrides: Partial<Doc> = {}): Doc {
@@ -129,9 +129,25 @@ describe('AutoProjectArtifacts', () => {
     expect(screen.getByText(/No docs or tables yet/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'New doc' }));
-    expect(screen.getByTestId('new-doc').textContent).toBe('ap1|Market study');
+    expect(screen.getByTestId('new-doc').textContent).toBe('ap1|Market study|false');
     fireEvent.click(screen.getByRole('button', { name: 'New table' }));
-    expect(screen.getByTestId('new-table').textContent).toBe('ap1|Market study');
+    expect(screen.getByTestId('new-table').textContent).toBe('ap1|Market study|false');
+  });
+
+  it("labels a public AutoProject's docs and tables and tells the dialogs", () => {
+    mocks.docs = [doc('d1', '2026-11-10T10:00:00', { mode: 'public' })];
+    mocks.tables = [table('t1', '2026-11-11T10:00:00', { mode: 'private' })];
+    renderCard({ public: true });
+
+    // The badge is the item's own mode.
+    const [tableLink, docLink] = screen.getAllByRole('link');
+    expect(within(docLink).getByText('Public')).toBeTruthy();
+    expect(within(tableLink).queryByText('Public')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'New doc' }));
+    expect(screen.getByTestId('new-doc').textContent).toBe('ap1|Market study|true');
+    fireEvent.click(screen.getByRole('button', { name: 'New table' }));
+    expect(screen.getByTestId('new-table').textContent).toBe('ap1|Market study|true');
   });
 
   it('keeps the list and drops the buttons on an archived AutoProject', () => {

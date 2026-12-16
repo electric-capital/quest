@@ -18,8 +18,8 @@ DOCS_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                 "List the Quest Docs this conversation can see -- markdown "
                 "documents kept inside Quest, owned by the user (scope 'user') "
                 "or by a project (scope 'project'): this conversation's project "
-                "docs, plus the read-only public docs of the public projects "
-                "this project was given access to -- newest updated first. "
+                "docs, plus the read-only public docs this project was given "
+                "access to -- newest updated first. "
                 "Each row: id, title, description, mode "
                 "('private' or 'public'), scope, project_id, content_size "
                 "(bytes), asset_count (embedded images), updated_at, writable "
@@ -41,10 +41,10 @@ DOCS_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                             "'user' = the user's own docs, 'project' = this "
                             "project's docs (outside a project: the read-only "
                             "docs of all of the user's own projects), 'public' "
-                            "= the read-only public docs of the public projects "
-                            "this project was given access to (empty outside a "
-                            "project), 'all' (default) = everything this "
-                            "conversation can see."
+                            "= the read-only public docs this project was given "
+                            "access to (in a public conversation its own docs; "
+                            "empty in a private one outside a project), 'all' "
+                            "(default) = everything this conversation can see."
                         ),
                     },
                     "limit": {
@@ -191,9 +191,10 @@ DOCS_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                 "it in place with edit_doc / append_to_doc rather than creating "
                 "a 'v2' or revised copy, unless the user asks for a separate "
                 "doc. target 'user' (default) creates one of "
-                "the user's own docs; user docs are always private, so in a "
-                "public project use target=\"project\" (target 'user' is "
-                "refused there). target 'project' creates a doc of this "
+                "the user's own docs; user docs are always private, so "
+                "target 'user' is refused in a public conversation (in a "
+                "public project use target=\"project\"). target 'project' "
+                "creates a doc of this "
                 "conversation's project, visible only from that project's "
                 "conversations; it takes the project's mode (public in a "
                 "public project, private otherwise). No doc's mode can be "
@@ -225,7 +226,7 @@ DOCS_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                         "default": "user",
                         "description": (
                             "'user' (default) for one of the user's docs "
-                            "(always private; refused in a public project), "
+                            "(always private; refused in a public conversation), "
                             "'project' for a doc of this conversation's project "
                             "(project conversations only; the only target in a "
                             "public project)."

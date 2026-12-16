@@ -9,6 +9,7 @@ export function makeAutoProject(overrides: Partial<AutoProject> = {}): AutoProje
     id: 'ap1',
     title: 'Quarterly report',
     title_is_default: false,
+    public: false,
     folder_id: null,
     folder_path: [],
     archived: false,

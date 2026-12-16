@@ -340,8 +340,10 @@ async def _handle_load_skills(
 
 async def _handle_public_load_skills(
     user: dict, conversation_id: str | None, skill_ids: list[str],
+    *, is_autoproject_run: bool = False,
 ) -> str:
-    """``load_skills`` in a PUBLIC-project conversation.
+    """``load_skills`` in a public project's conversation or, with
+    ``is_autoproject_run``, a run of a public AutoProject.
 
     Admits only ``PUBLIC_SYSTEM_SKILLS`` (core-owned, code-only catalog
     entries whose content names public tools alone); every other id --
@@ -352,16 +354,18 @@ async def _handle_public_load_skills(
     base URL or the user's API key, which never reach a public prompt.
     """
     from api.instructions import get_public_connected_services
+    from chat.llm.run_profiles import resolve_run_profile
     from chat.llm.tool_schemas import PUBLIC_SYSTEM_SKILLS
 
     if not isinstance(skill_ids, list) or not skill_ids:
         return json.dumps({"error": "Please provide at least one skill ID to load."})
     refused = [sid for sid in skill_ids if sid not in PUBLIC_SYSTEM_SKILLS]
     if refused:
+        profile = resolve_run_profile(is_public=True, is_autoproject=is_autoproject_run)
         return json.dumps({
             "error": (
                 f"Skill(s) {', '.join(repr(s) for s in refused)} are not "
-                "available in public-project conversations: only the "
+                f"available in {profile.public_scope_label}: only the "
                 "built-in system skills listed in the System Skills section "
                 "can be loaded here."
             ),
@@ -370,8 +374,9 @@ async def _handle_public_load_skills(
     return await _handle_load_skills(
         user["id"], skill_ids,
         connected_services=get_public_connected_services(user),
-        has_project=True, base_url="", api_key="",
+        has_project=not is_autoproject_run, base_url="", api_key="",
         conversation_id=conversation_id, user=user,
+        is_autoproject_run=is_autoproject_run,
     )
 
 

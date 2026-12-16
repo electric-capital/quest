@@ -20,9 +20,9 @@ alone (assets are not part of a body version), bump ``updated_at`` and
 writer of the current BODY, which an image change does not touch).
 
 A body write records ``ui:<user_id>`` (:func:`ui_write_source`) as its
-source. The UI may write into a public (project) doc: content enters a
-public doc only from public conversations or from a person in the UI, so
-the taint invariant holds.
+source. The UI may write into a public doc: content enters a public doc
+only from public conversations or from a person in the UI, so the taint
+invariant holds.
 
 Invariant 5 of the spec (no MODEL-facing full replace) holds because these
 functions are reachable only from the ``/app/api`` routes on the main

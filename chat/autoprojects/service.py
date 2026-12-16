@@ -101,20 +101,22 @@ class AutoProjectsDisabledError(AutoProjectStoreError):
 
 
 class AutoProjectModelNotAllowedError(AutoProjectStoreError):
-    """The run's model is unticked for private conversations in the admin
-    Model Selection table (``config.model_selection``)."""
+    """The run's model is unticked for conversations of the AutoProject's
+    mode, private or ``public``, in the admin Model Selection table
+    (``config.model_selection``)."""
 
     code = "model_not_allowed"
 
-    def __init__(self, model: str) -> None:
+    def __init__(self, model: str, *, public: bool) -> None:
         from chat.llm.config import get_model_display_name
 
         try:
             name = get_model_display_name(model)
         except Exception:
             name = model
+        visibility = "public" if public else "private"
         super().__init__(
-            f"The model {name} is not allowed in private conversations. "
+            f"The model {name} is not allowed in {visibility} conversations. "
             "Pick another model from the model menu and send again.",
             details={"model": model},
         )
@@ -264,7 +266,7 @@ async def start_run(
     from config.model_selection import is_model_allowed
 
     if not is_model_allowed(run_model, public=autoproject["public"]):
-        raise AutoProjectModelNotAllowedError(run_model)
+        raise AutoProjectModelNotAllowedError(run_model, public=autoproject["public"])
 
     run = await autoproject_store.allocate_run(
         autoproject_id,
@@ -511,7 +513,7 @@ def _check_model_allowed(model: Any, *, public: bool) -> None:
     from config.model_selection import is_model_allowed
 
     if not is_model_allowed(model.strip(), public=public):
-        raise AutoProjectModelNotAllowedError(model.strip())
+        raise AutoProjectModelNotAllowedError(model.strip(), public=public)
 
 
 async def create_autoproject(
