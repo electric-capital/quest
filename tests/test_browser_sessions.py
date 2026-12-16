@@ -15,6 +15,7 @@ import subprocess
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -284,6 +285,69 @@ class TestManagerStart:
             _run(mgr.acquire("c1", 7))
         assert ["podman", "stop", "-t", "5", "quest-browser-9400-c1"] in calls
         assert mgr.get("c1") is None
+
+    @pytest.mark.parametrize("stage", ["podman run", "readiness"])
+    def test_a_cancelled_start_stops_the_container(self, monkeypatch, tmp_path, stage):
+        """A user's Stop cancels the turn, and with it the browser call, while
+        no table knows the container yet."""
+        mgr, calls = self._manager_with_podman(monkeypatch, tmp_path)
+        stop_argv = ["podman", "stop", "-t", "5", "quest-browser-9400-c1"]
+
+        async def body():
+            waiting, created = asyncio.Event(), asyncio.Event()
+
+            async def hang(*_args):
+                waiting.set()
+                await asyncio.Event().wait()
+
+            async def fake_exec(*argv, **kw):
+                calls.append(list(argv))
+                return SimpleNamespace(
+                    returncode=0, wait=created.wait,
+                    communicate=hang if stage == "podman run" else AsyncMock(return_value=(b"", b"")),
+                )
+
+            monkeypatch.setattr(bs.asyncio, "create_subprocess_exec", fake_exec)
+            if stage == "readiness":
+                monkeypatch.setattr(mgr, "_wait_ready", hang)
+            task = asyncio.create_task(mgr.acquire("c1", 7))
+            await waiting.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            # Not before ``podman run`` has created what there is to stop.
+            await asyncio.sleep(0)
+            assert stop_argv not in calls
+            created.set()
+            await mgr.stop_all()
+            assert calls.count(stop_argv) == 1
+            assert mgr.get("c1") is None and not mgr._stopping
+
+        _run(body())
+
+    def test_a_cancelled_stop_still_stops_and_a_new_start_waits_for_it(
+        self, monkeypatch, tmp_path,
+    ):
+        mgr, calls = self._manager_with_podman(monkeypatch, tmp_path)
+
+        async def body():
+            session = await mgr.acquire("c1", 7)
+            await session.lock.acquire()  # a browser call still under way
+            stop = asyncio.create_task(mgr.stop("c1"))
+            await asyncio.sleep(0)
+            stop.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await stop
+            calls.clear()
+            again = asyncio.create_task(mgr.acquire("c1", 7))
+            await asyncio.sleep(0.01)
+            assert calls == []
+            session.lock.release()
+            assert await again is not session
+            verbs = [next(a for a in argv if a in ("stop", "rm", "run")) for argv in calls]
+            assert verbs == ["stop", "rm", "run"]
+
+        _run(body())
 
 
 # ---------------------------------------------------------------------------

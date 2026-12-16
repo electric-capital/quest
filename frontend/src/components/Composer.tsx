@@ -50,8 +50,8 @@ import { transcribeAudio } from '../api/client';
 import { ApiClientError } from '../api/request';
 import { extractFilesFromDataTransfer } from '../utils/directoryTraversal';
 import {
-  getKnownModels, getSelectableModels, getProviderForModel, formatModelPick, getModelInfo,
-  isModelAllowedFor,
+  getKnownModels, getSelectableModels, getProviderForModel, formatModelPick,
+  isModelDisallowedFor,
 } from '../constants/models';
 import type { ModelVisibility } from '../constants/models';
 import { getVisibleFlags, getFlagLabel } from '../constants/flags';
@@ -404,9 +404,7 @@ export function Composer({
   // A known model the admin has unticked for this visibility cannot be sent
   // with (the server refuses the turn too); the menu keeps it visible with a
   // "(not allowed here)" suffix so the user can switch away.
-  const selectedModelInfo = getModelInfo(selectedModel);
-  const selectedModelDisallowed = selectedModelInfo !== undefined
-    && !isModelAllowedFor(selectedModelInfo, modelVisibility);
+  const selectedModelDisallowed = isModelDisallowedFor(selectedModel, modelVisibility);
   const queuedSkills = getQueuedSkillsForConversation(conversationId);
   const loadedSkills = getLoadedSkillsForConversation(conversationId);
 
@@ -653,14 +651,21 @@ export function Composer({
     }
   }, [conversationId, setQueuedSkillsForConversation]);
 
+  // The one condition for the Send button and for every other way to send
+  // (Enter, a Send pressed mid-dictation): nothing is sent, and the text
+  // stays, while it holds. An empty input can still be "sent" while
+  // recording: that stops the recording and sends the transcript.
+  const sendDisabled =
+    (!inputValue.trim() && pendingAttachments.length === 0 && !isRecording)
+    || inputDisabled
+    || isUploadingAttachments
+    || isTranscribing
+    || noModelsAvailable
+    || selectedModelDisallowed;
+
   // Handle send message
   const handleSendMessage = useCallback(() => {
-    if (
-      isStreaming
-      || isUploadingAttachments
-      || hasPendingWait
-      || expensiveResumeBlocked
-    ) return;
+    if (sendDisabled) return;
 
     // Send pressed mid-dictation: stop the recording now and send once the
     // transcript has been appended to the draft (effect below).
@@ -669,12 +674,9 @@ export function Composer({
       stopRecording();
       return;
     }
-    if (isTranscribing) return;
-    if (sendAfterTranscriptionRef.current) armSendAfterTranscription(false);
 
     const trimmedInput = inputValue.trim();
     const hasAttachments = pendingAttachments.length > 0;
-    if (!trimmedInput && !hasAttachments) return;
 
     // Optimistically clear composer text immediately; attachments are kept
     // queued until the upload completes so we can re-surface them on error.
@@ -777,16 +779,19 @@ export function Composer({
       .finally(() => {
         setIsUploadingAttachments(false);
       });
-  }, [inputValue, pendingAttachments, pendingFiles, isStreaming, isUploadingAttachments, hasPendingWait, expensiveResumeBlocked, isRecording, isTranscribing, stopRecording, armSendAfterTranscription, onSend, onAfterSend, selectedModel, selectedThinkingEffort, skipSendLocks, deferImageUpload, conversationId, isProviderLocked, lockConversationProvider, queuedSkills, markSkillsAsLoaded, isFirstMessage, selectedFlags, setPasteNotice, reportTextChange]);
+  }, [sendDisabled, inputValue, pendingAttachments, pendingFiles, isRecording, stopRecording, armSendAfterTranscription, onSend, onAfterSend, selectedModel, selectedThinkingEffort, skipSendLocks, deferImageUpload, conversationId, isProviderLocked, lockConversationProvider, queuedSkills, markSkillsAsLoaded, isFirstMessage, selectedFlags, setPasteNotice, reportTextChange]);
 
   // Complete a Send that was pressed mid-dictation. Runs once the recorder
   // is idle and the transcript request has resolved; by then the transcript
   // is in inputValue (React batches the recorder's idle transition with the
-  // transcribing flag, so this never fires between the two).
+  // transcribing flag, so this never fires between the two). Disarmed
+  // first: a send that is blocked now must not go out by itself later, when
+  // the user types or picks another model.
   useEffect(() => {
     if (!sendAfterTranscriptionRef.current || isRecording || isTranscribing) return;
+    armSendAfterTranscription(false);
     handleSendMessage();
-  }, [isRecording, isTranscribing, handleSendMessage]);
+  }, [isRecording, isTranscribing, armSendAfterTranscription, handleSendMessage]);
 
   // Handle keyboard input. On mobile, Enter inserts a newline (software
   // keyboards have no Shift+Enter; sending is the arrow button's job).
@@ -1097,14 +1102,6 @@ export function Composer({
   const selectableModels = lockedProvider
     ? credentialedModels.filter((m) => m.provider === lockedProvider)
     : credentialedModels;
-
-  const sendDisabled =
-    (!inputValue.trim() && pendingAttachments.length === 0 && !isRecording)
-    || inputDisabled
-    || isUploadingAttachments
-    || isTranscribing
-    || noModelsAvailable
-    || selectedModelDisallowed;
 
   // Persistent public-project reminder above the input. Public conversations
   // run in an internet-enabled sandbox where the model may submit content to

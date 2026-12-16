@@ -70,10 +70,36 @@ def test_upgrade_cascades_and_downgrade(keyed):
         (TS,),
     )
     _autoproject(db_path, "ap1")
+    # What cascades with the AutoProject: rebuilding its table would drop it.
+    execute(
+        db_path,
+        "INSERT INTO conversations (id, user_id, autoproject_id, created_at, last_message_at, "
+        "archived, last_message_seq, unread_seq, read_seq) "
+        "VALUES ('c1', 1, 'ap1', ?, ?, 0, 0, 0, 0)",
+        (TS, TS),
+    )
+    execute(
+        db_path,
+        "INSERT INTO autoproject_runs (id, autoproject_id, conversation_id, seq, prompt, "
+        "status, handoff_missing, started_at) "
+        "VALUES ('r1', 'ap1', 'c1', 1, 'Go', 'completed', 0, ?)",
+        (TS,),
+    )
 
+    def _children() -> list:
+        return (
+            rows(db_path, "SELECT id, autoproject_id FROM conversations")
+            + rows(db_path, "SELECT id, autoproject_id FROM autoproject_runs")
+        )
+
+    children = [("c1", "ap1"), ("r1", "ap1")]
     keyed.alembic("upgrade", REV)
 
     assert rows(db_path, "SELECT id, brief, public FROM autoprojects") == [("ap1", "Brief", 0)]
+    assert _children() == children
+    keyed.alembic("downgrade", PREVIOUS)
+    assert _children() == children
+    keyed.alembic("upgrade", REV)
 
     _autoproject(db_path, "ap2")
     for project_id in ("p1", "p2"):

@@ -635,8 +635,13 @@ async def run_conversation_turn(
         if project_id:
             from db.project_store import get_project
             project_data = await get_project(user["id"], project_id)
-            if project_data:
-                resolved_project_guide = project_data.get("guide", "")
+            if project_data is None:
+                # Fail closed: the project's mode is unknown.
+                raise RuntimeError(
+                    f"Conversation {conversation_id} belongs to project "
+                    f"{project_id}, which no longer exists"
+                )
+            resolved_project_guide = project_data.get("guide", "")
         # An AutoProject run has no project (checked above); in its place it gets
         # its AutoProject context: the system prompt's ## AutoProject section. It is
         # frozen on the run row on the first turn, so a resume or a restart

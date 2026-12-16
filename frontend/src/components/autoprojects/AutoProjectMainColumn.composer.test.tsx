@@ -9,7 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ApiClientError } from '../../api/request';
 import type { AutoProject } from '../../api/types';
+import { autoprojectDraftKey } from '../../constants/drafts';
 import type { AutoProjectRunsView } from '../../hooks/useAutoProjectRuns';
+import { AutoProjectRunStartError } from '../../services/autoprojectRuns';
+import { getAutoProjectDraft, setAutoProjectDraft } from '../../store/autoprojectDrafts';
 import type { AutoProjectComposerProps } from './AutoProjectComposer';
 import { AutoProjectMainColumn } from './AutoProjectMainColumn';
 import { makeAutoProject, makeQuestion, makeRun, makeRunsView } from './autoprojectTestFixtures';
@@ -68,8 +71,9 @@ vi.mock('./AutoProjectHeader', () => ({
   AutoProjectHeader: () => null,
 }));
 
-// The composer stub: its lock state, its placeholder, Stop when offered,
-// and a Send that submits whatever is in its input.
+// The composer stub: its lock state, its placeholder, Stop when offered, the
+// kept draft seeding its input on mount, and a Send that drops the draft and
+// submits whatever is in the input.
 vi.mock('./AutoProjectComposer', () => ({
   AutoProjectComposer: (props: AutoProjectComposerProps) => {
     mocks.composerProps = props;
@@ -79,10 +83,19 @@ vi.mock('./AutoProjectComposer', () => ({
         onSubmit={(e) => {
           e.preventDefault();
           const text = (e.currentTarget.elements.namedItem('prompt') as HTMLInputElement).value;
-          props.onSubmit({ text, model: null, thinkingEffort: null, skillIds: [], files: [], imageFiles: [] });
+          setAutoProjectDraft(props.draftKey, '');
+          props.onSubmit({
+            text, model: null, modelPicked: false, thinkingEffort: null, skillIds: [], files: [], imageFiles: [],
+          });
         }}
       >
-        <input name="prompt" aria-label="Prompt" placeholder={props.placeholder} disabled={props.busy || props.disabled} />
+        <input
+          name="prompt"
+          aria-label="Prompt"
+          defaultValue={getAutoProjectDraft(props.draftKey)}
+          placeholder={props.placeholder}
+          disabled={props.busy || props.disabled}
+        />
         {props.onStop ? (
           <button type="button" onClick={props.onStop}>Stop</button>
         ) : (
@@ -133,6 +146,7 @@ beforeEach(() => {
     mocks.stopAutoProjectRun,
   ]) fn.mockReset();
   mocks.composerProps = null;
+  setAutoProjectDraft(autoprojectDraftKey('ap1'), '');
   localStorage.clear();
   Element.prototype.scrollIntoView = vi.fn();
   if (typeof globalThis.CSS === 'undefined' || typeof globalThis.CSS.escape !== 'function') {
@@ -176,10 +190,38 @@ describe('AutoProject page composer', () => {
     await waitFor(() => expect(runs.refresh).toHaveBeenCalled());
   });
 
+  it('puts the prompt of a refused start back in the composer', async () => {
+    mocks.startAutoProjectRunFromComposer.mockRejectedValue(
+      new AutoProjectRunStartError('model_not_allowed', 'Not allowed'),
+    );
+    renderColumn(AP, makeRunsView([makeRun(1)]));
+    send('Draft the summary');
+    expect(await screen.findByText('The selected model is not available here. Pick another model.')).toBeTruthy();
+    expect(prompt().value).toBe('Draft the summary');
+  });
+
+  it('leaves a text typed while the start was failing alone', async () => {
+    let fail: (reason: unknown) => void = () => {};
+    mocks.startAutoProjectRunFromComposer.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+    renderColumn(AP, makeRunsView([makeRun(1)]));
+    send('Draft the summary');
+    setAutoProjectDraft(autoprojectDraftKey('ap1'), 'Something newer');
+    fail(new AutoProjectRunStartError('not_connected', 'Closed'));
+    await waitFor(() => expect(prompt().value).toBe('Something newer'));
+  });
+
   it("puts a public AutoProject's composer in its public state, also while it answers a question", () => {
+    // The shell around the composer: one card with whatever is above the input.
+    const shell = () => document.querySelector('.autoproject-floating-composer-shell')?.classList;
     const { unmount } = renderColumn(AP, makeRunsView([makeRun(1)]));
     expect(mocks.composerProps?.isPublic).toBe(false);
+    expect(shell()?.contains('has-banner')).toBe(false);
     unmount();
+
+    const idle = renderColumn({ ...AP, public: true }, makeRunsView([makeRun(1)]));
+    expect(shell()?.contains('has-banner')).toBe(true);
+    expect(shell()?.contains('is-answering')).toBe(false);
+    idle.unmount();
 
     const waiting = makeRun(2, { status: 'waiting', result: null, questions: [makeQuestion()] });
     renderColumn(
@@ -188,6 +230,7 @@ describe('AutoProject page composer', () => {
     );
     expect(prompt().placeholder).toBe('Type your answer');
     expect(mocks.composerProps?.isPublic).toBe(true);
+    expect(shell()?.contains('is-answering')).toBe(true);
     expect(within(screen.getByRole('region', { name: 'Question' })).getByText(/This AutoProject is public/)).toBeTruthy();
   });
 

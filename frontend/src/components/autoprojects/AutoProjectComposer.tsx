@@ -19,14 +19,16 @@
  *   `initialModel` when given (an AutoProject's page passes its model), else the
  *   user's last-used model from a fresh GET /me, and picks are
  *   draft-safe (setDraftModelForConversation: no conversation PATCH). A
- *   user's pick in the selector is then reported to `onModelChange` (the
- *   AutoProject page persists it as the AutoProject's default model, the New AutoProject page
- *   passes it to the create); the seed never is;
+ *   user's pick in the selector wins over a seed still being read, is
+ *   reported to `onModelChange` (the AutoProject page persists it as the AutoProject's
+ *   default model) and marks the submission `modelPicked` (the New AutoProject page
+ *   passes it to the create); the seed does neither;
  * - `isPublic` (a public AutoProject, or the New AutoProject page while its
  *   box is ticked) is the shared composer's public state: the warning
  *   banner, the public model menu and last-used model, no Skill button, and
- *   no skills in the submission. Changing it seeds the model again, since a
- *   pick may not be allowed in the other mode (as HomeComposer does);
+ *   no skills in the submission. Changing it keeps a pick that is allowed
+ *   in the new mode and otherwise seeds the model again; a pick that is not
+ *   allowed stays shown, and counts as the pick, until that seed lands;
  * - a draft key never keeps "loaded" skills (each run starts from a fresh
  *   context), so the skill picker always offers every skill again;
  * - the unsent text is kept per draft key (store/autoprojectDrafts.ts: in memory,
@@ -38,17 +40,17 @@
  * Send builds an AutoProjectComposerSubmission and hands it to `onSubmit`; the host
  * creates what it needs and calls startAutoProjectRunFromComposer. The composer
  * clears its text and attachments as Send is pressed, which drops the kept
- * draft too, so a failed start loses the typed text (as on the home
- * screen); the host shows the error.
+ * draft too; the host shows the error of a failed start, and the AutoProject page
+ * puts the text back into the kept draft.
  *
  * Lock states: `busy` (a submit is in flight) and `disabled` (e.g. a run
  * is working) both lock the input; with `disabled` and `onStop` the Send
  * button becomes Stop. `placeholder` replaces the default input text.
  */
 
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import type { ComposerAttachmentRef } from '../../api/types';
-import type { ModelVisibility } from '../../constants/models';
+import { isModelDisallowedFor, type ModelVisibility } from '../../constants/models';
 import { useConversationModels } from '../../contexts/ConversationModelsContext';
 import { useConversationSkills } from '../../contexts/ConversationSkillsContext';
 import { getAutoProjectDraft, setAutoProjectDraft } from '../../store/autoprojectDrafts';
@@ -106,17 +108,27 @@ export function AutoProjectComposer({
 
   const visibility: ModelVisibility = isPublic ? 'public' : 'private';
 
+  // The model the user picked in the selector, while it is the one shown;
+  // null while a seed is.
+  const pickRef = useRef<{ draftKey: string; model: string } | null>(null);
+
   // Seed the draft's model on mount and whenever the draft key or the mode
-  // changes: the given model, else the freshly-read last-used model for the
-  // mode.
+  // changes, unless the user's pick is allowed there: the given model, else
+  // the freshly-read last-used model for the mode. A pick made meanwhile is
+  // a new object, so the late response leaves it alone.
   useEffect(() => {
+    if (pickRef.current?.draftKey !== draftKey) pickRef.current = null;
+    const pick = pickRef.current;
+    if (pick && !isModelDisallowedFor(pick.model, visibility)) return;
     if (initialModel) {
+      pickRef.current = null;
       setDraftModelForConversation(draftKey, initialModel, visibility, initialThinkingEffort);
       return;
     }
     let cancelled = false;
     refreshDefaultModel(visibility).then((resolved) => {
-      if (cancelled) return;
+      if (cancelled || pickRef.current !== pick) return;
+      pickRef.current = null;
       setDraftModelForConversation(draftKey, resolved.model, visibility, resolved.thinkingEffort);
     });
     return () => {
@@ -151,6 +163,7 @@ export function AutoProjectComposer({
       onSubmit({
         text: text.trim(),
         model: model || getModelForConversation(draftKey) || null,
+        modelPicked: pickRef.current !== null,
         thinkingEffort: model ? thinkingEffort : getThinkingEffortForConversation(draftKey),
         // A public run loads no skills, whatever was queued before the switch.
         skillIds: isPublic ? [] : queued,
@@ -172,6 +185,7 @@ export function AutoProjectComposer({
   // context), so the host hears user picks only.
   const handleModelChange = useCallback(
     (model: string, thinkingEffort: string | null) => {
+      pickRef.current = { draftKey, model };
       setDraftModelForConversation(draftKey, model, visibility, thinkingEffort);
       onModelChange?.(model, thinkingEffort);
     },

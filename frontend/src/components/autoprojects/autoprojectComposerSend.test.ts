@@ -22,7 +22,7 @@ vi.mock('../../api/fileApi', () => ({
 }));
 
 function submission(extra: Partial<AutoProjectComposerSubmission> = {}): AutoProjectComposerSubmission {
-  return { text: 'Do it', model: null, thinkingEffort: null, skillIds: [], files: [], imageFiles: [], ...extra };
+  return { text: 'Do it', model: null, modelPicked: false, thinkingEffort: null, skillIds: [], files: [], imageFiles: [], ...extra };
 }
 
 type BeforeSend = (conversationId: string) => Promise<{ attachedFilenames: string[]; attachments: unknown[] }>;

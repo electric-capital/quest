@@ -208,6 +208,15 @@ export function isModelAllowedFor(model: ModelInfo, visibility: ModelVisibility)
 }
 
 /**
+ * Whether the model is one the admin has unticked for the visibility: the
+ * server refuses to run it there. An unknown model is not reported.
+ */
+export function isModelDisallowedFor(modelId: string, visibility: ModelVisibility): boolean {
+  const model = getModelInfo(modelId);
+  return model !== undefined && !isModelAllowedFor(model, visibility);
+}
+
+/**
  * Models offerable for new selection in a conversation of the given
  * visibility: everything known except deprecated entries and models the
  * admin has unticked for that visibility (Settings > Model Selection).

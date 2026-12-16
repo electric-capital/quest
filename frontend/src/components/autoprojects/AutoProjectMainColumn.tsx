@@ -19,6 +19,7 @@ import type { AutoProjectRunsView } from '../../hooks/useAutoProjectRuns'
 import { useAutoProjectUnread } from '../../hooks/useAutoProjectUnread'
 import { useGlobalRealtimeSync } from '../../hooks/useRealtimeSync'
 import { stopAutoProjectRun, autoprojectRunStartErrorMessage, AutoProjectRunStartError } from '../../services/autoprojectRuns'
+import { getAutoProjectDraft, setAutoProjectDraft } from '../../store/autoprojectDrafts'
 import { errorMessage } from '../../utils/errorMessage'
 import { DocConfirmDialog } from '../docs/DocConfirmDialog'
 import { UploadProgress, type UploadStatus } from '../UploadProgress'
@@ -595,6 +596,9 @@ export function AutoProjectMainColumn({
         setPendingStart((p) => (p && p.key === key ? null : p))
         setNotice(autoprojectRunStartErrorMessage(err))
         restoreSkills(submission.skillIds)
+        // Send cleared the kept draft, and the composer mounts again (from that
+        // draft) once the pending start is gone. A text typed since then wins.
+        if (!getAutoProjectDraft(draftKey)) setAutoProjectDraft(draftKey, submission.text)
         // Someone else's start won the race: show that run.
         if (err instanceof AutoProjectRunStartError && err.reason === 'autoproject_run_active') void refresh()
       } finally {
@@ -602,7 +606,7 @@ export function AutoProjectMainColumn({
         setUploadStatus(null)
       }
     },
-    [autoprojectId, refresh, restoreSkills],
+    [autoprojectId, draftKey, refresh, restoreSkills],
   )
 
   const answer = useCallback(
@@ -877,7 +881,7 @@ export function AutoProjectMainColumn({
                 />
               ) : (
                 <div
-                  className={`autoproject-floating-composer-shell${composer.label ? ' has-banner' : ''}`}
+                  className={`autoproject-floating-composer-shell${composer.label || autoproject.public ? ' has-banner' : ''}${composer.label ? ' is-answering' : ''}`}
                 >
                   {composer.label && (
                     <div className="autoproject-composer-label">

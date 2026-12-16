@@ -261,9 +261,29 @@ def test_prompt_is_a_public_runs_and_leaks_nothing_internal():
     ):
         assert text not in prompt, text
     assert set(re.findall(r"`(system:\w+)`", prompt)) == {"system:browser"}
-    # Only the doc image tool's shared description still names a project path.
-    image_tool = next(line for line in prompt.splitlines() if line.startswith(core_bullet("add_doc_image")))
-    assert "proj://" not in prompt.replace(image_tool, "")
+    assert "proj://" not in prompt
+
+
+def test_prompt_describes_the_docs_and_tables_tools_for_a_run():
+    prompt = _prompt()
+    tools = {
+        name: next(line for line in prompt.splitlines() if line.startswith(core_bullet(name)))
+        for name in ("list_docs", "search_docs", "create_doc", "add_doc_image", "list_tables")
+    }
+    for name, text in tools.items():
+        for other in ("'user'", "'project'", "this project", "conversation's project"):
+            assert other not in text, (name, other)
+    for name in ("list_docs", "search_docs", "list_tables"):
+        assert "`scope` (string) -- 'autoproject' = this AutoProject's" in tools[name]
+    assert "`target` (string (required)) -- Always 'autoproject'" in tools["create_doc"]
+    assert "`autoproject://` to `chat://`" in tools["add_doc_image"]
+    # One rule for images: they are shown from the AutoProject workspace.
+    assert "![Revenue by quarter](autoproject://chart.png)" in prompt
+    assert "inline images" not in prompt
+    # The shared specs keep their own wording.
+    shared = tool_schemas.TOOL_CALL_REGISTRY["create_doc"]["parameters"]
+    assert shared["properties"]["target"]["default"] == "user"
+    assert "target" not in shared["required"]
 
 
 def test_prompt_offers_the_run_tools_files_and_targets():
@@ -540,6 +560,32 @@ def test_every_other_action_request_type_is_refused(env, turn, request_type):
     _run(body())
 
 
+@pytest.mark.parametrize("request_type, params", [
+    ("write_doc", {"doc_id": "d1", "operation": "append", "content": "x"}),
+    ("create_table", {"title": "T", "target": "user", "columns": [{"name": "A", "type": "text"}]}),
+])
+def test_no_card_once_the_runs_conversation_is_gone(env, turn, monkeypatch, request_type, params):
+    """The card checks read the run's mode from the conversation row: without it
+    they would treat the proposal as a private conversation's."""
+    from chat.action_request_types import get_handler
+
+    checked = AsyncMock()
+    monkeypatch.setattr(type(get_handler(request_type)), "precard_check", checked)
+
+    async def body():
+        _autoproject, run = await _start(env)
+        monkeypatch.setattr(
+            conversation_store, "get_conversation_autoproject_id", AsyncMock(return_value=None),
+        )
+        results = await turn.run(run, [_call(
+            "card", "create_action_request", request_type=request_type, params=params, reasoning="r",
+        )])
+        assert "no longer exists" in results["card"]["error"]
+        assert checked.await_count == 0
+
+    _run(body())
+
+
 def test_a_run_whose_autoproject_is_missing_never_reaches_the_model(env, turn, monkeypatch):
     """Even with its context already frozen on the run row."""
     async def body():
@@ -549,6 +595,22 @@ def test_a_run_whose_autoproject_is_missing_never_reaches_the_model(env, turn, m
         with pytest.raises(RuntimeError, match="no longer exists"):
             await turn.run(run, [])
         assert len(turn.contexts) == 1
+
+    _run(body())
+
+
+def test_nor_does_a_conversation_whose_project_is_missing(env, turn):
+    from chat.gemini_api import conversation as conv_mod
+
+    async def body():
+        _autoproject, run = await _start(env)
+        with pytest.raises(RuntimeError, match="project gone, which no longer exists"):
+            await conv_mod.run_conversation_turn(
+                app=None, user=env.owner, message="Go", conversation_id=run["conversation_id"],
+                timezone="UTC", model="fake-model", on_event=AsyncMock(), messages_out=[],
+                project_id="gone",
+            )
+        assert turn.contexts == []
 
     _run(body())
 
@@ -598,6 +660,55 @@ def test_public_is_set_on_create_and_has_no_way_to_change(env):
         stored = _run(autoproject_store.get_autoproject_by_id(autoproject["id"]))
         assert (stored["title"], stored["public"]) == ("Renamed", public)
     assert client.post(base, json={"title": "Default"}).json()["public"] is False
+
+
+def test_the_model_default_follows_the_autoprojects_mode(env):
+    async def body():
+        private = await service.create_autoproject(env.owner, title="Private")
+        public = await service.create_autoproject(env.owner, title="Public", public=True)
+        changed = await service.update_autoproject(env.owner, private["id"], model="private-only")
+        assert changed["model"] == "private-only"
+        with pytest.raises(service.AutoProjectModelNotAllowedError, match="in public conversations"):
+            await service.update_autoproject(env.owner, public["id"], model="private-only")
+        assert (await autoproject_store.get_autoproject_by_id(public["id"]))["model"] is None
+
+    _run(body())
+
+
+def test_a_resume_of_a_deleted_conversation_runs_nothing(env, monkeypatch):
+    """Without the row its mode is unknown, so it must not run as private."""
+    import chat.gemini_api as gemini_api
+    from chat.wait_handles import resume
+
+    turn = AsyncMock()
+    monkeypatch.setattr(gemini_api, "run_conversation_turn", turn)
+
+    async def body():
+        _autoproject, run = await _start(env)
+        await resume._run_resume(None, env.owner, run["conversation_id"])
+        assert turn.await_args.kwargs["autoproject_id"] == run["autoproject_id"]
+        turn.reset_mock()
+        await resume._run_resume(None, env.owner, "11111111-1111-4111-8111-111111111111")
+        assert turn.await_count == 0
+
+    _run(body())
+
+
+def test_a_completed_run_stops_its_browser(env, turn, monkeypatch):
+    from chat.browser_sessions import browser_sessions
+
+    stop = AsyncMock()
+    monkeypatch.setattr(browser_sessions, "stop", stop)
+
+    async def body():
+        _autoproject, run = await _start(env)
+        await turn.run(run, [_call("done", "tool_call", tool_name="complete_autoproject_run", arguments={
+            "summary": "Done", "result": "The answer.", "notes": "",
+        })])
+        assert (await autoproject_store.get_run(run["id"]))["status"] == "completed"
+        assert stop.await_args.args == (run["conversation_id"],)
+
+    _run(body())
 
 
 def test_a_finished_run_stops_its_browser(env, monkeypatch):

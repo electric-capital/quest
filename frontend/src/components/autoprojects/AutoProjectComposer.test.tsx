@@ -1,11 +1,13 @@
 // The AutoProject composer around the shared Composer: the host's
 // placeholder, Send handing the host a submission (never sending on the
 // draft key), the two lock states (busy: no Stop; disabled: Stop), the
-// draft text kept per draft key, the model seed, and the public state (the
-// warning banner, the public model menu and default, no skills).
+// draft text kept per draft key, the model seed, the public state (the
+// warning banner, the public model menu and default, no skills), and the
+// user's pick against the seeds: kept across a mode change that allows it, and
+// never overwritten by a seed that was in flight.
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { AppModelInfo } from '../../api/types';
 import { setModelCatalog } from '../../constants/models';
 import { ConversationModelsProvider, useConversationModels } from '../../contexts/ConversationModelsContext';
@@ -18,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   available: ['claude-sonnet-5', 'claude-opus-4-8'] as string[],
   auth: { sessionSnapshot: { default_model: null }, isAdmin: false, enabledFeatures: [] as string[] },
   queuedSkills: [] as string[],
+  checkSession: vi.fn(),
 }));
 
 vi.mock('../../contexts/AppConfigContext', () => ({
@@ -36,7 +39,7 @@ vi.mock('../../contexts/AuthContext', () => ({
 }));
 
 vi.mock('../../utils/auth', () => ({
-  checkSession: async () => ({ default_model: null }),
+  checkSession: () => mocks.checkSession(),
 }));
 
 vi.mock('../../contexts/ConversationSkillsContext', () => ({
@@ -89,6 +92,12 @@ function renderComposer(props: Partial<AutoProjectComposerProps> = {}) {
   return { ...utils, onSubmit, rerenderWith: (next: Partial<AutoProjectComposerProps>) => utils.rerender(ui({ ...all, ...next })) };
 }
 
+/** Pick a model in the menu's top level (the trigger shows the current one). */
+function pickModel(id: string) {
+  fireEvent.click(screen.getByTitle('Choose the model for this conversation'));
+  fireEvent.click(within(screen.getByRole('menu')).getByText(id));
+}
+
 function input(): HTMLTextAreaElement {
   return screen.getByRole('textbox') as HTMLTextAreaElement;
 }
@@ -97,6 +106,7 @@ beforeEach(() => {
   setModelCatalog([model('claude-opus-4-8', 1), model(MODEL, 2)]);
   sessionStorage.clear();
   mocks.queuedSkills = [];
+  mocks.checkSession.mockReset().mockResolvedValue({ default_model: null });
 });
 
 afterEach(() => {
@@ -118,6 +128,7 @@ describe('AutoProjectComposer', () => {
     expect(onSubmit).toHaveBeenCalledWith({
       text: 'Draft the summary',
       model: MODEL,
+      modelPicked: false,
       thinkingEffort: null,
       skillIds: [],
       files: [],
@@ -244,7 +255,15 @@ describe('AutoProjectComposer on a public AutoProject', () => {
     const send = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement;
     expect(send.disabled).toBe(true);
     fireEvent.click(send);
+    fireEvent.keyDown(input(), { key: 'Enter' });
     expect(onSubmit).not.toHaveBeenCalled();
+    expect(input().value).toBe('Survey');
+    expect(getAutoProjectDraft('__autoproject__:ap1')).toBe('Survey');
+
+    pickModel(MODEL);
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ text: 'Survey', model: MODEL, modelPicked: true }));
+    expect(input().value).toBe('');
   });
 
   it('never submits skills queued before the mode was switched', async () => {
@@ -258,5 +277,86 @@ describe('AutoProjectComposer on a public AutoProject', () => {
     fireEvent.change(input(), { target: { value: 'Survey' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     expect(onSubmit.mock.calls[1][0]).toMatchObject({ skillIds: ['s1'] });
+  });
+});
+
+describe("AutoProjectComposer, the user's model pick against the seeds", () => {
+  const PRIVATE_ONLY = 'claude-opus-4-8';
+  const BOTH = 'claude-haiku-4-5';
+  const shown = () => screen.getByTestId('draft-model').textContent;
+
+  /** Holds every GET /me back until `land()`. */
+  function holdSeeds() {
+    const pending: (() => void)[] = [];
+    mocks.checkSession.mockImplementation(
+      () => new Promise((resolve) => { pending.push(() => resolve({ default_model: null })); }),
+    );
+    return { land: () => act(async () => { for (const resolve of pending.splice(0)) resolve(); }) };
+  }
+
+  function submitted(onSubmit: ReturnType<typeof vi.fn>) {
+    fireEvent.change(input(), { target: { value: 'Survey' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    return onSubmit.mock.calls.at(-1)?.[0];
+  }
+
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = vi.fn();
+    mocks.available = [PRIVATE_ONLY, MODEL, BOTH];
+    // The defaults: PRIVATE_ONLY in private, MODEL in public.
+    setModelCatalog([
+      model(PRIVATE_ONLY, 1, { allow_public: false, public_slot: null }), model(MODEL, 2), model(BOTH, 3),
+    ]);
+  });
+
+  it('keeps a pick that is allowed in the new mode, both ways', async () => {
+    const { onSubmit, rerenderWith } = renderComposer();
+    await waitFor(() => expect(mocks.checkSession).toHaveBeenCalled());
+    pickModel(BOTH);
+    for (const isPublic of [true, false, true]) {
+      rerenderWith({ isPublic });
+      await act(async () => {});
+      expect(shown()).toBe(BOTH);
+    }
+    expect(submitted(onSubmit)).toMatchObject({ model: BOTH, modelPicked: true });
+  });
+
+  it('seeds again over a pick that is not allowed in the new mode, which is then no pick', async () => {
+    const { onSubmit, rerenderWith } = renderComposer();
+    await act(async () => {});
+    pickModel(PRIVATE_ONLY);
+    rerenderWith({ isPublic: true });
+    await waitFor(() => expect(shown()).toBe(MODEL));
+    expect(submitted(onSubmit)).toMatchObject({ model: MODEL, modelPicked: false });
+  });
+
+  it('keeps that pick when the mode goes back before the seed lands', async () => {
+    const { onSubmit, rerenderWith } = renderComposer();
+    await act(async () => {});
+    pickModel(PRIVATE_ONLY);
+    const seeds = holdSeeds();
+    rerenderWith({ isPublic: true });
+    rerenderWith({ isPublic: false });
+    await seeds.land();
+    expect(shown()).toBe(PRIVATE_ONLY);
+    expect(submitted(onSubmit)).toMatchObject({ model: PRIVATE_ONLY, modelPicked: true });
+  });
+
+  it('lets a pick made while a seed is in flight win, on mount and after a mode change', async () => {
+    const seeds = holdSeeds();
+    const onModelChange = vi.fn();
+    const { onSubmit, rerenderWith } = renderComposer({ onModelChange });
+    pickModel(MODEL);
+    await seeds.land();
+    expect(shown()).toBe(MODEL);
+
+    pickModel(PRIVATE_ONLY);
+    rerenderWith({ isPublic: true });
+    pickModel(BOTH);
+    await seeds.land();
+    expect(shown()).toBe(BOTH);
+    // What was reported as the pick is what is shown and submitted.
+    expect(onModelChange).toHaveBeenLastCalledWith(BOTH, null);
+    expect(submitted(onSubmit)).toMatchObject({ model: BOTH, modelPicked: true });
   });
 });

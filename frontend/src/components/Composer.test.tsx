@@ -6,21 +6,48 @@
 // Refocus when a run ends: the input takes the focus back only when nothing
 // else holds it (the page body, or already inside the composer), so an input
 // elsewhere on the page (the AutoProject brief editor, a title rename) keeps it.
+//
+// Enter sends only when the Send button would, and a blocked send keeps the
+// text; dictation (the recorder is faked) follows the same rule.
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { AppModelInfo } from '../api/types';
 import { setModelCatalog } from '../constants/models';
 import { ConversationModelsProvider, useConversationModels } from '../contexts/ConversationModelsContext';
 import { Composer } from './Composer';
 
 const INSTANCE_MODEL = 'anthropic:claude-sonnet-5';
+// Stable, like the real hook's: the composer cancels when it changes.
+const cancelRecording = () => {};
 
 const mocks = vi.hoisted(() => ({
   available: [] as string[],
   // Stable identities: a fresh snapshot per render would re-hydrate forever.
   auth: { sessionSnapshot: { default_model: null }, isAdmin: true, enabledFeatures: [] as string[] },
   refreshAppConfig: vi.fn(),
+  recorder: {
+    status: 'idle' as 'idle' | 'recording',
+    stop: vi.fn(),
+    onRecordingComplete: null as ((recording: unknown) => Promise<void>) | null,
+  },
+  transcribeAudio: vi.fn(),
+}));
+
+vi.mock('../hooks/useVoiceRecorder', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../hooks/useVoiceRecorder')>()),
+  useVoiceRecorder: ({ onRecordingComplete }: { onRecordingComplete: (recording: unknown) => Promise<void> }) => {
+    mocks.recorder.onRecordingComplete = onRecordingComplete;
+    return {
+      status: mocks.recorder.status, elapsedSeconds: 0, inputLevel: 0,
+      start: vi.fn(), stop: mocks.recorder.stop, cancel: cancelRecording,
+    };
+  },
+}));
+
+vi.mock('../api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../api/client')>()),
+  transcribeAudio: mocks.transcribeAudio,
 }));
 
 vi.mock('../contexts/AppConfigContext', () => ({
@@ -231,5 +258,115 @@ describe('Composer onTextChange', () => {
 
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(events).toEqual(['text:hello', 'text:', 'send']);
+  });
+});
+
+describe('Composer blocked sends', () => {
+  const PRIVATE_ONLY = 'claude-opus-4-8';
+  const ALLOWED = 'claude-sonnet-5';
+
+  beforeEach(() => {
+    setModelCatalog([
+      { ...model(PRIVATE_ONLY, 'anthropic', 1), allow_public: false },
+      model(ALLOWED, 'anthropic', 2),
+    ]);
+    mocks.available = [PRIVATE_ONLY, ALLOWED];
+    mocks.recorder.status = 'idle';
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    mocks.auth.isAdmin = true;
+  });
+
+  const onSend = vi.fn();
+  const onTextChange = vi.fn();
+
+  /** A public project's composer on the model the admin allows in private only. */
+  function PublicHost() {
+    const { setDraftModelForConversation } = useConversationModels();
+    return (
+      <>
+        <button onClick={() => setDraftModelForConversation('c1', ALLOWED, 'public')}>Allow</button>
+        <Composer
+          conversationId="c1"
+          isFirstMessage={false}
+          isPublicProject
+          onSend={onSend}
+          onTextChange={onTextChange}
+        />
+      </>
+    );
+  }
+
+  const ui = () => <ConversationModelsProvider><PublicHost /></ConversationModelsProvider>;
+  const input = () => screen.getByRole('textbox') as HTMLTextAreaElement;
+  const sendButton = () => screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement;
+
+  it('does not send on Enter with a model that is not allowed here, and keeps the text', () => {
+    render(ui());
+    fireEvent.change(input(), { target: { value: 'Survey the filings' } });
+    expect(sendButton().disabled).toBe(true);
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(input().value).toBe('Survey the filings');
+    expect(onTextChange).toHaveBeenLastCalledWith('Survey the filings');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    expect(sendButton().disabled).toBe(false);
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend.mock.calls[0].slice(0, 2)).toEqual(['Survey the filings', ALLOWED]);
+    expect(input().value).toBe('');
+  });
+
+  it('does not send on Enter while no model is available', () => {
+    mocks.available = [];
+    // An admin gets the setup card in place of the composer.
+    mocks.auth.isAdmin = false;
+    render(
+      <ConversationModelsProvider>
+        <Composer conversationId="c1" onSend={onSend} isFirstMessage={false} />
+      </ConversationModelsProvider>,
+    );
+    fireEvent.change(input(), { target: { value: 'Hello' } });
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(input().value).toBe('Hello');
+  });
+
+  it('sends a dictation stopped with Enter, but never later when the model blocked it', async () => {
+    mocks.transcribeAudio.mockResolvedValue({ text: 'Survey the filings' });
+    const { rerender } = render(ui());
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+
+    // Enter mid-recording stops it and sends the transcript.
+    const dictate = async (beforeTranscript: () => void) => {
+      mocks.recorder.status = 'recording';
+      rerender(ui());
+      fireEvent.keyDown(input(), { key: 'Enter' });
+      expect(mocks.recorder.stop).toHaveBeenCalled();
+      beforeTranscript();
+      await act(async () => {
+        mocks.recorder.status = 'idle';
+        await mocks.recorder.onRecordingComplete!({ blob: new Blob(), filename: 'a.webm', trace: {} });
+      });
+    };
+    await dictate(() => {});
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    // The model stops being allowed while the clip is transcribed: the text
+    // waits in the input, also once a model is allowed again.
+    await dictate(() => setModelCatalog([
+      { ...model(PRIVATE_ONLY, 'anthropic', 1), allow_public: false },
+      { ...model(ALLOWED, 'anthropic', 2), allow_public: false },
+    ]));
+    expect(input().value).toBe('Survey the filings');
+    setModelCatalog([model(ALLOWED, 'anthropic', 2)]);
+    rerender(ui());
+    fireEvent.change(input(), { target: { value: 'Survey the filings again' } });
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(sendButton().disabled).toBe(false);
   });
 });

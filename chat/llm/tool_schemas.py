@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 
 from chat.llm.base import ToolSpec
+from chat.llm.public_run_specs import public_run_tool_specs
 from chat.llm.run_profiles import (
     AUTOPROJECT_PROFILE,
     INFERENCE_API_PROFILE,
@@ -80,6 +81,11 @@ AUTOPROJECT_ONLY_TOOL_CALL_TOOLS: frozenset[str] = TOOL_REGISTRY.autoproject_onl
 PROJECT_HIDDEN_WORKSPACE_TOOLS: frozenset[str] = TOOL_REGISTRY.project_hidden_workspace_tools()
 AUTOPROJECT_RUN_EXCLUDED_TOOLS: frozenset[str] = TOOL_REGISTRY.autoproject_run_excluded_tools()
 AUTOPROJECT_RUN_FILE_TOOL_SPECS: dict[str, ToolSpec] = TOOL_REGISTRY.autoproject_run_file_tool_specs()
+
+PUBLIC_AUTOPROJECT_RUN_TOOL_SPECS: dict[str, ToolSpec] = {
+    **AUTOPROJECT_RUN_FILE_TOOL_SPECS,
+    **public_run_tool_specs({**TOOL_CALL_REGISTRY, **AUTOPROJECT_RUN_FILE_TOOL_SPECS}),
+}
 
 # Internal /api/* routes reachable through curl_proxy_post (main app) or
 # from a sandbox container (sandbox tool API) that change state. Blocked

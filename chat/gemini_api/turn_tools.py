@@ -1486,6 +1486,17 @@ async def _handle_create_action_request(
         })
 
     try:
+        if ctx.autoproject_id is not None:
+            # The pre-card checks read the run's AutoProject, and with it the
+            # run's mode, from the conversation row. If the row was deleted
+            # under the live run they would see a private standalone
+            # conversation.
+            from db.conversation_store import get_conversation_autoproject_id
+            if (
+                await get_conversation_autoproject_id(ctx.conversation_id)
+                != ctx.autoproject_id
+            ):
+                raise ValueError("this run's conversation no longer exists.")
         validated_params = handler.validate_params(req_params)
         # Second-stage validation against the upstream service (e.g. a
         # plugin's upstream dry-run endpoint). Default no-op on the base

@@ -38,13 +38,12 @@ const MODEL_REFUSALS = new Set(['model_not_allowed', 'invalid_model', 'invalid_t
  */
 async function createAutoProjectForSubmission(
   submission: AutoProjectComposerSubmission,
-  modelPicked: boolean,
   folderId: string | null,
   isPublic: boolean,
 ): Promise<AutoProject> {
   const baseBody: CreateAutoProjectRequest = { prompt: submission.text, public: isPublic }
   if (folderId) baseBody.folder_id = folderId
-  if (!modelPicked || !submission.model) return createAutoProject(baseBody)
+  if (!submission.modelPicked || !submission.model) return createAutoProject(baseBody)
   try {
     return await createAutoProject({
       ...baseBody,
@@ -81,9 +80,8 @@ async function createAutoProjectForSubmission(
  *
  * The "Public AutoProject" checkbox (the New Project modal's, with its
  * styles) is sent as `public` and cannot be changed after the create. Ticking
- * it puts the composer in its public state before anything is sent; the
- * composer then seeds its model again, so a model picked before no longer
- * counts as the user's pick.
+ * it puts the composer in its public state before anything is sent; a model
+ * picked before the tick stays picked when it is allowed there.
  *
  * The composer is bound to AUTOPROJECT_DRAFT_KEY (AutoProjectComposer's header covers the
  * draft-key rules). Send is guarded against a double submit.
@@ -103,16 +101,7 @@ export function NewAutoProjectPage({
   const submittingRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
   const [uploadStatus, setUploadStatus] = useState<UploadStatus | null>(null)
-  // Set once the user picks a model in the selector (the seed does not count).
-  const modelPickedRef = useRef(false)
-  const onModelChange = useCallback(() => {
-    modelPickedRef.current = true
-  }, [])
   const [isPublic, setIsPublic] = useState(false)
-  const onPublicChange = useCallback((checked: boolean) => {
-    modelPickedRef.current = false
-    setIsPublic(checked)
-  }, [])
 
   useEffect(() => {
     setSelectedFolderId(initialFolderId)
@@ -139,7 +128,6 @@ export function NewAutoProjectPage({
       try {
         autoproject = await createAutoProjectForSubmission(
           submission,
-          modelPickedRef.current,
           selectedFolderId,
           isPublic,
         )
@@ -211,7 +199,7 @@ export function NewAutoProjectPage({
           <input
             type="checkbox"
             checked={isPublic}
-            onChange={(e) => onPublicChange(e.target.checked)}
+            onChange={(e) => setIsPublic(e.target.checked)}
             disabled={submitting}
           />
           <span className="new-project-public-label">
@@ -235,7 +223,6 @@ export function NewAutoProjectPage({
             isPublic={isPublic}
             busy={submitting}
             placeholder={`Describe the goal of the AutoProject and what ${appName} should do first`}
-            onModelChange={onModelChange}
           />
         </div>
       </div>

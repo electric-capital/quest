@@ -27,6 +27,7 @@ from chat.llm.tool_registry import TOOL_REGISTRY
 from chat.llm.tool_schemas import (
     AUTOPROJECT_RUN_EXCLUDED_TOOLS,
     AUTOPROJECT_RUN_FILE_TOOL_SPECS,
+    PUBLIC_AUTOPROJECT_RUN_TOOL_SPECS,
     TOOL_CALL_REGISTRY,
     format_tool_call_doc,
     tool_is_advertised,
@@ -83,7 +84,7 @@ _PUBLIC_DOCS_USAGE = """Find docs with `list_docs` / `search_docs`, read them wi
 Public docs the user owns or was given write access to are written directly, with no approval step, unless the owner switched on "Require approval for agent writes": then the write tool refuses with `approval_required` and a `suggested_request`, which you forward unchanged as `create_action_request(request_type="write_doc", ...)` so the user can approve the change on a card. Use a doc for content meant to last (notes, reports, running logs appended under a dated heading) and the workspace for scratch files.
 """
 _PUBLIC_DOCS_SECTION = """
-**Quest Docs:** Docs are persistent markdown documents kept inside Quest; they outlive this conversation and later conversations can find them again. This conversation sees only PUBLIC docs, which live only in public projects: it sees this project's docs and creates docs only in this project. User docs are always private, so always create with `create_doc(target="project")` (`target="user"` is refused here); no doc's mode can be switched. """ + _PUBLIC_DOCS_USAGE
+**Quest Docs:** Docs are persistent markdown documents kept inside Quest; they outlive this conversation and later conversations can find them again. This conversation sees only PUBLIC docs, and of those only this project's; it creates docs only in this project. User docs are always private, so always create with `create_doc(target="project")` (`target="user"` is refused here); no doc's mode can be switched. """ + _PUBLIC_DOCS_USAGE
 # The same paragraph in a public AutoProject's run.
 _PUBLIC_AUTOPROJECT_DOCS_SECTION = """
 **Quest Docs:** Docs are persistent markdown documents kept inside Quest; they outlive this run, and later runs of this AutoProject can find them again. This run sees only PUBLIC docs, and of those only this AutoProject's (scope `autoproject`). Always create with `create_doc(target="autoproject")` (`target="user"` and `target="project"` are refused here); no doc's mode can be switched. """ + _PUBLIC_DOCS_USAGE
@@ -468,6 +469,13 @@ _AUTOPROJECT_RUN_FILE_SPACES_SECTION = (
     "Promote a file with `copy_file` from `chat://` to `autoproject://` (from a "
     "script: `shutil.copy('/workspace/out.csv', '/autoproject/out.csv')`). "
     + _AUTOPROJECT_RUN_PLAIN_PATHS_SENTENCES
+)
+
+# A public run's prompt has its own rule for images ("Showing files to the
+# user", _PUBLIC_AUTOPROJECT_TEXT): they are shown from autoproject://.
+_PUBLIC_AUTOPROJECT_FILE_SPACES_SECTION = _AUTOPROJECT_RUN_FILE_SPACES_SECTION.replace(
+    "(attachments, inline images, `run_script`, downloads)",
+    "(attachments, `run_script`, downloads)",
 )
 
 # The sub-agent variant: an AutoProject run's sub-agent works in the same two
@@ -1509,7 +1517,7 @@ def get_public_project_system_prompt(
     # core tier); the skill-documented ones are the public system skills'.
     dynamic_tools_section = _build_dynamic_tools_section(
         exclude=public_exclude, core_only=profile.core_only_prompt,
-        spec_overrides=AUTOPROJECT_RUN_FILE_TOOL_SPECS if is_autoproject_run else None,
+        spec_overrides=PUBLIC_AUTOPROJECT_RUN_TOOL_SPECS if is_autoproject_run else None,
     )
     docs_section = (
         _PUBLIC_AUTOPROJECT_DOCS_SECTION if is_autoproject_run else _PUBLIC_DOCS_SECTION
@@ -1569,7 +1577,7 @@ def get_public_project_system_prompt(
 
     if is_autoproject_run:
         naming_section = (
-            f"{_PUBLIC_AUTOPROJECT_RUN_NAMING_SECTION}\n\n{_AUTOPROJECT_RUN_FILE_SPACES_SECTION}"
+            f"{_PUBLIC_AUTOPROJECT_RUN_NAMING_SECTION}\n\n{_PUBLIC_AUTOPROJECT_FILE_SPACES_SECTION}"
         )
     elif is_routine:
         naming_section = _ROUTINE_NAMING_SECTION

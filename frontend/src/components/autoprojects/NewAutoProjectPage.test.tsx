@@ -61,23 +61,24 @@ vi.mock('../../contexts/ConversationSkillsContext', () => ({
 vi.mock('./AutoProjectComposer', async () => {
   const { useState } = await import('react');
   return {
-    AutoProjectComposer: ({ onSubmit, onModelChange, isPublic, placeholder, busy }: {
+    AutoProjectComposer: ({ onSubmit, isPublic, placeholder, busy }: {
       onSubmit: (s: AutoProjectComposerSubmission) => void;
-      onModelChange?: () => void;
       isPublic?: boolean;
       placeholder?: string;
       busy?: boolean;
     }) => {
       const [text, setText] = useState('');
+      const [modelPicked, setModelPicked] = useState(false);
       return (
         <div data-testid="composer" data-public={String(isPublic)}>
-          <button type="button" onClick={() => onModelChange?.()}>Pick model</button>
+          <button type="button" onClick={() => setModelPicked(true)}>Pick model</button>
           <textarea placeholder={placeholder} value={text} onChange={(e) => setText(e.target.value)} />
           <button
             type="button"
             disabled={busy}
             onClick={() => onSubmit({
-              text: text.trim(), model: 'm1', thinkingEffort: null, skillIds: ['s1'], files: [], imageFiles: [],
+              text: text.trim(), model: 'm1', modelPicked, thinkingEffort: null, skillIds: ['s1'], files: [],
+              imageFiles: [],
             })}
           >
             Send
@@ -188,14 +189,23 @@ describe('NewAutoProjectPage', () => {
     expect(screen.getByTestId('composer').dataset.public).toBe('false');
     expect(screen.getByText(/Cannot be changed later\./)).toBeTruthy();
 
-    // A model picked before the tick is no pick for the public menu.
-    fireEvent.click(screen.getByRole('button', { name: 'Pick model' }));
     fireEvent.click(box);
     expect(screen.getByTestId('composer').dataset.public).toBe('true');
     typeAndSend('Survey the public filings');
     expect(box.disabled).toBe(true);
     await waitFor(() => expect(mocks.createAutoProject).toHaveBeenCalledTimes(1));
     expect(mocks.createAutoProject).toHaveBeenCalledWith({ prompt: 'Survey the public filings', public: true });
+  });
+
+  it('saves the model the composer reports as picked, also when it was picked before the tick', async () => {
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Pick model' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Public AutoProject/ }));
+    typeAndSend('Survey');
+    await waitFor(() => expect(mocks.createAutoProject).toHaveBeenCalledTimes(1));
+    expect(mocks.createAutoProject).toHaveBeenCalledWith({
+      prompt: 'Survey', public: true, model: 'm1', thinking_effort: null,
+    });
   });
 
   it('stays public when the create is retried without a refused model', async () => {

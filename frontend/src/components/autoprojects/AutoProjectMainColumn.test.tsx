@@ -192,7 +192,7 @@ function Column({
 }
 
 const submission = (text: string): AutoProjectComposerSubmission => ({
-  text, model: null, thinkingEffort: null, skillIds: [], files: [], imageFiles: [],
+  text, model: null, modelPicked: false, thinkingEffort: null, skillIds: [], files: [], imageFiles: [],
 });
 
 beforeEach(() => {
