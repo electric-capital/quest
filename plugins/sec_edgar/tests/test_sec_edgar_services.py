@@ -517,9 +517,17 @@ class TestMakeAuthedRequestSecEdgar:
         ):
             result = _run(_make_authed_request("https://unknown.example.com/foo"))
         parsed = json.loads(result)
-        assert "data.sec.gov" in parsed["error"]
-        assert "www.sec.gov" in parsed["error"]
-        assert "efts.sec.gov" not in parsed["error"]
+        supported_lines = [
+            line.strip()
+            for line in parsed["error"].splitlines()
+            if line.startswith("  - ")
+        ]
+        assert f"- SEC EDGAR: https://{DATA_HOST}/..." in supported_lines
+        assert f"- SEC EDGAR (files & archives): https://{FILES_HOST}/..." in supported_lines
+        assert not any(
+            line.startswith("- SEC EDGAR (full-text search):")
+            for line in supported_lines
+        )
         assert calls == []
 
     def test_efts_search_request_injects_no_auth_but_has_user_agent_when_enabled(self):
