@@ -96,6 +96,7 @@ TEMPLATE_BATCH_ALLOWED_MODELS = {
     "gemini-3.7-flash",
     "gemini-3.8-flash",
     "gemini-4-hydrogen",
+    "gemini-helium",
 }
 
 # Models that may NOT be used by spawned sub-agents (agent_task /

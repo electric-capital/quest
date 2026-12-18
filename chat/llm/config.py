@@ -233,6 +233,26 @@ MODEL_REGISTRY: dict[str, dict[str, Any]] = {
         "thinking_effort": "high",
         "thinking_efforts": ["low", "medium", "high", "xhigh"],
     },
+    # Generally available since 2026-12-18 (global and us endpoints; Google
+    # dropped the "4" generation number from the name/id with this release).
+    # Successor to Gemini 4 Hydrogen for high-volume coding, agentic, and
+    # parallel sub-agent workloads at the same list price ($1.50/$7.50 --
+    # see db/llm_pricing.py), so it sits in the Flash tiers: top-level,
+    # sub-agent and template-batch, not nested-sub-agent. Same unified
+    # 1,048,576-token window shared by input, thinking and output, up to
+    # 65,536 tokens per synchronous request (long decode not driven),
+    # implicit caching only. Defaults to ``high`` and reintroduces
+    # ``minimal`` alongside low/medium/high/xhigh.
+    "gemini-helium": {
+        "provider": "gemini",
+        "backend": "vertex",
+        "display_name": "Gemini Helium",
+        "vertex_model_id": "gemini-helium",
+        "max_input_tokens": 1_000_000,
+        "max_output_tokens": 65_000,
+        "thinking_effort": "high",
+        "thinking_efforts": ["minimal", "low", "medium", "high", "xhigh"],
+    },
     "claude-haiku-4.5": {
         "provider": "anthropic",
         "display_name": "Claude Haiku 4.5",

@@ -37,6 +37,10 @@ ESTIMATE, not billing truth:
   introductory rate and no long-context tier (checked 2026-11-18).
   Implicit-cache writes bill at 1.25x input and are priced as plain input,
   as for Hydrogen. Global-endpoint rate assumed, as for Hydrogen.
+- Gemini Helium (GA 2026-12-18) is $1.50/$7.50 (cached input $0.075) with
+  no long-context tier (checked 2026-12-18), matching Hydrogen. Implicit-cache
+  writes are not reported separately in usage metadata and are priced as
+  plain input, as for Hydrogen/Neon. Global-endpoint rate assumed.
 - Gemini explicit-cache storage ($/1M-token-hours) is not modeled -- only
   per-call token rates.
 - Fireworks AI publishes no prices through its API, so its rows are priced
@@ -108,6 +112,8 @@ _GEMINI_PRICING: dict[str, dict] = {
     "gemini-4-hydrogen": {"input": 1.50, "output": 7.50, "cache_read": 0.075},
     # Twice Hydrogen, same shape: cached input at 5%, no long-context tier.
     "gemini-4-neon": {"input": 3.00, "output": 15.00, "cache_read": 0.15},
+    # Successor to Hydrogen, same list rate and shape: cached input at 5%, no long-context tier.
+    "gemini-helium": {"input": 1.50, "output": 7.50, "cache_read": 0.075},
 }
 
 # Anthropic rates per 1M tokens. Cache rates derive from the input rate via

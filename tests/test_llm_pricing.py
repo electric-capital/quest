@@ -93,6 +93,21 @@ def test_gemini_4_neon_prices_at_twice_hydrogen_with_no_long_context_tier():
     ) == pytest.approx(expected)
 
 
+def test_gemini_helium_prices_like_hydrogen_with_no_long_context_tier():
+    metrics = {
+        "prompt_token_count": 1_000_000,
+        "cached_content_token_count": 400_000,
+        "candidates_token_count": 100_000,
+        "thoughts_token_count": 100_000,
+    }
+    # 600K uncached input at $1.50 + 400K cached at $0.075 + 200K output/thinking at $7.50
+    expected = 0.90 + 0.03 + 1.50
+    assert estimate_cost_usd("gemini", "gemini-helium", metrics) == pytest.approx(expected)
+    assert estimate_cost_usd(
+        "gemini", "gemini-helium", metrics, long_context=True,
+    ) == pytest.approx(expected)
+
+
 def test_anthropic_default_cache_read_is_ten_percent_of_input():
     cost = estimate_cost_usd(
         "anthropic", "claude-opus-5", {"cache_read_input_tokens": 1_000_000},

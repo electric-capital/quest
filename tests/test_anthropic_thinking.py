@@ -262,6 +262,10 @@ def test_registry_lists_selectable_levels_per_model():
     neon = resolve_model("gemini-4-neon")
     assert neon.thinking_efforts == ("low", "medium", "high", "xhigh")
     assert neon.thinking_effort == "high"
+    # Helium defaults to high and reintroduces minimal alongside low..xhigh
+    helium = resolve_model("gemini-helium")
+    assert helium.thinking_efforts == ("minimal", "low", "medium", "high", "xhigh")
+    assert helium.thinking_effort == "high"
     # No sublevel for models the registry pins nothing on
     assert resolve_model("claude-sonnet-5").thinking_efforts == ()
     # Picks are validated against the list; anything else is the default
