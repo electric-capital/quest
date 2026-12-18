@@ -1,6 +1,6 @@
 # Analytics Store
 
-The DuckDB file `analytics.duckdb` beside `quest.db` holds the append-only **event ledgers**: one row per time something happened, written from the conversation loop and read only by grouped admin reports. This doc owns the store itself (opening, migrations, the write path, backfills, the operational rules) and the ledgers in it; the reports built on them are in [Admin System Reports](admin-system-monitor.md).
+The DuckDB file `analytics.duckdb` beside `quest.db` holds the append-only **event ledgers**: one row per time something happened, written from the conversation loop and read by grouped admin reports and the user-scoped self-stats tools. This doc owns the store itself (opening, migrations, the write path, backfills, the operational rules) and the ledgers in it; the admin reports built on them are in [Admin System Reports](admin-system-monitor.md).
 
 ## Overview
 
@@ -97,6 +97,16 @@ A backfill imports history that predates a ledger. It runs as a lifespan backgro
 ## Reports
 
 A report is a grouped query over one ledger (`query_*` in `analytics/reports.py`, run on a cursor in a worker thread) plus a pure fold (`build_*_report`) that joins the labels the handler resolved from `quest.db` -- skill names and kinds via `list_skill_labels()` in `db/skill_store.py` and the system catalog, routine conversations via `list_conversation_activity_rows()` -- in Python. The Skills and Tool Calls sections of [Admin System Reports](admin-system-monitor.md) are the two today. `quest.db` is not attached from DuckDB: the sqlite extension is a runtime download, encrypted columns are ciphertext anyway, and it would couple two engines on the request path. No report returns content, only ids, names and counts.
+
+## User Self-Stats Tools
+
+The model can answer questions about the current user's own Quest activity through three read-only dynamic tools declared in `chat/llm/tools/usage.py`, implemented in `chat/gemini_api/tool_handlers/usage.py`, and documented by the `system:usage_stats` skill in `chat/system_skills/catalog.py`:
+
+- `get_my_usage_summary` combines DuckDB ledger rollups (`query_user_activity_summary()` in `analytics/reports.py`) with SQLite conversation counts (`summarize_conversations_for_user()` in `db/conversation_store.py`) and action-request counts (`summarize_action_requests_for_user()` in `db/action_request_store.py`). If the DuckDB store is closed, it degrades to returning the SQLite summaries alone.
+- `query_my_tool_calls` runs `query_user_tool_calls_grouped()` in `analytics/reports.py` inside `asyncio.to_thread` and enriches project, routine, and conversation groupings with labels owned by the same user.
+- `list_my_action_requests` pages `query_action_requests_for_user()` in `db/action_request_store.py` (using `ix_action_requests_user_type_created`), returning compact type-aware summaries (including per-file Drive upload counts and names) and optionally truncated raw payloads.
+
+Every query binds `user_id` server-side from `ToolContext.user["id"]` (never from tool arguments). All three tools require the `usage_stats` capability on `RunProfile` (`chat/llm/run_profiles.py`), so they are hidden and rejected in public projects, public AutoProjects, cross-user subagents, inference API runs, and sandbox containers launched from restricted leases (`chat/gemini_api/script_tool_call.py`). They are allow-listed on the sandbox tool-call bridge (`script_allowed=True`) for unrestricted runs so `run_python` scripts can paginate and aggregate large histories.
 
 ## Operational Constraints
 

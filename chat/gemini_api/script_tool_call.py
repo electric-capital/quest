@@ -133,6 +133,18 @@ async def script_tool_call_endpoint(
                     ),
                 },
             )
+        core_def = TOOL_REGISTRY.get_core(body.tool_name)
+        if core_def is not None and core_def.capability == "usage_stats":
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "error": (
+                        f"Tool '{body.tool_name}' is not available from this "
+                        "container: personal usage history is restricted in "
+                        "read-only/headless runs."
+                    ),
+                },
+            )
 
     # One tool_calls ledger row per bridged call, attributed to the launching
     # conversation when the lease knows it (best-effort; analytics/ledger.py).
@@ -159,6 +171,7 @@ async def script_tool_call_endpoint(
         is_script=True,
         autoproject_id=lease.autoproject_id if lease is not None else None,
         autoproject_run_id=lease.autoproject_run_id if lease is not None else None,
+        block_mutating_tools=lease.block_mutating_tools if lease is not None else False,
     )
     if extra_parts:
         # Allow-listed tools never produce provider parts; log if one appears

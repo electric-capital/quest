@@ -27,23 +27,55 @@ def _naive(dt: Optional[datetime]) -> Optional[datetime]:
 
 
 def _window_clause(start_dt: Optional[datetime], end_dt: Optional[datetime]) -> tuple[str, list]:
+    return _filter_clause(start_dt=start_dt, end_dt=end_dt)
+
+
+def _filter_clause(
+    *,
+    start_dt: Optional[datetime] = None,
+    end_dt: Optional[datetime] = None,
+    user_id: Optional[int] = None,
+    project_id: Optional[str] = None,
+    routine_id: Optional[str] = None,
+    tool_name: Optional[str] = None,
+    service: Optional[str] = None,
+) -> tuple[str, list]:
     clauses, params = [], []
+    if user_id is not None:
+        clauses.append("user_id = ?")
+        params.append(int(user_id))
     if start_dt is not None:
         clauses.append("created_at >= ?")
         params.append(_naive(start_dt))
     if end_dt is not None:
         clauses.append("created_at < ?")
         params.append(_naive(end_dt))
+    if project_id is not None:
+        clauses.append("project_id = ?")
+        params.append(project_id)
+    if routine_id is not None:
+        clauses.append("routine_id = ?")
+        params.append(routine_id)
+    if tool_name is not None:
+        clauses.append("tool_name = ?")
+        params.append(tool_name)
+    if service is not None:
+        clauses.append("service = ?")
+        params.append(service)
     return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
 
 
 def query_skill_usage(
-    cur, start_dt: Optional[datetime] = None, end_dt: Optional[datetime] = None,
+    cur,
+    start_dt: Optional[datetime] = None,
+    end_dt: Optional[datetime] = None,
+    *,
+    user_id: Optional[int] = None,
 ) -> list[dict]:
     """One row per (skill, conversation, user) with loads in the half-open
     ``[start_dt, end_dt)`` window: the load counts by source family, the
     routine id any row carried, and the newest load."""
-    where, params = _window_clause(start_dt, end_dt)
+    where, params = _filter_clause(start_dt=start_dt, end_dt=end_dt, user_id=user_id)
     auto = ", ".join(f"'{s}'" for s in AUTOLOAD_SOURCES)
     model = ", ".join(f"'{s}'" for s in MODEL_SOURCES)
     rows = cur.execute(
@@ -70,7 +102,11 @@ def query_skill_usage(
 
 
 def query_tool_calls(
-    cur, start_dt: Optional[datetime] = None, end_dt: Optional[datetime] = None,
+    cur,
+    start_dt: Optional[datetime] = None,
+    end_dt: Optional[datetime] = None,
+    *,
+    user_id: Optional[int] = None,
 ) -> list[dict]:
     """One row per (tool, service, conversation, user) with calls in the
     half-open ``[start_dt, end_dt)`` window: the call count and its splits
@@ -79,7 +115,7 @@ def query_tool_calls(
     call. ``service`` is the owning plugin or module id for ``authed_get`` /
     ``authed_post`` calls (None otherwise or when unmatched).
     ``conversation_id`` is None for script calls whose lease had none."""
-    where, params = _window_clause(start_dt, end_dt)
+    where, params = _filter_clause(start_dt=start_dt, end_dt=end_dt, user_id=user_id)
     rows = cur.execute(
         f"""
         SELECT tool_name, service, conversation_id, user_id,
@@ -145,7 +181,11 @@ def query_daily_user_messages(cur) -> list[dict]:
 
 
 def query_user_message_counts_by_user(
-    cur, start_dt: Optional[datetime] = None, end_dt: Optional[datetime] = None,
+    cur,
+    start_dt: Optional[datetime] = None,
+    end_dt: Optional[datetime] = None,
+    *,
+    user_id: Optional[int] = None,
 ) -> dict[int, dict]:
     """Per-user human message counts in the half-open ``[start_dt, end_dt)``
     UTC window, with channel and scope splits.
@@ -155,7 +195,7 @@ def query_user_message_counts_by_user(
     (``project_id IS NOT NULL``, including human follow-ups in routine
     conversations); ``autoproject`` counts AutoProject run prompts.
     """
-    where, params = _window_clause(start_dt, end_dt)
+    where, params = _filter_clause(start_dt=start_dt, end_dt=end_dt, user_id=user_id)
     rows = cur.execute(
         f"""
         SELECT user_id,
@@ -363,4 +403,343 @@ def build_tool_calls_report(
         "call_count": sum(r["call_count"] for r in tools),
         "conversation_count": len(all_conversations),
         "backfill": backfill,
+    }
+
+
+# ---------------------------------------------------------------------------
+# User-scoped ledger queries (behind the model's self-stats tools)
+# ---------------------------------------------------------------------------
+
+TOOL_CALL_GROUP_BY_CHOICES = (
+    "tool_service",
+    "day",
+    "week",
+    "month",
+    "project",
+    "routine",
+    "conversation",
+)
+
+
+def _iso_or_none(val) -> Optional[str]:
+    if val is None:
+        return None
+    return val.isoformat() if hasattr(val, "isoformat") else str(val)
+
+
+def query_user_tool_calls_grouped(
+    cur,
+    user_id: int,
+    *,
+    start_dt: Optional[datetime] = None,
+    end_dt: Optional[datetime] = None,
+    tool_name: Optional[str] = None,
+    service: Optional[str] = None,
+    project_id: Optional[str] = None,
+    routine_id: Optional[str] = None,
+    group_by: str = "tool_service",
+    limit: int = 100,
+) -> dict:
+    """Grouped ``tool_calls`` query strictly scoped to one user.
+
+    Runs on a DuckDB cursor inside ``asyncio.to_thread``. Never returns
+    another user's rows; ``user_id`` is mandatory and bound as a parameter.
+    """
+    if group_by not in TOOL_CALL_GROUP_BY_CHOICES:
+        raise ValueError(f"Unsupported group_by: {group_by!r}")
+    clamped_limit = max(1, min(int(limit), 500))
+    where, params = _filter_clause(
+        user_id=user_id,
+        start_dt=start_dt,
+        end_dt=end_dt,
+        tool_name=tool_name,
+        service=service,
+        project_id=project_id,
+        routine_id=routine_id,
+    )
+
+    totals_row = cur.execute(
+        f"""
+        SELECT COUNT(*) AS total_calls,
+               COUNT(DISTINCT conversation_id) AS conversation_count,
+               COUNT(DISTINCT tool_name) AS distinct_tools
+        FROM tool_calls{where}
+        """,
+        params,
+    ).fetchone()
+    total_calls = int(totals_row[0]) if totals_row else 0
+    conversation_count = int(totals_row[1]) if totals_row else 0
+    distinct_tools = int(totals_row[2]) if totals_row else 0
+
+    fetch_limit = clamped_limit + 1
+    if group_by == "tool_service":
+        raw = cur.execute(
+            f"""
+            SELECT tool_name, service,
+                   COUNT(*) AS call_count,
+                   COUNT(*) FILTER (WHERE call_type = 'sub_agent') AS sub_agent_count,
+                   COUNT(*) FILTER (WHERE call_type = 'script') AS script_count,
+                   COUNT(*) FILTER (WHERE dynamic) AS dynamic_count,
+                   COUNT(*) FILTER (WHERE source = 'backfill') AS backfill_count,
+                   COUNT(DISTINCT conversation_id) AS conversation_count,
+                   MIN(created_at) AS first_called_at,
+                   MAX(created_at) AS last_called_at
+            FROM tool_calls{where}
+            GROUP BY tool_name, service
+            ORDER BY call_count DESC, conversation_count DESC, tool_name ASC, service ASC NULLS FIRST
+            LIMIT ?
+            """,
+            [*params, fetch_limit],
+        ).fetchall()
+        truncated = len(raw) > clamped_limit
+        groups = [
+            {
+                "tool": r[0],
+                "service": r[1] or None,
+                "call_count": int(r[2]),
+                "sub_agent_count": int(r[3]),
+                "script_count": int(r[4]),
+                "dynamic_count": int(r[5]),
+                "backfill_count": int(r[6]),
+                "conversation_count": int(r[7]),
+                "first_called_at": _iso_or_none(r[8]),
+                "last_called_at": _iso_or_none(r[9]),
+            }
+            for r in raw[:clamped_limit]
+        ]
+    elif group_by in ("day", "week", "month"):
+        if group_by == "month":
+            period_expr = "STRFTIME(DATE_TRUNC('month', created_at), '%Y-%m')"
+        else:
+            period_expr = f"CAST(DATE_TRUNC('{group_by}', created_at) AS DATE)"
+        raw = cur.execute(
+            f"""
+            SELECT {period_expr} AS period,
+                   COUNT(*) AS call_count,
+                   COUNT(DISTINCT conversation_id) AS conversation_count,
+                   COUNT(DISTINCT tool_name) AS distinct_tools
+            FROM tool_calls{where}
+            GROUP BY period
+            ORDER BY period DESC
+            LIMIT ?
+            """,
+            [*params, fetch_limit],
+        ).fetchall()
+        truncated = len(raw) > clamped_limit
+        groups = [
+            {
+                "period": _iso_or_none(r[0]),
+                "call_count": int(r[1]),
+                "conversation_count": int(r[2]),
+                "distinct_tools": int(r[3]),
+            }
+            for r in raw[:clamped_limit]
+        ]
+    elif group_by == "project":
+        raw = cur.execute(
+            f"""
+            SELECT project_id,
+                   COUNT(*) AS call_count,
+                   COUNT(DISTINCT conversation_id) AS conversation_count,
+                   COUNT(DISTINCT tool_name) AS distinct_tools,
+                   MAX(created_at) AS last_called_at
+            FROM tool_calls{where}
+            GROUP BY project_id
+            ORDER BY call_count DESC, project_id ASC NULLS LAST
+            LIMIT ?
+            """,
+            [*params, fetch_limit],
+        ).fetchall()
+        truncated = len(raw) > clamped_limit
+        groups = [
+            {
+                "project_id": r[0],
+                "call_count": int(r[1]),
+                "conversation_count": int(r[2]),
+                "distinct_tools": int(r[3]),
+                "last_called_at": _iso_or_none(r[4]),
+            }
+            for r in raw[:clamped_limit]
+        ]
+    elif group_by == "routine":
+        raw = cur.execute(
+            f"""
+            SELECT routine_id,
+                   COUNT(*) AS call_count,
+                   COUNT(DISTINCT conversation_id) AS conversation_count,
+                   COUNT(DISTINCT tool_name) AS distinct_tools,
+                   MAX(created_at) AS last_called_at
+            FROM tool_calls{where}
+            GROUP BY routine_id
+            ORDER BY call_count DESC, routine_id ASC NULLS LAST
+            LIMIT ?
+            """,
+            [*params, fetch_limit],
+        ).fetchall()
+        truncated = len(raw) > clamped_limit
+        groups = [
+            {
+                "routine_id": r[0],
+                "call_count": int(r[1]),
+                "conversation_count": int(r[2]),
+                "distinct_tools": int(r[3]),
+                "last_called_at": _iso_or_none(r[4]),
+            }
+            for r in raw[:clamped_limit]
+        ]
+    else:  # group_by == "conversation"
+        raw = cur.execute(
+            f"""
+            SELECT conversation_id,
+                   MAX(project_id) AS project_id,
+                   MAX(routine_id) AS routine_id,
+                   COUNT(*) AS call_count,
+                   COUNT(DISTINCT tool_name) AS distinct_tools,
+                   MIN(created_at) AS first_called_at,
+                   MAX(created_at) AS last_called_at
+            FROM tool_calls{where}
+            GROUP BY conversation_id
+            ORDER BY last_called_at DESC NULLS LAST, call_count DESC
+            LIMIT ?
+            """,
+            [*params, fetch_limit],
+        ).fetchall()
+        truncated = len(raw) > clamped_limit
+        groups = [
+            {
+                "conversation_id": r[0],
+                "project_id": r[1],
+                "routine_id": r[2],
+                "call_count": int(r[3]),
+                "distinct_tools": int(r[4]),
+                "first_called_at": _iso_or_none(r[5]),
+                "last_called_at": _iso_or_none(r[6]),
+            }
+            for r in raw[:clamped_limit]
+        ]
+
+    return {
+        "group_by": group_by,
+        "total_calls": total_calls,
+        "conversation_count": conversation_count,
+        "distinct_tools": distinct_tools,
+        "groups": groups,
+        "truncated": truncated,
+    }
+
+
+def query_user_activity_summary(
+    cur,
+    user_id: int,
+    *,
+    start_dt: Optional[datetime] = None,
+    end_dt: Optional[datetime] = None,
+    project_id: Optional[str] = None,
+    routine_id: Optional[str] = None,
+    top_limit: int = 20,
+) -> dict:
+    """Per-user activity rollup across ``user_messages``, ``tool_calls``, and
+    ``skill_loads`` in DuckDB.
+
+    Always scoped to ``user_id``; run on a store cursor inside
+    ``asyncio.to_thread``.
+    """
+    where, params = _filter_clause(
+        user_id=user_id,
+        start_dt=start_dt,
+        end_dt=end_dt,
+        project_id=project_id,
+        routine_id=routine_id,
+    )
+    msg_row = cur.execute(
+        f"""
+        SELECT COUNT(*) AS message_count,
+               COUNT(*) FILTER (WHERE channel = 'web') AS web_count,
+               COUNT(*) FILTER (WHERE channel = 'slack') AS slack_count,
+               COUNT(*) FILTER (WHERE channel = 'autoproject') AS autoproject_count,
+               COUNT(DISTINCT CAST(created_at AS DATE)) AS active_days,
+               COUNT(DISTINCT conversation_id) AS conversation_count,
+               MIN(created_at) AS first_message_at,
+               MAX(created_at) AS last_message_at
+        FROM user_messages{where}
+        """,
+        params,
+    ).fetchone()
+    messages = {
+        "total": int(msg_row[0]) if msg_row else 0,
+        "web": int(msg_row[1]) if msg_row else 0,
+        "slack": int(msg_row[2]) if msg_row else 0,
+        "autoproject": int(msg_row[3]) if msg_row else 0,
+        "active_days": int(msg_row[4]) if msg_row else 0,
+        "conversation_count": int(msg_row[5]) if msg_row else 0,
+        "first_message_at": _iso_or_none(msg_row[6]) if msg_row else None,
+        "last_message_at": _iso_or_none(msg_row[7]) if msg_row else None,
+    }
+
+    tc_grouped = query_user_tool_calls_grouped(
+        cur,
+        user_id,
+        start_dt=start_dt,
+        end_dt=end_dt,
+        project_id=project_id,
+        routine_id=routine_id,
+        group_by="tool_service",
+        limit=top_limit,
+    )
+
+    skill_totals = cur.execute(
+        f"""
+        SELECT COUNT(*) AS load_count,
+               COUNT(DISTINCT skill_id) AS distinct_skills,
+               COUNT(DISTINCT conversation_id) AS conversation_count
+        FROM skill_loads{where}
+        """,
+        params,
+    ).fetchone()
+    top_skill_rows = cur.execute(
+        f"""
+        SELECT skill_id,
+               COUNT(*) AS load_count,
+               COUNT(DISTINCT conversation_id) AS conversation_count,
+               MAX(created_at) AS last_used_at
+        FROM skill_loads{where}
+        GROUP BY skill_id
+        ORDER BY conversation_count DESC, load_count DESC, skill_id ASC
+        LIMIT ?
+        """,
+        [*params, int(top_limit)],
+    ).fetchall()
+    skills = {
+        "total_loads": int(skill_totals[0]) if skill_totals else 0,
+        "distinct_skills": int(skill_totals[1]) if skill_totals else 0,
+        "conversation_count": int(skill_totals[2]) if skill_totals else 0,
+        "top_skills": [
+            {
+                "skill_id": r[0],
+                "load_count": int(r[1]),
+                "conversation_count": int(r[2]),
+                "last_used_at": _iso_or_none(r[3]),
+            }
+            for r in top_skill_rows
+        ],
+    }
+
+    return {
+        "messages": messages,
+        "tool_calls": {
+            "total": tc_grouped["total_calls"],
+            "conversation_count": tc_grouped["conversation_count"],
+            "distinct_tools": tc_grouped["distinct_tools"],
+            "top_tools": [
+                {
+                    "tool": g["tool"],
+                    "service": g["service"],
+                    "call_count": g["call_count"],
+                    "conversation_count": g["conversation_count"],
+                    "last_called_at": g["last_called_at"],
+                }
+                for g in tc_grouped["groups"]
+            ],
+        },
+        "skills": skills,
     }
