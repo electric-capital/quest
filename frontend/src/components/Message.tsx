@@ -96,6 +96,100 @@ function ErrorBubble({ error, stacktrace }: ErrorBubbleProps) {
 }
 
 /**
+ * Copy plain text to the clipboard, falling back to execCommand('copy') over
+ * non-HTTPS origins and finally selecting `fallbackEl` for manual Ctrl/Cmd+C.
+ */
+async function writeTextToClipboard(text: string, fallbackEl: HTMLElement): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to legacy copy / selection fallback.
+    }
+  }
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.select();
+  let ok = false;
+  try {
+    ok = typeof document.execCommand === 'function' && document.execCommand('copy');
+  } catch {
+    ok = false;
+  } finally {
+    document.body.removeChild(textarea);
+  }
+  if (!ok) {
+    const selection = window.getSelection();
+    if (selection) selection.selectAllChildren(fallbackEl);
+  }
+  return ok;
+}
+
+/**
+ * CopyablePre component - wraps markdown preformatted/code blocks with a
+ * hover-revealed copy button that stays pinned to the visible top-right corner
+ * while scrolling tall blocks.
+ */
+export function CopyablePre({
+  children,
+  node,
+  ...props
+}: React.HTMLAttributes<HTMLPreElement> & { node?: unknown }) {
+  void node;
+  const [copied, setCopied] = useState(false);
+  const copyTimeoutRef = useRef<number | null>(null);
+  const preRef = useRef<HTMLPreElement>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
+    };
+  }, []);
+
+  const handleCopy = useCallback(() => {
+    const pre = preRef.current;
+    if (!pre) return;
+
+    // CommonMark appends a single trailing newline to fenced code blocks;
+    // strip just that one so pasting a command does not auto-execute it,
+    // while preserving indentation and intentional blank lines.
+    const sourceEl = pre.querySelector('code') ?? pre;
+    const text = (sourceEl.textContent ?? '').replace(/\n$/, '');
+
+    void writeTextToClipboard(text, sourceEl).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
+      copyTimeoutRef.current = window.setTimeout(() => {
+        setCopied(false);
+      }, 2000);
+    });
+  }, []);
+
+  return (
+    <div className="pre-copy-wrapper">
+      <div className="pre-copy-overlay">
+        <button
+          type="button"
+          className={`pre-copy-btn${copied ? ' copied' : ''}`}
+          onClick={handleCopy}
+          title={copied ? 'Copied!' : 'Copy to clipboard'}
+          aria-label={copied ? 'Copied!' : 'Copy to clipboard'}
+        >
+          {copied ? <Check size={14} /> : <Copy size={14} />}
+        </button>
+      </div>
+      <pre ref={preRef} {...props}>{children}</pre>
+    </div>
+  );
+}
+
+/**
  * CopyableTable component - wraps markdown tables with a hover copy button
  * that copies table data as TSV (tab-separated values) to clipboard.
  */
@@ -457,6 +551,7 @@ function NudgeNotice({
 export const markdownComponents = {
   a: MarkdownLink,
   img: MarkdownImage,
+  pre: CopyablePre,
   table: ({ children, ...props }: React.HTMLAttributes<HTMLTableElement>) => (
     <CopyableTable {...props}>{children}</CopyableTable>
   ),

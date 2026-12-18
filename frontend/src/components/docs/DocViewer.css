@@ -134,6 +134,10 @@
   scroll-margin-top: 6rem;
 }
 
+.doc-viewer--view .doc-viewer-markdown {
+  --pre-copy-sticky-top: 4.5rem;
+}
+
 /* The chat markdown look (Message.css .message-content rules) without the
    user-bubble chrome: flat on the page ground, full column width, like an
    assistant reply. */
