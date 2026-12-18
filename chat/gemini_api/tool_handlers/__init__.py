@@ -114,6 +114,11 @@ from chat.gemini_api.tool_handlers.docs import (
     _handle_suggest_doc_note,
     _suggest_doc_note_not_available_result,
 )
+from chat.gemini_api.tool_handlers.usage import (
+    _handle_get_my_usage_summary,
+    _handle_query_my_tool_calls,
+    _handle_list_my_action_requests,
+)
 
 __all__ = [
     "conversation_workspace_dir",
@@ -196,4 +201,7 @@ __all__ = [
     "_handle_list_doc_notes",
     "_handle_suggest_doc_note",
     "_suggest_doc_note_not_available_result",
+    "_handle_get_my_usage_summary",
+    "_handle_query_my_tool_calls",
+    "_handle_list_my_action_requests",
 ]

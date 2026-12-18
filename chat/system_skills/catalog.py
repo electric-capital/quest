@@ -2083,6 +2083,66 @@ public internet only, nothing internal, no credentials of any kind.
 """
 
 
+def _usage_stats_content(_base_url: str, _api_key: str) -> str:
+    return """## Usage Stats (Your Own Quest Activity)
+
+These read-only tools inspect **only the current user's own** Quest activity
+history (scoped strictly server-side; never available in public runs,
+cross-user subagents, or inference API runs).
+
+### Choosing the right tool
+
+- **High-level overview** -> `get_my_usage_summary`
+  Returns human message counts and active UTC days, surviving conversation
+  counts (standalone / project / routine / autoproject / Slack), top tools
+  and services, top skills loaded, and action-request counts grouped by
+  `(request_type, status)`.
+- **Tool-call counts & trends** -> `query_my_tool_calls`
+  Reads Quest's append-only `tool_calls` analytics ledger, grouped by
+  `tool_service`, `day`, `week`, `month`, `project`, `routine`, or
+  `conversation`. Filter by `tool_name` (e.g. `load_gmail_attachment`,
+  `authed_get`, `archive_gmail_message`) and/or `service` (for
+  `authed_get` / `authed_post`, e.g. `gmail`, `drive`, `calendar`).
+- **Exact write/file counts & audit trail** -> `list_my_action_requests`
+  Lists the user's approval-gated action requests (newest first,
+  cursor-paged) with project/routine/conversation names and a compact
+  `summary`. For `upload_to_drive`, `summary` carries `file_count`,
+  `uploaded_count`, destination `folder_name`/`folder_id`, and per-file
+  `{path, target_name, uploaded_name, file_id, url}` -- giving exact
+  counts of uploaded/renamed files even across multi-file batches. For
+  `organize_drive_files`, `summary` lists each rename/move/trash op.
+
+### Date ranges & caveats
+
+- `start_date` and `end_date` are UTC. Bare `YYYY-MM-DD` dates are
+  **inclusive** (`start_date` starts at `00:00:00 UTC`; `end_date`
+  includes the entire UTC day). Full ISO-8601 timestamps are treated as a
+  half-open `[start, end)` window.
+- `tool_calls` records **dispatched calls only** -- never arguments,
+  filenames, batch sizes, or success/failure status. For approval-gated
+  writes (Drive uploads, sends, calendar invites), always use
+  `list_my_action_requests(status="executed", ...)` for exact item counts
+  and filenames.
+- Action requests survive conversation deletion, but filtering by
+  `project_id` or `routine_id` matches surviving conversations only.
+- UI "Save to Drive" clicks from the file viewer are not action requests
+  and do not appear in `list_my_action_requests`.
+- Check the `backfill` status in `get_my_usage_summary` /
+  `query_my_tool_calls`: history from before the analytics ledger was
+  enabled is present only after backfill completes.
+
+### Large aggregations & charts via `run_python`
+
+All three tools are allow-listed on the sandbox bridge
+(`POST /api/tool-call`). When the user has many pages of action requests
+(e.g. hundreds of `upload_to_drive` batches) or wants custom breakdowns
+(by month, folder, filename prefix, or a chart), write a short
+`run_python` script that loops `list_my_action_requests` using
+`next_cursor` until `has_more` is false and computes exact totals in
+Python instead of counting in your head.
+"""
+
+
 def _register(skill: SystemSkill) -> None:
     validate_system_skill_definition(skill)
     if skill.id in CATALOG:
@@ -2340,6 +2400,15 @@ _register(SystemSkill(
     requires=PROJECT_DB_SERVICE_KEY,
     requires_project=True,
     content_builder=_project_db_content,
+))
+
+_register(SystemSkill(
+    id="system:usage_stats",
+    name="Usage Stats",
+    description="Query your own Quest activity: usage summaries, tool-call counts, and past action requests (e.g. Drive uploads).",
+    when_to_load="Load when the user asks about their own Quest usage, past actions, Drive upload counts, or tool activity.",
+    requires=None,
+    content_builder=_usage_stats_content,
 ))
 
 

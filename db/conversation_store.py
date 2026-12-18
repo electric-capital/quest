@@ -1037,3 +1037,85 @@ async def list_referenced_model_ids() -> set[str]:
     dream_model = read_dreaming_settings().get("model")
     _add(dream_model)
     return refs
+
+
+async def summarize_conversations_for_user(
+    user_id: int,
+    *,
+    start_dt: Optional[datetime] = None,
+    end_dt: Optional[datetime] = None,
+    project_id: Optional[str] = None,
+    routine_id: Optional[str] = None,
+) -> dict:
+    """Count surviving conversations for ``user_id`` overlapping
+    ``[start_dt, end_dt)`` (UTC).
+
+    Excludes ``inference_api`` and ``user_subagent`` automated runs so the
+    breakdown reflects the user's own chats, projects, routines, and
+    AutoProjects. A conversation overlaps the window when its
+    ``last_message_at >= start_dt`` and ``created_at < end_dt``; also
+    reports how many were created inside the window.
+    """
+    from datetime import timezone as _tz
+
+    def _naive(dt: Optional[datetime]) -> Optional[datetime]:
+        if dt is None or dt.tzinfo is None:
+            return dt
+        return dt.astimezone(_tz.utc).replace(tzinfo=None)
+
+    start_naive = _naive(start_dt)
+    end_naive = _naive(end_dt)
+
+    async with AsyncSessionLocal() as db:
+        stmt = select(
+            Conversation.project_id,
+            Conversation.routine_id,
+            Conversation.autoproject_id,
+            Conversation.origin,
+            Conversation.created_at,
+        ).where(
+            Conversation.user_id == user_id,
+            or_(
+                Conversation.origin.is_(None),
+                Conversation.origin.notin_(("inference_api", "user_subagent")),
+            ),
+        )
+        if project_id is not None:
+            stmt = stmt.where(Conversation.project_id == project_id)
+        if routine_id is not None:
+            stmt = stmt.where(Conversation.routine_id == routine_id)
+        if start_naive is not None:
+            stmt = stmt.where(Conversation.last_message_at >= start_naive)
+        if end_naive is not None:
+            stmt = stmt.where(Conversation.created_at < end_naive)
+        rows = (await db.execute(stmt)).all()
+
+    total = len(rows)
+    created_in_range = 0
+    standalone = project = routine = autoproject = slack = 0
+    for proj_id, rout_id, ap_id, origin, created_at in rows:
+        if (
+            (start_naive is None or (created_at is not None and created_at >= start_naive))
+            and (end_naive is None or (created_at is not None and created_at < end_naive))
+        ):
+            created_in_range += 1
+        if origin == "slack":
+            slack += 1
+        if rout_id is not None:
+            routine += 1
+        elif ap_id is not None:
+            autoproject += 1
+        elif proj_id is not None:
+            project += 1
+        else:
+            standalone += 1
+
+    return {
+        "total": total,
+        "created_in_range": created_in_range,
+        "standalone": standalone,
+        "project": project,
+        "routine": routine,
+        "autoproject": autoproject,
+        "slack": slack,
+    }

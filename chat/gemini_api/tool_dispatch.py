@@ -87,6 +87,9 @@ from chat.gemini_api.tool_handlers import (
     _handle_list_doc_notes,
     _handle_suggest_doc_note,
     _suggest_doc_note_not_available_result,
+    _handle_get_my_usage_summary,
+    _handle_query_my_tool_calls,
+    _handle_list_my_action_requests,
 )
 from chat.gemini_api.tool_handlers import autoproject_runs as autoproject_runs_handlers
 from chat.gemini_api.tool_handlers import browser as _browser
@@ -219,6 +222,9 @@ class ToolContext:
     # Optional pre-resolved connected_services map (when supplied by the
     # caller, avoids re-resolving on unknown-tool / access error listings).
     connected_services: dict[str, bool] | None = None
+    # True when a sandbox script runs under a restricted lease launched from
+    # an inference API or cross-user subagent run (read-only + no usage stats).
+    block_mutating_override: bool = False
 
     @property
     def is_autoproject_run(self) -> bool:
@@ -231,7 +237,7 @@ class ToolContext:
     def block_mutating_tools(self) -> bool:
         """Runs that must not change connected-service state, including
         when they delegate work to a sub-agent or sandbox."""
-        return self.is_inference_api or self.is_user_subagent
+        return self.is_inference_api or self.is_user_subagent or self.block_mutating_override
 
     @property
     def profile(self) -> RunProfile:
@@ -846,6 +852,46 @@ async def _tool_delete_rows(ctx: ToolContext, args: dict) -> str:
     return await _handle_delete_rows(_table_caller(ctx), args)
 
 
+async def _tool_get_my_usage_summary(ctx: ToolContext, args: dict) -> str:
+    return await _handle_get_my_usage_summary(
+        ctx.user["id"],
+        start_date=args.get("start_date"),
+        end_date=args.get("end_date"),
+        project_id=args.get("project_id"),
+        routine_id=args.get("routine_id"),
+    )
+
+
+async def _tool_query_my_tool_calls(ctx: ToolContext, args: dict) -> str:
+    return await _handle_query_my_tool_calls(
+        ctx.user["id"],
+        start_date=args.get("start_date"),
+        end_date=args.get("end_date"),
+        tool_name=args.get("tool_name"),
+        service=args.get("service"),
+        project_id=args.get("project_id"),
+        routine_id=args.get("routine_id"),
+        group_by=args.get("group_by", "tool_service"),
+        limit=args.get("limit", 100),
+    )
+
+
+async def _tool_list_my_action_requests(ctx: ToolContext, args: dict) -> str:
+    return await _handle_list_my_action_requests(
+        ctx.user["id"],
+        request_type=args.get("request_type"),
+        status=args.get("status"),
+        start_date=args.get("start_date"),
+        end_date=args.get("end_date"),
+        project_id=args.get("project_id"),
+        routine_id=args.get("routine_id"),
+        conversation_id=args.get("conversation_id"),
+        include_details=args.get("include_details", False),
+        limit=args.get("limit", 50),
+        cursor=args.get("cursor"),
+    )
+
+
 # Dynamic and direct handler tables, materialized from the declarative core
 # ToolDefinitions registered in chat/llm/tool_schemas.py (plugin tools are
 # added dynamically via register_dynamic_tool()).
@@ -938,6 +984,7 @@ async def _dispatch_tool_call(
     autoproject_id: str | None = None,
     autoproject_run_id: str | None = None,
     connected_services: dict[str, bool] | None = None,
+    block_mutating_tools: bool = False,
 ) -> tuple[str, list]:
     """Dispatch a tool call to the appropriate handler.
 
@@ -1021,6 +1068,7 @@ async def _dispatch_tool_call(
             is_script=is_script, is_routine=is_routine,
             autoproject_id=autoproject_id, autoproject_run_id=autoproject_run_id,
             connected_services=connected_services,
+            block_mutating_tools=block_mutating_tools,
         )
     except Exception as exc:
         label = tool_name
@@ -1070,6 +1118,7 @@ async def _dispatch_tool_call_inner(
     autoproject_id: str | None = None,
     autoproject_run_id: str | None = None,
     connected_services: dict[str, bool] | None = None,
+    block_mutating_tools: bool = False,
 ) -> tuple[str, list]:
     """Un-guarded dispatch body; see ``_dispatch_tool_call``."""
     extra_parts = []
@@ -1094,6 +1143,7 @@ async def _dispatch_tool_call_inner(
         autoproject_id=autoproject_id,
         autoproject_run_id=autoproject_run_id,
         connected_services=connected_services,
+        block_mutating_override=block_mutating_tools,
     )
     profile = ctx.profile
 

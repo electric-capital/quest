@@ -39,6 +39,7 @@ CapabilityName = Literal[
     "service_connections",
     "suggestions",
     "conversation_naming",
+    "usage_stats",
 ]
 
 
@@ -115,6 +116,7 @@ class RunProfile:
     allow_suggestions: bool = False
     allow_conversation_naming: bool = False
     allow_personal_memories: bool = False
+    allow_usage_stats: bool = False
 
     # Run-kind markers
     is_slack: bool = False
@@ -141,6 +143,8 @@ class RunProfile:
             return self.allow_suggestions
         if capability == "conversation_naming":
             return self.allow_conversation_naming
+        if capability == "usage_stats":
+            return self.allow_usage_stats
         raise ValueError(f"Unknown RunProfile capability: {capability!r}")
 
     def allows_action_request_type(self, req_type: str) -> bool:
@@ -285,6 +289,24 @@ class RunProfile:
                 "of an interactive conversation."
             )
 
+        if capability == "usage_stats":
+            if self.is_public:
+                return f"Tool '{tool_name}' is not available in {self.public_scope_label}."
+            if self.is_user_subagent:
+                return (
+                    f"{tool_name} is not available in cross-user subagent runs: "
+                    "a user's personal Quest activity history is private to their own conversations."
+                )
+            if self.is_inference_api:
+                return (
+                    f"{tool_name} is not available in inference API runs: "
+                    "personal usage history is only available in the user's own conversations."
+                )
+            return (
+                f"{tool_name} is not available in this run: "
+                "personal usage history is restricted in read-only/headless runs."
+            )
+
         return f"Tool '{tool_name}' is not available in {self.run_label} runs."
 
 
@@ -303,6 +325,7 @@ WEB_PROFILE = RunProfile(
     allow_suggestions=True,
     allow_conversation_naming=True,
     allow_personal_memories=True,
+    allow_usage_stats=True,
 )
 
 PUBLIC_PROFILE = RunProfile(
@@ -367,6 +390,7 @@ SLACK_PROFILE = RunProfile(
     allow_suggestions=True,
     allow_conversation_naming=True,
     allow_personal_memories=True,
+    allow_usage_stats=True,
 )
 
 ROUTINE_PROFILE = RunProfile(
@@ -381,6 +405,7 @@ ROUTINE_PROFILE = RunProfile(
     allow_suggestions=False,
     allow_conversation_naming=False,
     allow_personal_memories=True,
+    allow_usage_stats=True,
 )
 
 AUTOPROJECT_PROFILE = RunProfile(
@@ -395,6 +420,7 @@ AUTOPROJECT_PROFILE = RunProfile(
     allow_suggestions=True,
     allow_conversation_naming=False,
     allow_personal_memories=True,
+    allow_usage_stats=True,
 )
 
 USER_SUBAGENT_PROFILE = RunProfile(
@@ -443,6 +469,7 @@ SUB_AGENT_PROFILE = RunProfile(
     allow_suggestions=False,
     allow_conversation_naming=False,
     allow_personal_memories=False,
+    allow_usage_stats=True,
 )
 
 SCRIPT_PROFILE = RunProfile(
@@ -459,6 +486,7 @@ SCRIPT_PROFILE = RunProfile(
     allow_suggestions=False,
     allow_conversation_naming=False,
     allow_personal_memories=False,
+    allow_usage_stats=True,
 )
 
 
@@ -512,6 +540,7 @@ def resolve_run_profile(
                 is_user_subagent=is_user_subagent,
                 is_inference_api=is_inference_api,
                 read_only_external=block_mutating_tools or is_user_subagent or is_inference_api,
+                allow_usage_stats=False,
             )
         return SCRIPT_PROFILE
     if is_sub_agent:
@@ -522,6 +551,7 @@ def resolve_run_profile(
                 is_user_subagent=is_user_subagent,
                 is_inference_api=is_inference_api,
                 read_only_external=block_mutating_tools or is_user_subagent or is_inference_api,
+                allow_usage_stats=False,
             )
         return SUB_AGENT_PROFILE
     if is_inference_api or origin == "inference_api":

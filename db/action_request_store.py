@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import select, delete, func, update
+from sqlalchemy import and_, delete, func, or_, select, update
 
 from db.engine import AsyncSessionLocal
 from db.models import (
@@ -275,6 +275,88 @@ async def count_action_requests_by_status(user_id: int) -> dict[str, int]:
         return counts
 
 
+async def _enrich_action_request_rows(db, requests: list[ActionRequest]) -> list[dict]:
+    """Attach conversation/project/routine/AutoProject context to rows in batch."""
+    if not requests:
+        return []
+
+    conversation_ids = list({r.conversation_id for r in requests if r.conversation_id})
+    conv_map: dict[str, Conversation] = {}
+    for i in range(0, len(conversation_ids), 500):
+        result = await db.execute(
+            select(Conversation).where(Conversation.id.in_(conversation_ids[i:i + 500]))
+        )
+        for c in result.scalars().all():
+            conv_map[c.id] = c
+
+    routine_ids = list({
+        c.routine_id for c in conv_map.values() if c.routine_id is not None
+    })
+    project_ids = list({
+        c.project_id for c in conv_map.values() if c.project_id is not None
+    })
+    autoproject_ids = list({
+        c.autoproject_id for c in conv_map.values() if c.autoproject_id is not None
+    })
+
+    routine_map: dict[str, str] = {}
+    if routine_ids:
+        result = await db.execute(
+            select(Routine.id, Routine.name).where(Routine.id.in_(routine_ids))
+        )
+        routine_map = {r.id: r.name for r in result.all()}
+
+    project_map: dict[str, str] = {}
+    if project_ids:
+        result = await db.execute(
+            select(Project.id, Project.name).where(Project.id.in_(project_ids))
+        )
+        project_map = {p.id: p.name for p in result.all()}
+
+    autoproject_map: dict[str, str] = {}
+    if autoproject_ids:
+        result = await db.execute(
+            select(AutoProject.id, AutoProject.title)
+            .where(AutoProject.id.in_(autoproject_ids))
+        )
+        autoproject_map = {t.id: t.title for t in result.all()}
+
+    enriched = []
+    for req in requests:
+        d = _request_to_dict(req)
+        conv = conv_map.get(req.conversation_id)
+        if conv:
+            d["conversation_title"] = conv.custom_name or conv.auto_title or None
+            d["routine_id"] = conv.routine_id
+            d["routine_name"] = routine_map.get(conv.routine_id) if conv.routine_id else None
+            d["project_name"] = project_map.get(conv.project_id) if conv.project_id else None
+            d["project_id"] = conv.project_id
+            d["autoproject_id"] = (
+                conv.autoproject_id if conv.autoproject_id in autoproject_map else None
+            )
+            d["autoproject_title"] = (
+                autoproject_map.get(conv.autoproject_id) if conv.autoproject_id else None
+            )
+        else:
+            d["conversation_title"] = None
+            d["routine_id"] = None
+            d["routine_name"] = None
+            d["project_name"] = None
+            d["project_id"] = None
+            d["autoproject_id"] = None
+            d["autoproject_title"] = None
+        enriched.append(d)
+
+    return enriched
+
+
+def _naive_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    """Normalize tz-aware datetimes to naive UTC to match SQLite DateTime."""
+    if dt is None or dt.tzinfo is None:
+        return dt
+    return dt.astimezone(timezone.utc).replace(tzinfo=None)
+
+
 async def list_action_requests_enriched(
     user_id: int,
     status: Optional[str] = None,
@@ -287,89 +369,134 @@ async def list_action_requests_enriched(
     request fields. Uses batch loading to avoid N+1 queries.
     """
     async with AsyncSessionLocal() as db:
-        # 1. Get all action requests for the user
         stmt = select(ActionRequest).where(ActionRequest.user_id == user_id)
         if status:
             stmt = stmt.where(ActionRequest.status == status)
         stmt = stmt.order_by(ActionRequest.created_at.desc())
         result = await db.execute(stmt)
-        requests = result.scalars().all()
-        if not requests:
-            return []
+        requests = list(result.scalars().all())
+        return await _enrich_action_request_rows(db, requests)
 
-        # 2. Batch-load conversation metadata for all unique conversation_ids
-        conversation_ids = list({r.conversation_id for r in requests})
-        result = await db.execute(
-            select(Conversation).where(Conversation.id.in_(conversation_ids))
+
+async def summarize_action_requests_for_user(
+    user_id: int,
+    *,
+    start_dt: Optional[datetime] = None,
+    end_dt: Optional[datetime] = None,
+    project_id: Optional[str] = None,
+    routine_id: Optional[str] = None,
+) -> list[dict]:
+    """Count a user's action requests grouped by ``(request_type, status)``
+    in the half-open ``[start_dt, end_dt)`` UTC window.
+
+    When ``project_id`` or ``routine_id`` is given, joins ``conversations``
+    (scoped to the same ``user_id``); requests whose conversation row was
+    deleted drop out of project/routine-filtered views since those links
+    live on ``conversations``.
+    """
+    async with AsyncSessionLocal() as db:
+        stmt = (
+            select(
+                ActionRequest.request_type,
+                ActionRequest.status,
+                func.count(ActionRequest.id),
+                func.max(ActionRequest.created_at),
+            )
+            .where(ActionRequest.user_id == user_id)
         )
-        conversations = result.scalars().all()
-        conv_map = {c.id: c for c in conversations}
-
-        # 3. Collect unique routine_ids and project_ids from conversations
-        routine_ids = list({
-            c.routine_id for c in conversations
-            if c.routine_id is not None
-        })
-        project_ids = list({
-            c.project_id for c in conversations
-            if c.project_id is not None
-        })
-
-        # 4. Batch-load routine names
-        routine_map: dict[str, str] = {}
-        if routine_ids:
-            result = await db.execute(
-                select(Routine.id, Routine.name).where(Routine.id.in_(routine_ids))
+        if project_id is not None or routine_id is not None:
+            stmt = stmt.join(
+                Conversation,
+                and_(
+                    Conversation.id == ActionRequest.conversation_id,
+                    Conversation.user_id == user_id,
+                ),
             )
-            routines = result.all()
-            routine_map = {r.id: r.name for r in routines}
+            if project_id is not None:
+                stmt = stmt.where(Conversation.project_id == project_id)
+            if routine_id is not None:
+                stmt = stmt.where(Conversation.routine_id == routine_id)
+        if start_dt is not None:
+            stmt = stmt.where(ActionRequest.created_at >= _naive_utc(start_dt))
+        if end_dt is not None:
+            stmt = stmt.where(ActionRequest.created_at < _naive_utc(end_dt))
+        stmt = stmt.group_by(ActionRequest.request_type, ActionRequest.status)
+        rows = (await db.execute(stmt)).all()
+    out = [
+        {
+            "request_type": req_type,
+            "status": status_val,
+            "count": int(cnt),
+            "last_created_at": last_at.isoformat() if last_at else None,
+        }
+        for req_type, status_val, cnt, last_at in rows
+    ]
+    out.sort(key=lambda r: (-r["count"], r["request_type"], r["status"]))
+    return out
 
-        # 5. Batch-load project names
-        project_map: dict[str, str] = {}
-        if project_ids:
-            result = await db.execute(
-                select(Project.id, Project.name).where(Project.id.in_(project_ids))
+
+async def query_action_requests_for_user(
+    user_id: int,
+    *,
+    request_type: Optional[str] = None,
+    status: Optional[str] = None,
+    start_dt: Optional[datetime] = None,
+    end_dt: Optional[datetime] = None,
+    project_id: Optional[str] = None,
+    routine_id: Optional[str] = None,
+    conversation_id: Optional[str] = None,
+    limit: int = 50,
+    cursor: Optional[tuple[datetime, int]] = None,
+) -> tuple[list[dict], bool]:
+    """Paged, filtered action-request history strictly scoped to ``user_id``.
+
+    Orders by ``(created_at DESC, id DESC)`` with keyset cursor pagination.
+    Returns ``(enriched_rows, has_more)``.
+    """
+    clamped = max(1, min(int(limit), 100))
+    async with AsyncSessionLocal() as db:
+        stmt = select(ActionRequest).where(ActionRequest.user_id == user_id)
+        if request_type:
+            stmt = stmt.where(ActionRequest.request_type == request_type)
+        if status:
+            stmt = stmt.where(ActionRequest.status == status)
+        if conversation_id:
+            stmt = stmt.where(ActionRequest.conversation_id == conversation_id)
+        if project_id is not None or routine_id is not None:
+            stmt = stmt.join(
+                Conversation,
+                and_(
+                    Conversation.id == ActionRequest.conversation_id,
+                    Conversation.user_id == user_id,
+                ),
             )
-            projects = result.all()
-            project_map = {p.id: p.name for p in projects}
-
-        # 6. Batch-load AutoProject titles (an AutoProject run's conversation)
-        autoproject_ids = list({
-            c.autoproject_id for c in conversations
-            if c.autoproject_id is not None
-        })
-        autoproject_map: dict[str, str] = {}
-        if autoproject_ids:
-            result = await db.execute(
-                select(AutoProject.id, AutoProject.title)
-                .where(AutoProject.id.in_(autoproject_ids))
-            )
-            autoproject_map = {t.id: t.title for t in result.all()}
-
-        # 7. Assemble enriched dicts
-        enriched = []
-        for req in requests:
-            d = _request_to_dict(req)
-            conv = conv_map.get(req.conversation_id)
-            if conv:
-                d["routine_name"] = routine_map.get(conv.routine_id) if conv.routine_id else None
-                d["project_name"] = project_map.get(conv.project_id) if conv.project_id else None
-                d["project_id"] = conv.project_id
-                d["autoproject_id"] = (
-                    conv.autoproject_id if conv.autoproject_id in autoproject_map else None
+            if project_id is not None:
+                stmt = stmt.where(Conversation.project_id == project_id)
+            if routine_id is not None:
+                stmt = stmt.where(Conversation.routine_id == routine_id)
+        if start_dt is not None:
+            stmt = stmt.where(ActionRequest.created_at >= _naive_utc(start_dt))
+        if end_dt is not None:
+            stmt = stmt.where(ActionRequest.created_at < _naive_utc(end_dt))
+        if cursor is not None:
+            cur_ts, cur_id = _naive_utc(cursor[0]), int(cursor[1])
+            stmt = stmt.where(
+                or_(
+                    ActionRequest.created_at < cur_ts,
+                    and_(
+                        ActionRequest.created_at == cur_ts,
+                        ActionRequest.id < cur_id,
+                    ),
                 )
-                d["autoproject_title"] = (
-                    autoproject_map.get(conv.autoproject_id) if conv.autoproject_id else None
-                )
-            else:
-                d["routine_name"] = None
-                d["project_name"] = None
-                d["project_id"] = None
-                d["autoproject_id"] = None
-                d["autoproject_title"] = None
-            enriched.append(d)
-
-        return enriched
+            )
+        stmt = stmt.order_by(
+            ActionRequest.created_at.desc(), ActionRequest.id.desc(),
+        ).limit(clamped + 1)
+        requests = list((await db.execute(stmt)).scalars().all())
+        has_more = len(requests) > clamped
+        page = requests[:clamped]
+        enriched = await _enrich_action_request_rows(db, page)
+        return enriched, has_more
 
 
 def _request_to_dict(req: ActionRequest) -> dict:

@@ -93,13 +93,18 @@ async def list_routines(project_id: str) -> list[dict]:
         return [_routine_to_dict(r) for r in routines]
 
 
-async def get_routine_labels(routine_ids: set[str]) -> dict[str, dict]:
-    """Return display labels for a batch of routine ids, across all owners.
+async def get_routine_labels(
+    routine_ids: set[str],
+    *,
+    user_id: Optional[int] = None,
+) -> dict[str, dict]:
+    """Return display labels for a batch of routine ids.
 
-    Admin user-report companion: the per-routine cost breakdown only knows
-    routine ids (from the conversation rows) and needs the routine name plus
-    the owning project's name to label each row -- routine names are only
-    unique per project, so the project name disambiguates. One query,
+    Admin user-report companion (all owners when ``user_id`` is None) and
+    user-scoped usage-stats companion (when ``user_id`` is given): the
+    per-routine breakdown only knows routine ids and needs the routine name
+    plus the owning project's name to label each row -- routine names are
+    only unique per project, so the project name disambiguates. One query,
     no per-id round trips; ids without a surviving routine row (the
     conversations' ``routine_id`` is SET NULL on routine delete, so this is
     a race at most) are simply absent from the result.
@@ -110,11 +115,14 @@ async def get_routine_labels(routine_ids: set[str]) -> dict[str, dict]:
     if not routine_ids:
         return {}
     async with AsyncSessionLocal() as db:
-        result = await db.execute(
+        stmt = (
             select(Routine.id, Routine.name, Routine.project_id, Project.name)
             .join(Project, Project.id == Routine.project_id)
             .where(Routine.id.in_(routine_ids))
         )
+        if user_id is not None:
+            stmt = stmt.where(Routine.user_id == user_id)
+        result = await db.execute(stmt)
         return {
             routine_id: {
                 "name": name,

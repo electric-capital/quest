@@ -390,6 +390,9 @@ _CORE_READ_OR_WORKSPACE_TOOLS = {
     # AutoProject run log reads: listed in AutoProject runs only, and an
     # inference run is never one, so the handlers refuse them there.
     "list_autoproject_runs", "read_autoproject_run",
+    # User self-stats reads: read-only, and gated by RunProfile.allow_usage_stats
+    # so inference runs and cross-user subagents cannot invoke them.
+    "get_my_usage_summary", "query_my_tool_calls", "list_my_action_requests",
 }
 _CORE_MUTATING_TOOLS = {
     "archive_gmail_message", "unarchive_gmail_message", "triage_gmail_messages",

@@ -271,6 +271,9 @@ class TestPromptDispatchAuthorizationMatrix:
         "set_conversation_name",
         "list_service_connections",
         "request_service_connection",
+        "get_my_usage_summary",
+        "query_my_tool_calls",
+        "list_my_action_requests",
     ])
     def test_gated_dynamic_tools_hidden_implies_blocked(
         self, kind, profile, dispatch_kw, ctx_kw, tool_name, monkeypatch,

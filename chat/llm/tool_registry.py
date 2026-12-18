@@ -41,6 +41,7 @@ ToolCapability = Literal[
     "service_connections",
     "suggestions",
     "conversation_naming",
+    "usage_stats",
 ]
 
 # Core-owned public-allowlist entries whose implementation was migrated into

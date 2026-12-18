@@ -1987,6 +1987,10 @@ class ActionRequest(Base):
             "ix_action_requests_user_status_created",
             "user_id", "status", "created_at",
         ),
+        sa.Index(
+            "ix_action_requests_user_type_created",
+            "user_id", "request_type", "created_at",
+        ),
     )
 
     # Auto-incrementing integer PK (matches the LlmCall* pattern)

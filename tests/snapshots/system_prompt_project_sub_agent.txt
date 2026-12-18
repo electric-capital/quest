@@ -117,6 +117,7 @@ The following built-in skills contain detailed API docs for each backend or topi
 - `system:doc_notes` -- A Quest Doc's notes: follow its owner's instructions, use its memories, the doc_notes_unseen retry, suggest changes. Load when a doc result carries doc_notes or doc_notes_unseen, the user asks about a doc's notes, instructions or memories, or gives a doc a standing rule or a fact to keep. Tools: `list_doc_notes`.
 - `system:tables` -- Typed record tables: query and write rows, upsert syncs; create_table / change_table_schema / write_table_rows cards. Load when the user wants structured records kept, tracked or refreshed in Quest, or asks about their tables. Tools: `list_tables`, `get_table`, `query_rows`.
 - `system:routines` -- Inspect project routines (list_routines) and create/edit them via create_action_request(create_routine/edit_routine). Load when the user asks to list, create, or change a project routine (name, prompt, model, schedule, skills).
+- `system:usage_stats` -- Query your own Quest activity: usage summaries, tool-call counts, and past action requests (e.g. Drive uploads). Load when the user asks about their own Quest usage, past actions, Drive upload counts, or tool activity. Tools: `get_my_usage_summary`, `query_my_tool_calls`, `list_my_action_requests`.
 
 **Important rules:**
 - You are a sub-agent. Focus on completing your assigned task efficiently.
