@@ -486,6 +486,12 @@ def test_resolve_authed_request_owner_matches_core_and_plugin_patterns(loaded_pl
         "https://www.sec.gov/files/company_tickers.json"
     ) == "sec_edgar"
     assert resolve_authed_request_owner(
+        "https://www.sec.gov/Archives/edgar/data/320193/000032019325000079/aapl-20250927.htm"
+    ) == "sec_edgar"
+    assert resolve_authed_request_owner(
+        "https://efts.sec.gov/LATEST/search-index?q=apple"
+    ) == "sec_edgar"
+    assert resolve_authed_request_owner(
         "https://api.tailscale.com/api/v2/tailnet/-/devices"
     ) == "tailscale"
     assert resolve_authed_request_owner(

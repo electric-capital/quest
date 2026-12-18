@@ -2,9 +2,9 @@
 
 Read-only access to the US Securities and Exchange Commission's EDGAR data:
 company submission / filing history and XBRL financial facts on
-``data.sec.gov``, plus the two static ticker->CIK map files on
-``www.sec.gov`` that let the agent resolve a stock ticker to the 10-digit
-CIK every ``data.sec.gov`` path requires.
+``data.sec.gov``, the two static ticker->CIK map files and actual filing
+documents / exhibits (``/Archives/edgar/data/...``) on ``www.sec.gov``, and
+EDGAR full-text search on ``efts.sec.gov``.
 
 The plugin id is ``sec_edgar``: the ``system:sec_edgar`` skill and the
 ``plugins/sec_edgar`` directory. There is NO connection of any kind -- the
@@ -16,18 +16,22 @@ services-only Tailscale plugin has minus the connection. Such a plugin
 counts as nothing "connected" for GET /me's ``has_any_service_connected``
 (see ``config.plugins.connectionless_plugin_ids``).
 
-Two ``authed_get`` service entries carry the whole surface:
+Three ``authed_get`` service entries carry the whole surface:
 
 - ``data.sec.gov`` -- a plain hostname key (no ``path_prefix``, because the
   host serves several distinct path roots: ``/submissions/`` and
   ``/api/xbrl/...``), path-gated entirely by its ``allowed_endpoints``
   regexes, which also pin the CIK to exactly 10 zero-padded digits.
-- ``www.sec.gov`` -- EXACTLY the two ticker->CIK map files. The rest of the
-  host (the human site, ``/cgi-bin/browse-edgar``, other ``/files/``) stays
-  unreachable, as does the ``efts.sec.gov`` full-text search host.
+- ``www.sec.gov`` -- the two ticker->CIK map files under ``/files/`` plus
+  filing documents, exhibits, and directory manifests under
+  ``/Archives/edgar/data/<cik>/...``. The rest of the host (the human site,
+  ``/cgi-bin/browse-edgar``, ``/ix``, other ``/files/`` or ``/Archives/``)
+  stays unreachable.
+- ``efts.sec.gov`` -- EDGAR full-text search, restricted to
+  ``/LATEST/search-index``.
 
-Both are the no-auth modeling: a sync no-arg loader returning ``None``, a
-no-op injector, ``requires_user`` left unset so the ``None`` credential
+All three use the no-auth modeling: a sync no-arg loader returning ``None``,
+a no-op injector, ``requires_user`` left unset so the ``None`` credential
 flows past the missing-credentials guard, no ``retry_on_401``. The one
 SEC-specific detail is the fair-access policy's descriptive ``User-Agent``
 (name + contact), without which SEC answers HTTP 403; it rides on each
@@ -45,6 +49,7 @@ _PLUGIN_DIR = Path(__file__).parent
 
 DATA_HOST = "data.sec.gov"
 FILES_HOST = "www.sec.gov"
+SEARCH_HOST = "efts.sec.gov"
 
 # SEC's fair-access policy requires a descriptive User-Agent with a contact
 # token on every request (HTTP 403 otherwise).
@@ -96,7 +101,7 @@ _DATA_SERVICE = {
 _FILES_SERVICE = {
     "key": FILES_HOST,
     "entry": {
-        "name": "SEC EDGAR (files)",
+        "name": "SEC EDGAR (files & archives)",
         "load_credentials": load_sec_edgar_credentials,
         "inject_auth": inject_no_auth,
         "default_headers": {
@@ -105,6 +110,25 @@ _FILES_SERVICE = {
         "allowed_endpoints": [
             r"^/files/company_tickers\.json$",           # ticker -> CIK + company name
             r"^/files/company_tickers_exchange\.json$",  # same, with exchange info
+            # Filing documents, exhibits, and filing-directory manifests (index.json).
+            # Numeric CIK segment (unpadded, e.g. 320193) followed by accession/file
+            # sub-paths (including nested XSLT paths like xslF345X06/form4.xml).
+            r"^/Archives/edgar/data/\d+/.+$",
+        ],
+    },
+}
+
+_SEARCH_SERVICE = {
+    "key": SEARCH_HOST,
+    "entry": {
+        "name": "SEC EDGAR (full-text search)",
+        "load_credentials": load_sec_edgar_credentials,
+        "inject_auth": inject_no_auth,
+        "default_headers": {
+            "User-Agent": SEC_USER_AGENT,
+        },
+        "allowed_endpoints": [
+            r"^/LATEST/search-index$",  # EDGAR full-text search (EFTS)
         ],
     },
 }
@@ -114,18 +138,18 @@ def get_plugin() -> QuestPlugin:
     return QuestPlugin(
         id="sec_edgar",
         label="SEC EDGAR",
-        services=(_DATA_SERVICE, _FILES_SERVICE),
+        services=(_DATA_SERVICE, _FILES_SERVICE, _SEARCH_SERVICE),
         system_skills=(
             SystemSkill(
                 id="system:sec_edgar",
                 name="SEC EDGAR",
                 description=(
-                    "Read SEC EDGAR company submissions and XBRL financial "
-                    "facts via authed_get (no auth)."
+                    "Read SEC EDGAR submissions, filing documents/exhibits, "
+                    "XBRL facts, and full-text search via authed_get (no auth)."
                 ),
                 when_to_load=(
-                    "Load when the user asks about SEC filings, 10-K/10-Q, "
-                    "company financials, or EDGAR data."
+                    "Load when the user asks about SEC filings, 10-K/10-Q/8-K/13F/13G, "
+                    "filing documents or exhibits, company financials, or EDGAR search/data."
                 ),
                 # Ungated: the API needs no connection, so there is no
                 # connected_services key to gate on.

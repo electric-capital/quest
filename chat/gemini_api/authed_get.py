@@ -497,7 +497,7 @@ _SERVICE_REGISTRY: dict[str, dict[str, Any]] = {
     },
     # The GitHub entry ("api.github.com") is plugin-registered
     # (plugins/github) via register_service(), as are the SEC EDGAR entries
-    # ("data.sec.gov" + "www.sec.gov", plugins/sec_edgar).
+    # ("data.sec.gov", "www.sec.gov", "efts.sec.gov", plugins/sec_edgar).
     # Federal Register API: free, public, UNAUTHENTICATED US government API.
     # Path-scoped to /api/v1 so authed_get cannot proxy arbitrary
     # www.federalregister.gov (human website) URLs. No-auth service: the loader

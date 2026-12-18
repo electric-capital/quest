@@ -3,7 +3,7 @@
 The plugin wraps a free, public API, so it declares no admin card and no
 per-user connection. This suite pins what follows from that:
 
-* The manifest validates and carries exactly the two service entries and
+* The manifest validates and carries exactly the three service entries and
   the one ungated (``requires=None``) ``system:sec_edgar`` skill -- no
   tools, action requests, credential schema or user connection.
 * The skill is visible and loadable with NOTHING connected (there is no
@@ -46,7 +46,11 @@ class TestManifest:
         assert plugin.user_connection is None
         assert plugin.tools == ()
         assert plugin.action_request_handlers == ()
-        assert {s["key"] for s in plugin.services} == {"data.sec.gov", "www.sec.gov"}
+        assert {s["key"] for s in plugin.services} == {
+            "data.sec.gov",
+            "www.sec.gov",
+            "efts.sec.gov",
+        }
         assert [s.id for s in plugin.system_skills] == ["system:sec_edgar"]
         assert plugins_mod.plugin_is_connectionless(plugin)
 
@@ -74,6 +78,8 @@ class TestSkill:
         assert "error" not in entry
         assert entry["content"] == (_PLUGIN_DIR / "instructions.md").read_text()
         assert "CIK0000320193" in entry["content"]
+        assert "Archives/edgar/data" in entry["content"]
+        assert "efts.sec.gov/LATEST/search-index" in entry["content"]
 
     def test_skill_absent_while_plugin_is_not_loaded(self):
         assert "system:sec_edgar" not in CATALOG
