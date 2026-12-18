@@ -226,6 +226,8 @@ def _stub_injector(monkeypatch, key: str) -> None:
         headers["Authorization"] = "Bearer test"
 
     monkeypatch.setitem(_SERVICE_REGISTRY[key], "inject_auth", inject)
+    if "is_enabled" in _SERVICE_REGISTRY[key]:
+        monkeypatch.setitem(_SERVICE_REGISTRY[key], "is_enabled", lambda: True)
 
 
 # ---------------------------------------------------------------------------

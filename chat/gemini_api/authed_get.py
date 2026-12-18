@@ -624,6 +624,10 @@ def register_service(
                 f"authed_get service {key!r} sets 'accepts_connection' but its "
                 "'load_credentials' does not accept a 'connection' keyword"
             )
+    if "is_enabled" in entry and not callable(entry["is_enabled"]):
+        raise ValueError(
+            f"authed_get service {key!r} 'is_enabled' must be callable"
+        )
     if owner is not None:
         entry["owner"] = owner
     _compile_service_patterns(entry)
@@ -1055,11 +1059,25 @@ async def _make_authed_request(
         supported = [
             f"  - {info['name']}: https://{host}/..."
             for host, info in _SERVICE_REGISTRY.items()
+            if info.get("is_enabled") is None or info["is_enabled"]()
         ]
         return json.dumps({
             "error": (
                 f"Unknown service host: '{hostname}'. "
                 "Supported services:\n" + "\n".join(supported)
+            )
+        })
+
+    # --- Runtime enablement gate -------------------------------------------
+    # Optional service entries (e.g. a plugin-setting-gated host) can declare
+    # an ``is_enabled`` predicate checked before any header/endpoint/network
+    # work so flipping an admin toggle takes effect immediately.
+    is_enabled = service.get("is_enabled")
+    if is_enabled is not None and not is_enabled():
+        return json.dumps({
+            "error": service.get(
+                "disabled_error",
+                f"{service['name']} is currently disabled.",
             )
         })
 

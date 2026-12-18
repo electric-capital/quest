@@ -43,12 +43,14 @@ from chat.gemini_api.authed_get import (
     _SERVICE_REGISTRY,
     _find_service,
     _make_authed_request,
+    register_service,
 )
 from plugins.sec_edgar.manifest import (
     DATA_HOST,
     FILES_HOST,
     SEARCH_HOST,
     inject_no_auth,
+    is_full_text_search_enabled,
     load_sec_edgar_credentials,
 )
 from tests.authed_get_support import mock_httpx_client
@@ -255,6 +257,20 @@ class TestSecEdgarSearchRegistryEntry:
         assert "path_prefix" not in entry
         assert entry["load_credentials"] is load_sec_edgar_credentials
         assert entry["inject_auth"] is inject_no_auth
+        assert entry["is_enabled"] is is_full_text_search_enabled
+        assert entry.get("disabled_error")
+
+    def test_register_service_rejects_non_callable_is_enabled(self):
+        with pytest.raises(ValueError, match="is_enabled"):
+            register_service(
+                "example-invalid.test",
+                {
+                    "name": "Invalid",
+                    "load_credentials": load_sec_edgar_credentials,
+                    "inject_auth": inject_no_auth,
+                    "is_enabled": True,
+                },
+            )
 
     def test_entry_is_no_auth(self):
         entry = _SERVICE_REGISTRY[_SEC_SEARCH_KEY]
@@ -475,15 +491,52 @@ class TestMakeAuthedRequestSecEdgar:
         assert "error" in parsed
         assert calls == []
 
-    def test_efts_search_request_injects_no_auth_but_has_user_agent(self):
-        """EFTS full-text search forwards query parameters, no auth, with a UA."""
+    def test_efts_disabled_by_default_without_http_call(self):
+        """efts.sec.gov is disabled by default until an admin enables the setting."""
+        calls: list = []
+        for stored in (None, {"full_text_search_enabled": False}):
+            with (
+                patch("config.service_credentials.read_service_credentials", return_value=stored),
+                mock_httpx_client(calls),
+            ):
+                result = _run(_make_authed_request(
+                    "https://efts.sec.gov/LATEST/search-index?q=apple",
+                ))
+            parsed = json.loads(result)
+            assert "error" in parsed
+            assert "disabled" in parsed["error"].lower()
+            assert "Service Credentials" in parsed["error"]
+        assert calls == []
+
+    def test_efts_hidden_from_supported_services_error_when_disabled(self):
+        """An unknown-host error omits disabled hosts from its supported list."""
+        calls: list = []
+        with (
+            patch("config.service_credentials.read_service_credentials", return_value=None),
+            mock_httpx_client(calls),
+        ):
+            result = _run(_make_authed_request("https://unknown.example.com/foo"))
+        parsed = json.loads(result)
+        assert "data.sec.gov" in parsed["error"]
+        assert "www.sec.gov" in parsed["error"]
+        assert "efts.sec.gov" not in parsed["error"]
+        assert calls == []
+
+    def test_efts_search_request_injects_no_auth_but_has_user_agent_when_enabled(self):
+        """When enabled, EFTS full-text search forwards query parameters, no auth, with a UA."""
         calls: list = []
         body = {"hits": {"total": {"value": 1}, "hits": []}}
         target_url = (
             "https://efts.sec.gov/LATEST/search-index"
             "?q=%22tender+offer%22&forms=SC+13G"
         )
-        with mock_httpx_client(calls, body=body):
+        with (
+            patch(
+                "config.service_credentials.read_service_credentials",
+                return_value={"full_text_search_enabled": True},
+            ),
+            mock_httpx_client(calls, body=body),
+        ):
             result = _run(_make_authed_request(target_url))
         parsed = json.loads(result)
         assert parsed == body
@@ -496,7 +549,13 @@ class TestMakeAuthedRequestSecEdgar:
 
     def test_efts_disallowed_path_denied_without_http_call(self):
         calls: list = []
-        with mock_httpx_client(calls):
+        with (
+            patch(
+                "config.service_credentials.read_service_credentials",
+                return_value={"full_text_search_enabled": True},
+            ),
+            mock_httpx_client(calls),
+        ):
             result = _run(_make_authed_request(
                 "https://efts.sec.gov/LATEST/other-endpoint",
             ))
@@ -508,7 +567,13 @@ class TestMakeAuthedRequestSecEdgar:
     def test_post_rejected_for_all_sec_hosts(self):
         calls: list = []
         post_calls: list = []
-        with mock_httpx_client(calls, post_calls):
+        with (
+            patch(
+                "config.service_credentials.read_service_credentials",
+                return_value={"full_text_search_enabled": True},
+            ),
+            mock_httpx_client(calls, post_calls),
+        ):
             for url in (
                 "https://data.sec.gov/submissions/CIK0000320193.json",
                 "https://www.sec.gov/Archives/edgar/data/320193/000032019325000079/index.json",
@@ -522,7 +587,13 @@ class TestMakeAuthedRequestSecEdgar:
 
     def test_multiple_allowed_paths_each_make_one_call(self):
         calls: list = []
-        with mock_httpx_client(calls, body={"ok": True}):
+        with (
+            patch(
+                "config.service_credentials.read_service_credentials",
+                return_value={"full_text_search_enabled": True},
+            ),
+            mock_httpx_client(calls, body={"ok": True}),
+        ):
             _run(_make_authed_request(
                 "https://data.sec.gov/submissions/CIK0000320193.json",
             ))

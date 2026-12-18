@@ -2,20 +2,21 @@
 
 ## Overview
 
-Read-only access to US Securities and Exchange Commission EDGAR data -- company submission/filing history, filing documents and exhibits, XBRL financial facts, and full-text search -- packaged as the in-tree `plugins/sec_edgar` plugin (plugin id `sec_edgar`; see [Plugins](../../../docs/architecture/plugins.md)).
+Read-only access to US Securities and Exchange Commission EDGAR data -- company submission/filing history, filing documents and exhibits, XBRL financial facts, and optional full-text search -- packaged as the in-tree `plugins/sec_edgar` plugin (plugin id `sec_edgar`; see [Plugins](../../../docs/architecture/plugins.md)).
 
-The plugin contributes no tools and no action requests. Every read is a plain GET the model composes through `authed_get` against three plugin-registered service entries, guided by the `system:sec_edgar` skill: structured submissions and XBRL data on `https://data.sec.gov/...`, the two static ticker→CIK map files and filing archives on `https://www.sec.gov/...`, and EDGAR full-text search on `https://efts.sec.gov/...`.
+The plugin contributes no tools and no action requests. Every read is a plain GET the model composes through `authed_get` against three plugin-registered service entries, guided by the `system:sec_edgar` skill: structured submissions and XBRL data on `https://data.sec.gov/...`, the two static ticker→CIK map files and filing archives on `https://www.sec.gov/...`, and optional EDGAR full-text search on `https://efts.sec.gov/...`.
 
-The SEC EDGAR API is free, public, and requires **no authentication**, so the plugin is the **credential-free** shape: nothing to configure server-side (no `credential_schema`, so no admin card) and nothing to connect per user (no `user_connection`, so no Data Connections row). It is modelled closely on the core [Federal Register API](../../../docs/api/federal-register-api.md) no-auth entry, moved behind the plugin contract.
+The SEC EDGAR API is free, public, and requires **no authentication** and no per-user connection (`user_connection=None`, so no Data Connections row). The plugin declares a single optional boolean admin setting (`full_text_search_enabled`, OFF by default) via `credential_schema` in Settings > Service Credentials (`data/service_credentials/sec_edgar.json`): turning it on enables `efts.sec.gov` and appends the EFTS guidance to `system:sec_edgar`. Submissions, XBRL data, ticker maps, and filing archives are always enabled regardless of that setting.
 
 ## Key Files
 
 | File | Description |
 |------|-------------|
-| `plugins/sec_edgar/manifest.py` | The manifest: the `data.sec.gov`, `www.sec.gov`, and `efts.sec.gov` service entries (plain hostname keys, `allowed_endpoints` regexes, SEC `User-Agent` `default_headers`), the no-auth `load_sec_edgar_credentials()` / `inject_no_auth()` pair, and the ungated `system:sec_edgar` skill |
-| `plugins/sec_edgar/instructions.md` | `system:sec_edgar` skill content: host overview, CIK formatting rules, ticker→CIK lookup, `data.sec.gov` paths, `/Archives/edgar/data/` document/exhibit access, EFTS search parameters and hit-to-archive mapping, `output_file` guidance, rate limit, and example tool calls |
-| `plugins/sec_edgar/tests/` | Allow-list and request tests (`test_sec_edgar_services.py`), manifest shape, skill visibility, and the `/me` aggregate (`test_sec_edgar_manifest.py`) |
-| `config/plugins.py` | `plugin_is_connectionless()` / `connectionless_plugin_ids()`: the loader-side notion of a plugin with nothing to connect, consumed by `GET /me` (see below) |
+| `plugins/sec_edgar/manifest.py` | The manifest: `full_text_search_enabled` admin `CredentialField`, the `data.sec.gov`, `www.sec.gov`, and gated `efts.sec.gov` service entries (plain hostname keys, `allowed_endpoints` regexes, SEC `User-Agent` `default_headers`), the no-auth `load_sec_edgar_credentials()` / `inject_no_auth()` pair, and the ungated `system:sec_edgar` skill |
+| `plugins/sec_edgar/instructions.md` | Always-on `system:sec_edgar` skill content: `data.sec.gov` and `www.sec.gov` host overview, CIK formatting rules, ticker→CIK lookup, `/Archives/edgar/data/` document/exhibit access, `output_file` guidance, rate limit, and example tool calls |
+| `plugins/sec_edgar/instructions_efts.md` | Optional EFTS full-text search section dynamically appended to `system:sec_edgar` when `full_text_search_enabled` is turned on |
+| `plugins/sec_edgar/tests/` | Allow-list, gating, and request tests (`test_sec_edgar_services.py`), manifest shape, admin setting, skill visibility, and the `/me` aggregate (`test_sec_edgar_manifest.py`) |
+| `config/plugins.py` | `plugin_is_connectionless()` / `connectionless_plugin_ids()`: the loader-side notion of a plugin with no per-user `user_connection`, consumed by `GET /me` (see below) |
 
 ## No Authentication
 
@@ -31,21 +32,23 @@ See [Authenticated External API Requests](../../../docs/architecture/gemini-api.
 
 ## Connected-Services Gate
 
-A plugin normally contributes a `connected_services` key that gates its skills (`SystemSkill.requires`) and tools (`PluginTool.requires_service`) on the server being configured AND the user being connected. With neither a credential schema nor a user connection, `get_user_connected_services()` reports `sec_edgar` as **always true**, and the skill does not rely on it anyway: it is registered with `requires=None`, so it is visible and loadable for every user regardless of connection state, exactly as the core `system:federal_register` skill is.
+The plugin exposes a single boolean admin setting (`full_text_search_enabled`, OFF by default) through `credential_schema` (Settings > Service Credentials > SEC EDGAR, stored in `data/service_credentials/sec_edgar.json`). Flipping it takes effect immediately without a server restart:
 
-The one place an always-true key would mislead is `GET /me`'s `has_any_service_connected`, which the frontend uses for the first-run "nothing connected yet, open Settings" nudge. `chat/routes/user.py` therefore skips the ids returned by `config.plugins.connectionless_plugin_ids()` (loaded plugins with neither a `credential_schema` nor a `user_connection`) alongside the capability pseudo-keys, so a fresh user still sees the nudge with the plugin loaded.
+- **`efts.sec.gov` runtime gate:** the `efts.sec.gov` entry registers `is_enabled=is_full_text_search_enabled` in `chat/gemini_api/authed_get.py`. While off, `_make_authed_request()` rejects requests to `efts.sec.gov` before any network I/O and omits the host from unknown-host error lists.
+- **Dynamic skill content:** `_sec_edgar_skill_content()` always returns `plugins/sec_edgar/instructions.md` and appends `plugins/sec_edgar/instructions_efts.md` only when `is_full_text_search_enabled()` is true. The skill itself stays ungated (`requires=None`) so submissions, XBRL, and filing archives are always visible and loadable for every user.
+- **First-run Settings nudge (`GET /me`):** because `user_connection` is `None`, `config.plugins.plugin_is_connectionless()` returns true for `sec_edgar`. `chat/routes/user.py` skips `connectionless_plugin_ids()` when computing `has_any_service_connected`, so enabling the admin setting never suppresses a fresh user's "nothing connected yet, open Settings" nudge.
 
 ## Service Entries (via `authed_get`)
 
-SEC EDGAR reads use `authed_get` with the full API URL. The three entries in `plugins/sec_edgar/manifest.py` gate access via `allowed_endpoints` regex validation -- requests to non-matching paths are rejected. See that file for the exact pattern lists and `plugins/sec_edgar/instructions.md` for the LLM-facing documentation (host paths, CIK formats, parallel-arrays layout, archive exhibit discovery, EFTS search parameters, and example invocations). None of the entries defines `allowed_post_endpoints`, so `authed_post` rejects every POST to all three hosts.
+SEC EDGAR reads use `authed_get` with the full API URL. The three entries in `plugins/sec_edgar/manifest.py` gate access via `allowed_endpoints` regex validation -- requests to non-matching paths are rejected. See that file for the exact pattern lists and `plugins/sec_edgar/instructions.md` (plus `plugins/sec_edgar/instructions_efts.md` when enabled) for the LLM-facing documentation. None of the entries defines `allowed_post_endpoints`, so `authed_post` rejects every POST to all three hosts.
 
 ### Hosts and Path Gating
 
 All three entries use a **plain hostname key with no `path_prefix`**. Unlike Federal Register (whose entire JSON surface lives under `/api/v1`), `data.sec.gov` and `www.sec.gov` each serve multiple distinct path roots, so path scoping is done entirely by the `allowed_endpoints` regexes rather than a prefix:
 
-- **`data.sec.gov`** (submission + XBRL data): allow-lists entity submissions, submission spillover files, `companyconcept`, `companyfacts`, and `frames` JSON paths, pinning the CIK segment to `CIK` plus exactly 10 zero-padded digits (`CIK0000320193`).
-- **`www.sec.gov`** (ticker→CIK maps + filing archives): allow-lists the two static ticker→CIK map files under `/files/` plus filing documents, exhibits, and directory manifests under `/Archives/edgar/data/<cik>/...` (with a numeric CIK segment, e.g. `320193`, covering accession directories, primary documents, exhibits, `index.json`, and nested XSLT paths). The rest of `www.sec.gov` (the human-facing site, `/cgi-bin/browse-edgar`, `/ix`, other `/files/` files, and sibling `/Archives/edgar/` index trees) is not proxied.
-- **`efts.sec.gov`** (full-text search): restricted to `/LATEST/search-index` (query parameters carry the search terms, form filters, date ranges, CIK filters, and pagination).
+- **`data.sec.gov`** (submission + XBRL data, always enabled): allow-lists entity submissions, submission spillover files, `companyconcept`, `companyfacts`, and `frames` JSON paths, pinning the CIK segment to `CIK` plus exactly 10 zero-padded digits (`CIK0000320193`).
+- **`www.sec.gov`** (ticker→CIK maps + filing archives, always enabled): allow-lists the two static ticker→CIK map files under `/files/` plus filing documents, exhibits, and directory manifests under `/Archives/edgar/data/<cik>/...` (with a numeric CIK segment, e.g. `320193`, covering accession directories, primary documents, exhibits, `index.json`, and nested XSLT paths). The rest of `www.sec.gov` (the human-facing site, `/cgi-bin/browse-edgar`, `/ix`, other `/files/` files, and sibling `/Archives/edgar/` index trees) is not proxied.
+- **`efts.sec.gov`** (full-text search, disabled by default): restricted to `/LATEST/search-index` and gated at request time by `is_full_text_search_enabled()`.
 
 ### Ticker → CIK Resolution and CIK Formatting
 
@@ -59,33 +62,37 @@ Filing documents (HTML/XML/TXT), `companyfacts`, busy-filer `submissions`, the t
 
 ## Skill
 
-`system:sec_edgar` (`plugins/sec_edgar/instructions.md`), ungated: registered through the plugin's `system_skills` with `requires=None`, so it is enumerated in the always-on system-skill bullet list for every user and loaded on demand via `load_skills(skill_ids=["system:sec_edgar"])`. See [Skill Library Architecture -- System Skills](../../../docs/architecture/skill-library.md#system-skills). The core `authed_get` tool description and the system prompt name SEC EDGAR only as an example of a plugin-registered host; the endpoint detail lives in the skill.
+`system:sec_edgar` (`plugins/sec_edgar/instructions.md`, plus `plugins/sec_edgar/instructions_efts.md` when full-text search is enabled), ungated: registered through the plugin's `system_skills` with `requires=None`, so it is enumerated in the always-on system-skill bullet list for every user and loaded on demand via `load_skills(skill_ids=["system:sec_edgar"])`. See [Skill Library Architecture -- System Skills](../../../docs/architecture/skill-library.md#system-skills). The core `authed_get` tool description and the system prompt name SEC EDGAR only as an example of a plugin-registered host; the endpoint detail lives in the skill.
 
 ## Constraints
 
 - **Read-only:** only the GET paths on the `allowed_endpoints` lists are reachable; there is no POST allow-list and there are no SEC EDGAR write operations.
-- **Path-gated by regex:** only the allow-listed `data.sec.gov` paths, the two `www.sec.gov` map files plus `/Archives/edgar/data/<cik>/...`, and `efts.sec.gov/LATEST/search-index` are proxied; all other paths on all three hosts are rejected.
-- **No authentication:** no credentials, connection, admin card, or Settings entry; the skill is always available.
+- **Path-gated by regex:** only the allow-listed `data.sec.gov` paths, the two `www.sec.gov` map files plus `/Archives/edgar/data/<cik>/...`, and (when enabled) `efts.sec.gov/LATEST/search-index` are proxied; all other paths on all three hosts are rejected.
+- **Full-text search opt-in:** `efts.sec.gov` is disabled by default and requires an admin to enable `full_text_search_enabled` in Settings > Service Credentials > SEC EDGAR.
+- **No per-user authentication:** no per-user connection or Data Connections entry; core submissions, XBRL, and filing archive reads are always available.
 - **`User-Agent` required:** SEC returns HTTP 403 without a descriptive `User-Agent`; the server injects `SEC_USER_AGENT` via `default_headers` on all three entries.
 - **CIK format:** `CIK` + 10-digit zero-padded on `data.sec.gov` (`CIK0000320193`, not `CIK320193`), unpadded numeric under `/Archives/edgar/data/<cik>/...`.
 - **Size gate:** responses over the ~3 KB `authed_get` size gate (notably filing documents, `companyfacts`, busy-filer `submissions`, ticker maps, and EFTS results) must be written to the hidden `.responses/` workspace subdirectory with `output_file`; EDGAR has no `fields[]`-style trimmer.
 - **Rate limit:** SEC's fair-access policy caps usage at 10 requests/second. This is documented in the skill but **not enforced** in code.
 - **Not in public projects:** plugin services are blocked there like every other plugin surface (`authed_get` is not in the public tool tier at all).
-- **Removable:** deleting (or not shipping) the plugin directory removes all three hosts and the skill; nothing in core references them.
+- **Removable:** deleting (or not shipping) the plugin directory removes all three hosts, the admin setting card, and the skill; nothing in core references them.
 
 ## Design Decisions
 
-**Why a plugin for a credential-free API?**
-The integration is three registry entries and a skill -- exactly what the plugin manifest's `services` + `system_skills` fields carry. Packaging it keeps the core `_SERVICE_REGISTRY` and skill catalog free of integration-specific entries, lets a deployment drop the integration by removing a directory, and gives the suite an in-tree example of the credential-free shape (the Tailscale plugin already proved the services-only shape with a per-user key).
+**Why a plugin for a public API with one optional admin setting?**
+The integration is three registry entries, a skill, and a single boolean `credential_schema` toggle -- all carried by the plugin manifest. Packaging it keeps the core `_SERVICE_REGISTRY` and skill catalog free of integration-specific entries and lets a deployment drop the integration by removing a directory.
+
+**Why gate `efts.sec.gov` via `credential_schema` and `is_enabled` instead of a core feature gate?**
+Plugin settings belong in the plugin's own `credential_schema` (rendered generically in Settings > Service Credentials) so core `config/feature_gates.py` never names a plugin. An `is_enabled` predicate on the `authed_get` service entry lets the admin switch take effect at request time without restarting the server or unloading the always-on `data.sec.gov` and `www.sec.gov` entries.
 
 **Why no `connected_services` gate on the skill?**
-There is no connection state to gate on, so `requires="sec_edgar"` would merely pin the skill to a key that is always true. `requires=None` states the intent directly and matches the core Federal Register skill; the key still exists (always true) so `PluginTool.requires_service`-style gating would also work if the plugin ever grew tools.
+Submissions, XBRL data, and filing archives require no setup, so `system:sec_edgar` stays ungated (`requires=None`) and dynamically appends `instructions_efts.md` only when `full_text_search_enabled` is on.
 
-**Why does `GET /me` skip connectionless plugins?**
-`has_any_service_connected` drives the frontend's first-run nudge to open Settings. Counting an always-true key would silence it for every user of every deployment. The skip is keyed on the manifest shape (`plugin_is_connectionless()`: no credential schema and no user connection) rather than on the plugin id, so any future credential-free plugin behaves the same way.
+**Why does `GET /me` skip plugins with `user_connection is None`?**
+`has_any_service_connected` drives the frontend's first-run nudge to open Settings. A plugin with no per-user `user_connection` -- even one with an optional admin settings card -- has nothing for an end user to connect, so `plugin_is_connectionless()` checks `user_connection is None`.
 
 **Why `authed_get` instead of proxy endpoints or tools?**
-SEC EDGAR reads are standard public API GET requests. Using `authed_get` avoids dedicated proxy endpoints, reuses the shared `allowed_endpoints` path gating and large-response protection (`output_file` streams HTML/XML/JSON bodies straight to disk), and aligns SEC EDGAR with the same pattern used by Google services, Airtable, GitHub, Tailscale, and Federal Register.
+SEC EDGAR reads are standard public API GET requests. Using `authed_get` avoids dedicated proxy endpoints, reuses the shared `allowed_endpoints` path gating, runtime `is_enabled` gating, and large-response protection (`output_file` streams HTML/XML/JSON bodies straight to disk), and aligns SEC EDGAR with the same pattern used by Google services, Airtable, GitHub, Tailscale, and Federal Register.
 
 **Why a no-auth service instead of skipping credential handling?**
 `_make_authed_request()` always loads credentials and invokes `inject_auth`. Rather than branch the shared code path for an unauthenticated host, the service supplies a `None`-returning loader and a no-op injector and leaves `requires_user` unset, so the generic flow runs unchanged and the `None` credential never trips the missing-credentials guard.
