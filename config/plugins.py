@@ -165,20 +165,17 @@ def plugin_server_available(plugin: QuestPlugin) -> bool:
 
 
 def plugin_is_connectionless(plugin: QuestPlugin) -> bool:
-    """Whether a plugin has nothing to connect, server-side or per-user.
+    """Whether a plugin has no per-user connection (no Data Connections row).
 
-    A plugin that declares neither a ``credential_schema`` (no admin card)
-    nor a ``user_connection`` (no Data Connections row) wraps a free,
-    public upstream -- the in-tree SEC EDGAR plugin -- and is reachable by
-    every user of every deployment. Its ``connected_services`` key is
-    therefore always true, which must not read as the user having
-    connected something: GET /me's ``has_any_service_connected`` (the
-    first-run "open Settings" nudge) skips these ids like the capability
-    pseudo-keys. Such a plugin's skills are normally ungated
-    (``requires=None``), its tools unadvertised-gated (no
-    ``requires_service``).
+    A plugin with ``user_connection is None`` wraps a public or server-level
+    upstream -- e.g. the in-tree SEC EDGAR and vulnerability plugins -- with
+    nothing for individual users to connect in Data Connections. Its
+    ``connected_services`` key therefore reflects only server availability
+    (not a user connection) and must not read as the user having connected
+    something: GET /me's ``has_any_service_connected`` (the first-run "open
+    Settings" nudge) skips these ids like the capability pseudo-keys.
     """
-    return not plugin.credential_schema and plugin.user_connection is None
+    return plugin.user_connection is None
 
 
 def connectionless_plugin_ids() -> frozenset[str]:
