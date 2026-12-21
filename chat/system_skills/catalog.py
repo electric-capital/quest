@@ -2171,7 +2171,7 @@ captured out of order and on several copies of the page at once, so:
   <p class="rise">First reply time, 2026</p>
 </section>
 <section class="scene" data-start="4" data-end="10">
-  <h1><span id="n">0</span>% faster</h1>
+  <h1 class="rise"><span id="n">0</span>% faster</h1>
   <div class="bar" id="bar"></div>
 </section>
 <script>
@@ -2179,16 +2179,17 @@ const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const ease = x => 1 - Math.pow(1 - clamp(x), 3);          // ease-out cubic
 const at = (t, from, len) => ease((t - from) / len);      // 0..1 from `from`
 const scenes = [...document.querySelectorAll('.scene')].map((el, i, all) => ({{
-  el, start: +el.dataset.start, end: +el.dataset.end, last: i === all.length - 1,
+  el, start: +el.dataset.start, end: +el.dataset.end,
+  first: i === 0, last: i === all.length - 1,
 }}));
 window.renderFrame = t => {{
   for (const s of scenes) {{
     const u = t - s.start;                                  // time in the scene
-    const fadeIn = clamp(u / 0.4);
+    const fadeIn = s.first ? 1 : clamp(u / 0.4);            // frame 0 is not blank
     const fadeOut = s.last ? 1 : clamp((s.end - t) / 0.4);
     s.el.style.opacity = Math.min(fadeIn, fadeOut);         // 0 outside the scene
     s.el.querySelectorAll('.rise').forEach((el, i) => {{
-      const k = at(u, 0.2 + i * 0.2, 0.7);
+      const k = s.first ? 1 : at(u, 0.2 + i * 0.2, 0.7);
       el.style.opacity = k;
       el.style.transform = `translateY(${{(1 - k) * 6}}vh)`;
     }});
@@ -2200,7 +2201,9 @@ window.renderFrame = t => {{
 </script></body></html>
 ```
 
-Its `duration` is 10. For random-looking detail use a seeded generator; for
+Its `duration` is 10. The opening scene is complete at `t = 0`: players and
+chat apps often show frame 0 as the thumbnail, so never open on a blank or
+half-faded frame. For random-looking detail use a seeded generator; for
 canvas, clear and redraw everything from `t`.
 
 ### Design

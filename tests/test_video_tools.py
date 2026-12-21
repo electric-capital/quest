@@ -5,6 +5,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +30,13 @@ EMAIL = "ada@example.com"
 
 def _run(coro):
     return asyncio.run(coro)
+
+
+def _dispatch(tool, arguments):
+    return _run(_dispatch_tool_call(
+        None, FakeProvider(), {"id": 7, "email": EMAIL}, "conv-1", "UTC", "tool_call",
+        {"tool_name": tool, "arguments": arguments}, model="claude-x",
+    ))
 
 
 class FakeProvider:
@@ -226,7 +238,42 @@ class TestPreview:
         assert (ws.root / "logo.png").read_bytes() == b"logo"
         for _ in range(2):
             assert _render(mode="preview", output="sheet.png")[0]["status"] == "done"
-            assert _render(mode="preview")[0]["status"] == "done"
+            assert _render(mode="preview")[0]["output"] == "videos/intro-preview.png"
+
+    def test_an_uploaded_file_with_a_preview_name_is_kept(self, ws):
+        uploads = [ws.root / "videos" / n for n in ("intro-preview.png", "intro-preview-2.png")]
+        for upload in uploads:
+            upload.write_bytes(b"mine")
+        # The default name moves on to a free one, and then stays there.
+        for _ in range(2):
+            assert _render(mode="preview")[0]["output"] == "videos/intro-preview-3.png"
+        body, _ = _render(mode="preview", output="videos/intro-preview.png")
+        assert body["error"] == "output_exists"
+        assert [u.read_bytes() for u in uploads] == [b"mine"] * 2
+
+    def test_cancel_during_the_read_leaves_no_temporary_file(self, ws, tmp_path, monkeypatch):
+        import chat.file_storage as file_storage
+        temp = tmp_path / "temp"
+        temp.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(temp))
+        reading, release = threading.Event(), threading.Event()
+
+        def slow_read(root, path):
+            reading.set()
+            release.wait(10)
+            return PNG, "x.png"
+        monkeypatch.setattr(file_storage, "read_file_bytes", slow_read)
+
+        async def body():
+            call = asyncio.create_task(handlers.handle_video_render(
+                _ctx(), {"path": "videos/intro/index.html", "duration": 2, "mode": "preview"}))
+            assert await asyncio.to_thread(reading.wait, 10)
+            call.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await call
+            release.set()
+        _run(body())  # joins the reading thread
+        assert list(temp.iterdir()) == []
 
 
 class TestPaths:
@@ -262,6 +309,19 @@ class TestPaths:
         assert _render(path="link/x.html")[0]["error"] == "invalid_path"
         assert _render(output="link/x.mp4")[0]["error"] == "invalid_path"
 
+    @pytest.mark.parametrize("args", [
+        {"path": "x" * 300 + ".html"}, {"output": "x" * 300 + ".mp4"},
+        {"output": "x" * 300 + "/a.mp4"},
+        # The page exists, but the name derived from it is too long.
+        {"path": "y" * 248 + ".html", "mode": "preview"},
+        {"path": "proj://\ud83d.html"}, {"output": "\ud83d.txt"},
+    ])
+    def test_unusable_names_do_not_leak_the_host_path(self, ws, args):
+        (ws.root / ("y" * 248 + ".html")).write_text("x")
+        text, _ = _dispatch("video_render", {"path": "videos/intro/index.html", "duration": 1, **args})
+        assert json.loads(text)["error"] == "invalid_path"
+        assert str(ws.root) not in text
+
     @pytest.mark.parametrize("ctx, path, scheme", [
         ({"project_id": "p"}, "proj://a/index.html", "proj://"),
         ({"project_id": "p"}, "/project/a/index.html", "proj://"),
@@ -290,6 +350,25 @@ class TestPaths:
     def test_output_folder_is_created_and_video_replaced(self, ws):
         for _ in range(2):
             assert _render(output="new/dir/x.webm")[0]["status"] == "done"
+
+
+class TestUntrustedText:
+    """The page's text reaches the model through dispatch, whose result log
+    encodes it: a lone surrogate must not cost the whole result."""
+
+    @pytest.mark.parametrize("outcome", [
+        lambda job: vr._done_outcome(job, {"warnings": ["half an emoji \ud83d", "ok"]}),
+        lambda job: vr._error_outcome({"code": "page_\ud83d", "message": "threw \ud83d"}),
+    ])
+    def test_lone_surrogates(self, ws, outcome):
+        async def execute(job):
+            (ws.root / job.spec.output).write_bytes(b"video")
+            return outcome(job)
+        ws.manager.outcome = execute
+        text, _ = _dispatch("video_render", {"path": "videos/intro/index.html", "duration": 1})
+        body = json.loads(text)
+        assert body["job_id"], body
+        assert "half an emoji ?" in text or "threw ?" in text
 
 
 class TestGateAndRunKinds:
@@ -416,6 +495,35 @@ class TestSkill:
 
     def test_gate_closed_is_a_load_error(self):
         assert "Settings > Features" in self._load({})["error"]
+
+
+    @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+    def test_starter_template_first_frame_is_not_blank(self):
+        page = re.search(r"```html\n(.*?)```", self._load(None)["content"], re.S)[1]
+        sections = [
+            {"start": start, "end": end, "rise": body.count('class="rise"')}
+            for start, end, body in re.findall(
+                r'<section class="scene" data-start="(\d+)" data-end="(\d+)">(.*?)</section>', page, re.S)
+        ]
+        script = re.search(r"<script>(.*?)</script>", page, re.S)[1]
+        out = subprocess.run(["node", "-e", f"""
+            const els = {{}}, el = () => ({{style: {{}}}});
+            const scenes = {json.dumps(sections)}.map(s => {{
+              const rise = Array.from({{length: s.rise}}, el);
+              return {{style: {{}}, dataset: s, rise, querySelectorAll: () => rise}};
+            }});
+            globalThis.window = globalThis;
+            globalThis.document = {{querySelectorAll: () => scenes,
+              getElementById: id => els[id] ??= el()}};
+            {{ {script} }}
+            const look = t => {{ window.renderFrame(t); return scenes.map(
+              s => [+s.style.opacity, ...s.rise.map(r => +r.style.opacity)]); }};
+            look(7);
+            console.log(JSON.stringify([look(0), look(7)]));
+        """], capture_output=True, text=True, check=True).stdout
+        at_start, later = json.loads(out)
+        assert len(at_start[0]) > 1 and set(at_start[0]) == {1} and at_start[1][0] == 0
+        assert later[0][0] == 0 and set(later[1]) == {1}
 
 
 class TestTeardown:

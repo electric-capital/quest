@@ -12,9 +12,12 @@ it writes the output file there itself and reports on stdout as JSON lines
 of this server process. Each job is driven by its own task, independent of
 the tool call that started it: a user's Stop ends the waiting call, never the
 render. That task is the only place a job's status becomes final, and it does
-so after the container is gone, so an active job always means "the container
-may be running": capacity and the workspace mount label
-(:meth:`VideoRenderManager.is_active`) both rely on it.
+so once the container has exited or podman has been told to stop and remove
+it. Capacity and the workspace mount label
+(:meth:`VideoRenderManager.is_active`) both rely on it. When podman itself
+fails to do either, the job still ends (a slot held for good would help
+nobody) and the container runs on until podman's own time limit
+(:data:`CONTAINER_TIMEOUT_MARGIN_SECONDS`).
 
 Everything read from the container is untrusted (the page is arbitrary
 HTML): lines and buffers are capped, junk is skipped, and the output file is
@@ -43,6 +46,9 @@ logger = logging.getLogger(__name__)
 
 # Wall-clock limit of one job, container start included.
 VIDEO_JOB_SECONDS = int(os.environ.get("QUEST_VIDEO_JOB_SECONDS", "900"))
+# podman ends the container by itself this long after that limit: the backstop
+# for a container this process could not stop, or did not live to stop.
+CONTAINER_TIMEOUT_MARGIN_SECONDS = 60
 # Renders at the same time per user and per server: each holds up to
 # VIDEO_CONTAINER_MEMORY and VIDEO_CONTAINER_CPUS while it runs.
 VIDEO_MAX_PER_USER = int(os.environ.get("QUEST_VIDEO_MAX_PER_USER", "1"))
@@ -194,6 +200,7 @@ def build_render_podman_cmd(
     cpus = min(VIDEO_CONTAINER_CPUS, os.cpu_count() or 1)
     return cmd + [
         "run", "--rm",
+        f"--timeout={VIDEO_JOB_SECONDS + CONTAINER_TIMEOUT_MARGIN_SECONDS}",
         "--name", name,
         "--label", f"{INSTANCE_LABEL}={instance}",
         "--network=none",
@@ -283,7 +290,12 @@ def _count(value: Any) -> int:
 
 
 def _text(value: Any, limit: int) -> str:
-    return value.strip()[:limit] if isinstance(value, str) else ""
+    """An untrusted string of the stream, capped and encodable: a JSON escape
+    can carry a lone surrogate (half an emoji), which would later fail every
+    consumer that encodes the result."""
+    if not isinstance(value, str):
+        return ""
+    return value.encode("utf-8", "replace").decode("utf-8").strip()[:limit]
 
 
 class _OutputReader:
@@ -405,13 +417,15 @@ def _died_outcome(
             f"{VIDEO_CONTAINER_MEMORY} of memory. Use a smaller width and height, "
             "smaller images, or a simpler page.",
         )
-    if returncode == 125:
+    # podman's and the OCI runtime's own failures (125-127). Their text names
+    # host paths, so it goes to the log only.
+    if returncode in (125, 126, 127):
         if any(s in lowered for s in (
             "no such image", "image not known", "short-name", "pull access denied",
         )):
             detail = f"its container image '{image}' is not built"
         else:
-            detail = f"podman could not start the container: {stderr[-300:] or 'no output'}"
+            detail = "podman could not start the container (the server log has the details)"
         return _failure(
             "renderer_unavailable", f"Video rendering is not available on this server: {detail}.",
         )
@@ -643,10 +657,11 @@ class VideoRenderManager:
                 *cmd, stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
-        except OSError as exc:
+        except OSError:
+            logger.warning("Video render %s: podman did not start", job.id, exc_info=True)
             return _failure(
                 "renderer_unavailable",
-                f"Video rendering is not available on this server: podman did not start ({exc}).",
+                "Video rendering is not available on this server: podman did not start.",
             )
 
         reader = _OutputReader(job)

@@ -200,8 +200,11 @@ def _workspace_shared(conversation_id: str) -> bool:
     category, so on an enforcing host the render would lose access to its
     page and its output half-way through. ``:z`` is the shared label the
     render itself uses, and both containers can work under it. A render that
-    starts while a script runs is harmless: its ``:z`` label stays
-    accessible to the script.
+    starts while a script is already running does not disturb it: the
+    script can still use the ``:z`` label. What remains is a narrow window:
+    podman applies the label while it creates the container, after this
+    check, so a render starting in between can still have its mount
+    relabelled ``:Z`` and fail.
     """
     from chat.video_renders import video_renders
     return video_renders.is_active(conversation_id)

@@ -10,10 +10,10 @@ docs/architecture/video-rendering.md.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import math
-import os
 import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -87,6 +87,10 @@ def _workspace_path(ctx, root: Path, raw: Any, field: str) -> str:
 
     if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
         raise bad("give a path relative to this conversation's workspace.")
+    try:
+        raw.encode("utf-8")
+    except UnicodeEncodeError:
+        raise bad("the name is not valid text.") from None
     path = raw.strip()
     foreign = next((
         scheme for scheme, mount, available in (
@@ -132,6 +136,24 @@ def _default_output(html: str, mode: str) -> str:
     return str(base.with_name(base.name + ending))
 
 
+def _replaceable_preview(ctx, root: Path, output: str) -> bool:
+    """Whether a preview may write *output*: nothing is there, or a preview
+    this process remembers. Any other PNG may be the user's, whatever its name."""
+    return not (root / output).exists() or video_renders.produced(ctx.conversation_id, output)
+
+
+def _free_preview_output(ctx, root: Path, output: str) -> str:
+    """The default preview *output*, or its first replaceable numbered variant
+    (``intro-preview-2.png``)."""
+    if _replaceable_preview(ctx, root, output):
+        return output
+    stem = output.removesuffix(PREVIEW_SUFFIX)
+    return next(
+        name for n in itertools.count(2)
+        if _replaceable_preview(ctx, root, name := f"{stem}-{n}{PREVIEW_SUFFIX}")
+    )
+
+
 def _check_output(ctx, root: Path, output: str, mode: str) -> None:
     """Refuse an output of the wrong type or one that would replace a file
     that is not a render's own, and create its folder."""
@@ -145,15 +167,11 @@ def _check_output(ctx, root: Path, output: str, mode: str) -> None:
     if target.exists():
         if not target.is_file():
             raise VideoRenderError("invalid_path", f"Invalid output: '{output}' is not a file.")
-        # A video is replaced as documented. A PNG may be an asset, so only
-        # an earlier preview is.
-        if (
-            mode == "preview" and not output.endswith(_DEFAULT_PREVIEW_ENDING)
-            and not video_renders.produced(ctx.conversation_id, output)
-        ):
+        # A video is replaced as documented.
+        if mode == "preview" and not _replaceable_preview(ctx, root, output):
             raise VideoRenderError(
                 "output_exists",
-                f"'{output}' exists and is not a preview; choose another output, "
+                f"'{output}' exists and is not a preview made here recently; choose another output, "
                 "or leave it out.",
             )
     try:
@@ -180,10 +198,12 @@ def _prepare(ctx, root: Path, args: dict) -> RenderSpec:
         raise VideoRenderError(
             "file_not_found", f"No page '{html}' in this conversation's workspace.{hint}",
         )
-    output = (
-        _workspace_path(ctx, root, args["output"], "output")
-        if args.get("output") else _default_output(html, mode)
-    )
+    if args.get("output"):
+        output = _workspace_path(ctx, root, args["output"], "output")
+    else:
+        output = _default_output(html, mode)
+        if mode == "preview":
+            output = _free_preview_output(ctx, root, output)
     spec = RenderSpec(
         mode=mode, html=html, output=output,
         width=_number(args, "width", 1920), height=_number(args, "height", 1080),
@@ -195,35 +215,33 @@ def _prepare(ctx, root: Path, args: dict) -> RenderSpec:
     return spec
 
 
-def _read_preview(job: RenderJob, limit: int) -> str | None:
-    """Copy the contact sheet out of the workspace into a temporary file for
-    the provider to upload: ``read_file_bytes`` refuses links and special
-    files, and the copy cannot be swapped before the upload opens it."""
-    from chat.file_storage import read_file_bytes
-
-    data, _ = read_file_bytes(job.workspace_dir, job.spec.output)
-    if not data.startswith(_PNG_MAGIC) or len(data) > limit:
-        return None
-    fd, path = tempfile.mkstemp(suffix=PREVIEW_SUFFIX, prefix="quest-video-preview-")
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-    return path
-
-
 async def _preview_part(ctx, job: RenderJob) -> list:
-    """The contact sheet as an inline part; empty when the model cannot take it."""
+    """The contact sheet as an inline part; empty when the model cannot take it.
+
+    ``read_file_bytes`` refuses links and special files, and the provider
+    uploads a private copy, which cannot be swapped before it is opened. The
+    copy is written here and not in the reading thread: a thread outlives a
+    cancelled call, and would leave its file behind.
+    """
+    from chat.file_storage import read_file_bytes
     from chat.llm.file_limits import get_attach_limit_for_model
 
-    copy = None
     try:
-        limit, _ = get_attach_limit_for_model(ctx.model, "image/png")
-        copy = await asyncio.to_thread(_read_preview, job, limit)
-        if copy is None:
-            return []
-        uploaded = await ctx.provider.upload_file(
-            file_path=copy, mime_type="image/png",
-            display_name=PurePosixPath(job.spec.output).name, model=ctx.model,
+        data, _ = await asyncio.to_thread(
+            read_file_bytes, job.workspace_dir, job.spec.output,
         )
+        limit, _ = get_attach_limit_for_model(ctx.model, "image/png")
+        if not data.startswith(_PNG_MAGIC) or len(data) > limit:
+            return []
+        with tempfile.NamedTemporaryFile(
+            prefix="quest-video-preview-", suffix=PREVIEW_SUFFIX,
+        ) as copy:
+            copy.write(data)
+            copy.flush()
+            uploaded = await ctx.provider.upload_file(
+                file_path=copy.name, mime_type="image/png",
+                display_name=PurePosixPath(job.spec.output).name, model=ctx.model,
+            )
         return [] if uploaded is None else [ctx.provider.make_file_part(uploaded)]
     except Exception:
         logger.warning(
@@ -231,9 +249,6 @@ async def _preview_part(ctx, job: RenderJob) -> list:
             ctx.conversation_id, exc_info=True,
         )
         return []
-    finally:
-        if copy is not None:
-            Path(copy).unlink(missing_ok=True)
 
 
 async def _job_result(ctx, job: RenderJob) -> tuple[str, list]:
@@ -273,8 +288,17 @@ async def handle_video_render(ctx, args: dict) -> tuple[str, list]:
     if refused:
         return refused, []
     try:
-        root = await conversation_workspace_dir(ctx.conversation_id)
-        spec = await asyncio.to_thread(_prepare, ctx, root, args)
+        try:
+            root = await conversation_workspace_dir(ctx.conversation_id)
+            spec = await asyncio.to_thread(_prepare, ctx, root, args)
+        except OSError:
+            # Its text would show the model the host path.
+            logger.info("Unusable video path (conversation=%s)", ctx.conversation_id, exc_info=True)
+            raise VideoRenderError(
+                "invalid_path",
+                "The file system cannot use the path or the output name; a name may be too "
+                "long. Use shorter ones.",
+            ) from None
         job = video_renders.start(
             user_id=ctx.user["id"], conversation_id=ctx.conversation_id,
             project_id=ctx.project_id, spec=spec, workspace_dir=root,

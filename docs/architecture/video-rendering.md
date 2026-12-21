@@ -27,22 +27,23 @@ The script writes the output file itself and reports on stdout, one JSON object 
 
 `VideoRenderManager` drives each job in its own task, so a user's Stop ends the waiting tool call and not the render, and the output is announced (`file_list_changed`) even after the model's run has ended. These invariants hold the rest together:
 
-- **Only the job's task ends a job, and only once its container is gone.** An active job means its container may be running, which is what capacity and the mount label below count on. Cancel, timeout and completion can race freely: the first final event wins, and a job that completes before a cancel lands keeps its result.
+- **Only the job's task ends a job, and only after its container has exited or podman was told to stop and remove it.** Capacity and the mount label below count on that. Cancel, timeout and completion can race freely: the first final event wins, and a job that completes before a cancel lands keeps its result.
 - **Containers are stopped by name.** Killing the `podman` client would leave the container running. The stop is retried because a container still being created cannot be found yet (`_kill()`).
+- **podman enforces a time limit of its own**, a little above the job's (`--timeout`). If podman fails to stop and remove a container, the job ends and its slot is released while the container may still run, and a crashed server stops nothing; this limit bounds both cases.
 - **Jobs belong to a user and a conversation.** Any other lookup reads as not found, and a capacity refusal never names another conversation's files.
 - **Nothing is queued.** A start over the per-user or server cap is refused with what to do instead.
 
-Renders of a conversation are stopped when it is archived, and before its directory is removed when its project, AutoProject or account is deleted (`cancel_conversations()`). Shutdown stops all of them; at startup `remove_stale_containers()` removes the containers a crashed process left, by this instance's label. Finishing an AutoProject run does not stop its render.
+Renders of a conversation are stopped when it is archived, and before its directory is removed when its project, AutoProject or account is deleted (`cancel_conversations()`). Shutdown stops all of them; at startup `remove_stale_containers()` removes, by this instance's label, the containers a crashed process left. Finishing an AutoProject run does not stop its render.
 
 Every limit is a constant in `chat/video_renders.py`, most with a `QUEST_VIDEO_*` environment override.
 
 ### Workspace mount label
 
-On an SELinux host the sandbox mounts a conversation workspace with a private label, which would take the workspace away from a render in progress. While the conversation has an active render, `_workspace_shared()` in `chat/gemini_api/tool_handlers/sandbox.py` makes the sandbox use the shared label, as the render does. See [Script Runner -- Mounts](script-runner.md#mounts).
+On an SELinux host the sandbox mounts a conversation workspace with a private label, which would take the workspace away from a render in progress. While the conversation has an active render, `_workspace_shared()` in `chat/gemini_api/tool_handlers/sandbox.py` makes the sandbox use the shared label, as the render does. The label is chosen just before podman creates the container, so a script and a render starting at the same moment can still collide. See [Script Runner -- Mounts](script-runner.md#mounts).
 
 ## Tools and Gating
 
-`video_render` waits a short while, so previews and short clips come back finished, and otherwise returns a job id for `video_render_status` and `video_render_cancel`. Paths are those of the conversation workspace only; project and AutoProject files are refused with a pointer to `copy_file`. A preview does not replace a PNG that no preview wrote. A finished contact sheet is attached for the model to look at, from a copy read without following links.
+`video_render` waits a short while, so previews and short clips come back finished, and otherwise returns a job id for `video_render_status` and `video_render_cancel`. Paths are those of the conversation workspace only; project and AutoProject files are refused with a pointer to `copy_file`. A preview replaces a PNG only when this process remembers a preview writing it; otherwise the default name gets a number and an explicit one is refused. A finished contact sheet is attached for the model to look at, from a copy read without following links.
 
 - **Gate**: `video_rendering`, off by default, with per-user access. It can be turned on only while podman and the browser image are present. Every handler checks it.
 - **Prompt**: the pseudo-key `VIDEO_SERVICE_KEY` in the connected-services map hides the tools and the skill while the gate is closed, in private, public, sub-agent and AutoProject prompts alike. `system:video` is one of the `PUBLIC_SYSTEM_SKILLS`.

@@ -78,7 +78,9 @@ VIDEO_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
                             "Workspace path of the result: .mp4 or .webm for a "
                             "render, .png for a preview. Default: derived from "
                             "path ('videos/intro/index.html' gives "
-                            "'videos/intro.mp4' or 'videos/intro-preview.png')."
+                            "'videos/intro.mp4' or 'videos/intro-preview.png', "
+                            "numbered when a file that is not a preview has "
+                            "that name)."
                         ),
                     },
                     "duration": {

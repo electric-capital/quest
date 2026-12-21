@@ -136,7 +136,7 @@ class TestArgv:
         spec = _spec(duration=12.5)
         cmd = vr.build_render_podman_cmd("n1", "/ws", "img", "9200", spec)
         assert cmd == [
-            "podman", "--runtime", "crun", "run", "--rm", "--name", "n1",
+            "podman", "--runtime", "crun", "run", "--rm", "--timeout=960", "--name", "n1",
             "--label", "quest.video.instance=9200", "--network=none", "--userns=keep-id",
             "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop=ALL",
             "--security-opt=no-new-privileges", "--security-opt=seccomp=/seccomp.json",
@@ -247,7 +247,8 @@ class TestOutcomes:
 
     @pytest.mark.parametrize("stderr, code, expected, text", [
         ("Error: quest-x: image not known", 125, "renderer_unavailable", "not built"),
-        ("Error: crun: boom", 125, "renderer_unavailable", "crun: boom"),
+        ("Error: statfs /srv/data/ws: boom", 125, "renderer_unavailable", "could not start"),
+        ("Error: crun: open /srv/data/ws: boom", 126, "renderer_unavailable", "could not start"),
         ("python3: can't open file '/opt/quest-video/render.py': [Errno 2] No such file or directory",
          2, "renderer_unavailable", "no video renderer"),
         ("Traceback: kaput", 1, "render_crashed", "kaput"),
@@ -255,6 +256,7 @@ class TestOutcomes:
     def test_died_without_a_final_event(self, env, stderr, code, expected, text):
         job = env.finish(f"sys.stderr.write({stderr!r}); sys.exit({code})")
         assert job.error["code"] == expected and text in job.error["message"]
+        assert "/srv/data" not in job.error["message"]  # no host path for the model
         assert env.log("rm")  # a dead client may have left its container
 
     def test_podman_missing(self, env, monkeypatch):
