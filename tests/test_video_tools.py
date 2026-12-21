@@ -505,7 +505,8 @@ class TestSkill:
             for start, end, body in re.findall(
                 r'<section class="scene" data-start="(\d+)" data-end="(\d+)">(.*?)</section>', page, re.S)
         ]
-        script = re.search(r"<script>(.*?)</script>", page, re.S)[1]
+        script = page.partition("<script>")[2].partition("</script>")[0]
+        assert "renderFrame" in script
         out = subprocess.run(["node", "-e", f"""
             const els = {{}}, el = () => ({{style: {{}}}});
             const scenes = {json.dumps(sections)}.map(s => {{
