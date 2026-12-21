@@ -536,22 +536,23 @@ def browser_availability(use_cache: bool = True) -> tuple[bool, str | None]:
     return result
 
 
-def remove_stale_containers() -> int:
-    """Remove every sidecar container of this server instance (by label)
-    left behind by a previous process. Synchronous; run at boot before
-    any session can start. Returns the number removed."""
+def remove_stale_containers(label: str = INSTANCE_LABEL) -> int:
+    """Remove every container of this server instance carrying *label* (the
+    browser sidecars; chat/video_renders.py passes its own) left behind by a
+    previous process. Synchronous; run at boot before any session can
+    start. Returns the number removed."""
     if shutil.which("podman") is None:
         return 0
     try:
         proc = subprocess.run(
             [
                 "podman", "ps", "-a", "-q",
-                "--filter", f"label={INSTANCE_LABEL}={instance_key()}",
+                "--filter", f"label={label}={instance_key()}",
             ],
             capture_output=True, text=True, timeout=30,
         )
     except (OSError, subprocess.SubprocessError):
-        logger.warning("Could not list stale browser containers", exc_info=True)
+        logger.warning("Could not list stale %s containers", label, exc_info=True)
         return 0
     ids = proc.stdout.split()
     if not ids:
@@ -561,6 +562,6 @@ def remove_stale_containers() -> int:
             ["podman", "rm", "-f", *ids], capture_output=True, text=True, timeout=60,
         )
     except (OSError, subprocess.SubprocessError):
-        logger.warning("Could not remove stale browser containers", exc_info=True)
+        logger.warning("Could not remove stale %s containers", label, exc_info=True)
         return 0
     return len(ids)

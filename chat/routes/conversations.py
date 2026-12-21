@@ -614,6 +614,8 @@ async def archive_conversation_endpoint(
             "Stopping the browser session of archived conversation %s failed",
             conversation_id, exc_info=True,
         )
+    from chat.video_renders import video_renders
+    await video_renders.cancel_conversations([conversation_id])
     return result
 
 

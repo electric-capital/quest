@@ -204,6 +204,22 @@ class TestHandlersMountAndPublish:
             (7, "project", "conv-1", "proj-1"),
         ]
 
+    def test_workspace_label_is_shared_only_during_this_conversations_render(
+        self, stub, handler, public, monkeypatch,
+    ):
+        from chat.video_renders import video_renders
+        rendering = {"conv-1"}
+        monkeypatch.setattr(video_renders, "is_active", lambda cid: cid in rendering)
+        _call(handler, project_id="proj-1", public=public)
+        assert _mounts(stub["argv"]) == [
+            f"{stub['conv_dir']}:/workspace:z",
+            f"{stub['proj_dir']}:/project:z",
+        ]
+        rendering.clear()
+        rendering.add("conv-2")
+        _call(handler, public=public)
+        assert _mounts(stub["argv"]) == [f"{stub['conv_dir']}:/workspace:Z"]
+
     def test_nonzero_exit_still_publishes(self, stub, handler, public):
         # The container ran (and may have written files) -- same as before.
         stub["process"] = _FakeProcess(returncode=1)

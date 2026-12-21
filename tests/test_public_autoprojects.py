@@ -240,6 +240,7 @@ def _block(**overrides) -> str:
 
 def _prompt(**kwargs) -> str:
     kwargs.setdefault("browser_enabled", True)
+    kwargs.setdefault("video_enabled", True)
     return get_public_project_system_prompt(
         user_name="Ada", user_email="ada@example.com", autoproject_context=_block(), **kwargs,
     )
@@ -260,7 +261,7 @@ def test_prompt_is_a_public_runs_and_leaks_nothing_internal():
         "Authorization", "localhost", core_bullet("authed_get"), "curl_proxy", "/project/",
     ):
         assert text not in prompt, text
-    assert set(re.findall(r"`(system:\w+)`", prompt)) == {"system:browser"}
+    assert set(re.findall(r"`(system:\w+)`", prompt)) == {"system:browser", "system:video"}
     assert "proj://" not in prompt
 
 
@@ -303,10 +304,10 @@ def test_prompt_offers_the_run_tools_files_and_targets():
     assert "/autoproject" in prompt and "autoproject://" in prompt
     # The per-run block closes the prompt.
     assert prompt.rstrip().endswith(_block().rstrip())
-    # Without a browser there is no skill, so no load_skills either.
-    no_browser = _prompt(browser_enabled=False)
-    assert "You have seven tools available:" in no_browser
-    assert "load_skills" not in no_browser and "system:" not in no_browser
+    # With both skill gates closed there is no skill, so no load_skills either.
+    no_skills = _prompt(browser_enabled=False, video_enabled=False)
+    assert "You have seven tools available:" in no_skills
+    assert "load_skills" not in no_skills and "system:" not in no_skills
 
 
 def test_a_blank_context_is_the_public_project_prompt():

@@ -32,6 +32,7 @@ PUBLIC_ACTION_REQUEST_TYPES: frozenset[str] = frozenset({
 # Code-owned system skills allowed in public conversations.
 PUBLIC_SYSTEM_SKILLS: frozenset[str] = frozenset({
     "system:browser",
+    "system:video",
 })
 
 CapabilityName = Literal[
@@ -40,6 +41,7 @@ CapabilityName = Literal[
     "suggestions",
     "conversation_naming",
     "usage_stats",
+    "video_rendering",
 ]
 
 
@@ -81,6 +83,9 @@ class RunProfile:
             permitted.
         allow_personal_memories: Whether personal memories are loaded into
             the prompt.
+        allow_video_rendering: Whether the ``video_render*`` tools are
+            permitted (not in read-only runs, which end with their answer
+            and leave nobody to collect a background render).
         is_slack: Slack-driven conversation (adds
             ``send_slack_reply_and_get_response``).
         is_routine: Routine conversation (adds ``routine_completed``).
@@ -117,6 +122,7 @@ class RunProfile:
     allow_conversation_naming: bool = False
     allow_personal_memories: bool = False
     allow_usage_stats: bool = False
+    allow_video_rendering: bool = False
 
     # Run-kind markers
     is_slack: bool = False
@@ -145,6 +151,8 @@ class RunProfile:
             return self.allow_conversation_naming
         if capability == "usage_stats":
             return self.allow_usage_stats
+        if capability == "video_rendering":
+            return self.allow_video_rendering
         raise ValueError(f"Unknown RunProfile capability: {capability!r}")
 
     def allows_action_request_type(self, req_type: str) -> bool:
@@ -326,6 +334,7 @@ WEB_PROFILE = RunProfile(
     allow_conversation_naming=True,
     allow_personal_memories=True,
     allow_usage_stats=True,
+    allow_video_rendering=True,
 )
 
 PUBLIC_PROFILE = RunProfile(
@@ -342,6 +351,7 @@ PUBLIC_PROFILE = RunProfile(
     allow_personal_memories=False,
     core_only_prompt=False,
     allowed_system_skills=PUBLIC_SYSTEM_SKILLS,
+    allow_video_rendering=True,
 )
 
 PUBLIC_ROUTINE_PROFILE = RunProfile(
@@ -359,6 +369,7 @@ PUBLIC_ROUTINE_PROFILE = RunProfile(
     allow_personal_memories=False,
     core_only_prompt=False,
     allowed_system_skills=PUBLIC_SYSTEM_SKILLS,
+    allow_video_rendering=True,
 )
 
 PUBLIC_AUTOPROJECT_PROFILE = RunProfile(
@@ -376,6 +387,7 @@ PUBLIC_AUTOPROJECT_PROFILE = RunProfile(
     allow_personal_memories=False,
     core_only_prompt=False,
     allowed_system_skills=PUBLIC_SYSTEM_SKILLS,
+    allow_video_rendering=True,
 )
 
 SLACK_PROFILE = RunProfile(
@@ -391,6 +403,7 @@ SLACK_PROFILE = RunProfile(
     allow_conversation_naming=True,
     allow_personal_memories=True,
     allow_usage_stats=True,
+    allow_video_rendering=True,
 )
 
 ROUTINE_PROFILE = RunProfile(
@@ -406,6 +419,7 @@ ROUTINE_PROFILE = RunProfile(
     allow_conversation_naming=False,
     allow_personal_memories=True,
     allow_usage_stats=True,
+    allow_video_rendering=True,
 )
 
 AUTOPROJECT_PROFILE = RunProfile(
@@ -421,6 +435,7 @@ AUTOPROJECT_PROFILE = RunProfile(
     allow_conversation_naming=False,
     allow_personal_memories=True,
     allow_usage_stats=True,
+    allow_video_rendering=True,
 )
 
 USER_SUBAGENT_PROFILE = RunProfile(
@@ -470,6 +485,7 @@ SUB_AGENT_PROFILE = RunProfile(
     allow_conversation_naming=False,
     allow_personal_memories=False,
     allow_usage_stats=True,
+    allow_video_rendering=True,
 )
 
 SCRIPT_PROFILE = RunProfile(
@@ -552,6 +568,9 @@ def resolve_run_profile(
                 is_inference_api=is_inference_api,
                 read_only_external=block_mutating_tools or is_user_subagent or is_inference_api,
                 allow_usage_stats=False,
+                allow_video_rendering=not (
+                    block_mutating_tools or is_user_subagent or is_inference_api
+                ),
             )
         return SUB_AGENT_PROFILE
     if is_inference_api or origin == "inference_api":

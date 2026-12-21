@@ -84,8 +84,10 @@ class TestConnectedServicesPseudoKeys:
         from chat.autoprojects.constants import AUTOPROJECTS_SERVICE_KEY
         from chat.browser_sessions import BROWSER_SERVICE_KEY
         from chat.project_db import PROJECT_DB_SERVICE_KEY
+        from chat.video_renders import VIDEO_SERVICE_KEY
         assert PSEUDO_SERVICE_KEYS == frozenset({
             BROWSER_SERVICE_KEY, PROJECT_DB_SERVICE_KEY, AUTOPROJECTS_SERVICE_KEY,
+            VIDEO_SERVICE_KEY,
         })
         assert AUTOPROJECTS_SERVICE_KEY == "autoprojects"
 

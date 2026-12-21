@@ -71,6 +71,17 @@ FEATURE_VOICE_INPUT = "voice_input"
 # users (PER_USER_ACCESS_FEATURES).
 FEATURE_BROWSER = "browser"
 
+# Video rendering (see docs/architecture/video-rendering.md): the
+# video_render* tools turn an HTML page of the conversation workspace into an
+# MP4 / WebM in a background container without network. Runs on the browser
+# sidecar image, so the admin endpoint refuses to turn the gate on while
+# podman or that image is missing (chat/browser_sessions.py
+# ``browser_availability()``). Closed for a user = the tools and system:video
+# are hidden from every prompt (connected-services pseudo-key
+# "video_rendering") and the tools refuse with ``video_rendering_disabled``.
+# Access can be restricted to specific users (PER_USER_ACCESS_FEATURES).
+FEATURE_VIDEO_RENDERING = "video_rendering"
+
 # Dreaming (see docs/architecture/dreaming.md): a background daemon that
 # periodically reviews each user's saved memories with the admin-chosen
 # model and proposes hygiene changes (merge duplicates, archive stale or
@@ -104,6 +115,7 @@ KNOWN_FEATURES = (
     FEATURE_USER_SUBAGENTS,
     FEATURE_VOICE_INPUT,
     FEATURE_BROWSER,
+    FEATURE_VIDEO_RENDERING,
     FEATURE_DREAMING,
     FEATURE_AUTOPROJECTS,
 )
@@ -115,6 +127,7 @@ KNOWN_FEATURES = (
 PER_USER_ACCESS_FEATURES = frozenset({
     FEATURE_VOICE_INPUT,
     FEATURE_BROWSER,
+    FEATURE_VIDEO_RENDERING,
     FEATURE_DREAMING,
     FEATURE_AUTOPROJECTS,
 })
@@ -165,6 +178,18 @@ FEATURE_LABELS: dict[str, dict[str, str]] = {
             "users or only to specific users."
         ),
     },
+    FEATURE_VIDEO_RENDERING: {
+        "label": "Video rendering",
+        "description": (
+            "Lets the assistant turn an HTML page it wrote into an MP4 or "
+            "WebM video (explainers, animated charts, title cards; no audio "
+            "and no AI-generated footage). Each render is a background "
+            "container on this server without network access or credentials, "
+            "and can use several CPU cores and a few GB of memory while it "
+            "runs. Requires podman and the browser container image. Access "
+            "can be granted to all users or only to specific users."
+        ),
+    },
     FEATURE_DREAMING: {
         "label": "Dreaming",
         "description": (
@@ -209,6 +234,15 @@ def browser_enabled_for(user_email: str) -> bool:
     prompt).
     """
     return is_feature_enabled_for_user(FEATURE_BROWSER, user_email)
+
+
+def video_rendering_enabled_for(user_email: str) -> bool:
+    """Whether the video_render* tools are on for this user.
+
+    Convenience wrapper over :func:`is_feature_enabled_for_user` for the
+    connected-services pseudo-key and the video tool handlers.
+    """
+    return is_feature_enabled_for_user(FEATURE_VIDEO_RENDERING, user_email)
 
 
 def autoprojects_enabled_for(user_email: str) -> bool:

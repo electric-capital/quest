@@ -36,6 +36,7 @@ from chat.autoprojects.constants import AUTOPROJECTS_SERVICE_KEY
 from chat.system_skills import build_system_skills_enumeration
 from chat.browser_sessions import BROWSER_SERVICE_KEY
 from chat.project_db import PROJECT_DB_SERVICE_KEY
+from chat.video_renders import VIDEO_SERVICE_KEY
 
 
 def _tools_for_service(service_key: str) -> frozenset[str]:
@@ -1389,6 +1390,7 @@ def get_public_project_system_prompt(
     project_guide: str = "",
     is_routine: bool = False,
     browser_enabled: bool = False,
+    video_enabled: bool = False,
     project_db_enabled: bool = False,
     legacy_shared_workspace: bool = False,
     converted_from_standalone: bool = False,
@@ -1425,7 +1427,8 @@ def get_public_project_system_prompt(
     its tools plus the ``load_skills`` tool; while False (or with every
     public skill gated off) neither appears and the prompt lists one tool
     fewer. The browser exists for public runs only, so no other prompt
-    builder has such a switch.
+    builder has such a switch. ``video_enabled`` does the same for the
+    video rendering gate and ``system:video``.
 
     A public-project conversation is always a project conversation, so the
     "Two file spaces" paragraph (conversation workspace at ``/workspace``,
@@ -1505,16 +1508,17 @@ def get_public_project_system_prompt(
     public_services = {
         PROJECT_DB_SERVICE_KEY: project_db_enabled and has_project,
         BROWSER_SERVICE_KEY: browser_enabled,
+        VIDEO_SERVICE_KEY: video_enabled,
         AUTOPROJECTS_SERVICE_KEY: is_autoproject_run,
     }
-    # The browser tools are skill-documented (system:browser): named on the
-    # public System Skills block below, never inlined in Dynamic Tools.
+    # The browser and video tools are skill-documented: named on the public
+    # System Skills block below, never inlined in Dynamic Tools.
     public_exclude = TOOL_REGISTRY.excluded_dynamic_tools(
         profile,
         has_project=has_project,
         is_autoproject_run=is_autoproject_run,
         connected_services=public_services,
-        extra_exclude=_browser_tool_names(),
+        extra_exclude=_browser_tool_names() | _tools_for_service(VIDEO_SERVICE_KEY),
     )
     # Every inlined tool is documented in full (the public prompt has no
     # core tier); the skill-documented ones are the public system skills'.

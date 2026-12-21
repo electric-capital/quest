@@ -389,10 +389,10 @@ class TestPublicSystemPrompt:
         assert 'create_action_request(request_type="write_doc"' in p
 
     def test_keeps_identity_project_guide_and_public_tools(self):
-        # browser_enabled: browser tools are gated on the browser gate.
+        # browser_enabled / video_enabled: those tools have their own gates.
         # project_db_enabled: the legacy project database is offered only
         # to a project that already holds tables in it.
-        p = self._prompt(browser_enabled=True, project_db_enabled=True)
+        p = self._prompt(browser_enabled=True, video_enabled=True, project_db_enabled=True)
         assert "Ada" in p and "ada@example.com" in p
         assert "Track BTC prices." in p
         for name in sorted(PUBLIC_TOOL_CALL_ALLOWLIST):
@@ -464,6 +464,21 @@ class TestPublicSystemPrompt:
         assert "system:gmail" not in shown and "system:quest_docs" not in shown
         assert block.count("- `system:") == 1
         assert "**Boundaries (this is a public project):**" in shown
+
+    @pytest.mark.parametrize("is_routine", [False, True])
+    def test_video_skill_follows_the_video_gate(self, is_routine):
+        from chat.llm.tool_schemas import tools_for_skill
+        names = tools_for_skill("system:video")
+        assert names == ["video_render", "video_render_status", "video_render_cancel"]
+        assert set(names) <= PUBLIC_TOOL_CALL_ALLOWLIST
+        for browser_enabled in (False, True):
+            closed = self._prompt(browser_enabled=browser_enabled, is_routine=is_routine)
+            assert "video_render" not in closed and "system:video" not in closed
+        shown = self._prompt(video_enabled=True, is_routine=is_routine)
+        assert "- `system:video` --" in shown and "system:browser" not in shown
+        for name in names:
+            assert f"- **{name}**" not in shown, name
+            assert f"`{name}`" in shown, name
 
     def test_routine_run_includes_docs(self):
         # is_routine leaves naming tool out, keeps docs in.

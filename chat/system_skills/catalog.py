@@ -25,6 +25,7 @@ from api import (
 )
 from api.gmail import get_instructions as gmail_get_instructions
 from chat.browser_sessions import BROWSER_SERVICE_KEY
+from chat.video_renders import VIDEO_SERVICE_KEY
 from chat.project_db import PROJECT_DB_SERVICE_KEY
 from chat.docs import access as doc_access
 from chat.docs import notes as doc_notes
@@ -2104,6 +2105,143 @@ public internet only, nothing internal, no credentials of any kind.
 """
 
 
+_VIDEO_AUTOPROJECT_RUN_NOTE = (
+    "**In an AutoProject run:** the page and the video live in this run's "
+    "workspace (`chat://`), which the user does not see. Wait for the render "
+    "to finish before completing the run, then `copy_file` the video to "
+    "`autoproject://` and link it there with an ordinary markdown link, "
+    "`[Intro video](autoproject://videos/intro.mp4)`."
+)
+
+
+def _video_content(_base_url: str, _api_key: str) -> str:
+    from chat import video_renders as vr
+
+    return f"""## Video rendering (video_render* tools)
+
+Turn an HTML page you write into an MP4 (or WebM). A headless Chromium
+captures the page frame by frame, so anything HTML, CSS, SVG or canvas can
+draw becomes video.
+
+### When to use it
+
+- Use it for explainers, animated charts, title cards, kinetic text and
+  product demos built from screenshots: anything with designed text and layout.
+- Use `ffmpeg` (check it is there) or matplotlib in `run_python` to cut, join
+  or convert existing footage, or for a plain data plot with no design.
+- Not possible: audio of any kind, and AI-generated or live-action footage.
+  Say so up front when the user asks for it, and offer a silent animated piece.
+
+### The page contract
+
+**The frame at `t` seconds must be a pure function of `t`.** For each frame the
+renderer seeks every CSS animation, transition and WAAPI animation to `t`,
+awaits `window.renderFrame(t)` if you define it, then captures. Frames may be
+captured out of order and on several copies of the page at once, so:
+
+- No accumulated state (`x += 1`), `Date.now()`, `setInterval`,
+  `requestAnimationFrame` loops, or unseeded `Math.random()`.
+- Set every property you animate on every call, in both directions: a scene
+  must hide itself again when `t` is outside it.
+- `renderFrame` may be async; it must resolve only when the frame is drawn.
+- Setup work goes in `window.videoReady`, an optional promise awaited once,
+  after load, fonts and images.
+- `window.VIDEO` = `{{width, height, fps, duration}}` is set for your scripts.
+- **There is no network.** Libraries, fonts and images must be files in this
+  conversation's workspace, referenced relatively; a CDN link fails. `fetch()`
+  and ES modules of workspace files work.
+
+### Starter template
+
+```html
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  * {{ box-sizing: border-box; margin: 0; }}
+  body {{ width: 100vw; height: 100vh; overflow: hidden; background: #0f172a;
+         color: #f8fafc; font-family: system-ui, sans-serif; }}
+  .scene {{ position: absolute; inset: 0; padding: 8vh 8vw; opacity: 0;
+           display: flex; flex-direction: column; justify-content: center; gap: 4vh; }}
+  h1 {{ font-size: 11vh; line-height: 1.1; }}
+  p {{ font-size: 5vh; color: #cbd5e1; }}
+  .bar {{ height: 9vh; background: #38bdf8; border-radius: 1vh;
+         transform-origin: left; }}
+</style></head><body>
+<section class="scene" data-start="0" data-end="4">
+  <h1 class="rise">Support got faster</h1>
+  <p class="rise">First reply time, 2026</p>
+</section>
+<section class="scene" data-start="4" data-end="10">
+  <h1><span id="n">0</span>% faster</h1>
+  <div class="bar" id="bar"></div>
+</section>
+<script>
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = x => 1 - Math.pow(1 - clamp(x), 3);          // ease-out cubic
+const at = (t, from, len) => ease((t - from) / len);      // 0..1 from `from`
+const scenes = [...document.querySelectorAll('.scene')].map((el, i, all) => ({{
+  el, start: +el.dataset.start, end: +el.dataset.end, last: i === all.length - 1,
+}}));
+window.renderFrame = t => {{
+  for (const s of scenes) {{
+    const u = t - s.start;                                  // time in the scene
+    const fadeIn = clamp(u / 0.4);
+    const fadeOut = s.last ? 1 : clamp((s.end - t) / 0.4);
+    s.el.style.opacity = Math.min(fadeIn, fadeOut);         // 0 outside the scene
+    s.el.querySelectorAll('.rise').forEach((el, i) => {{
+      const k = at(u, 0.2 + i * 0.2, 0.7);
+      el.style.opacity = k;
+      el.style.transform = `translateY(${{(1 - k) * 6}}vh)`;
+    }});
+  }}
+  const k = at(t, 4.4, 1.5);
+  document.getElementById('n').textContent = Math.round(42 * k);
+  document.getElementById('bar').style.transform = `scaleX(${{k}})`;
+}};
+</script></body></html>
+```
+
+Its `duration` is 10. For random-looking detail use a seeded generator; for
+canvas, clear and redraw everything from `t`.
+
+### Design
+
+- One idea per scene, at most about 10 words on screen. Headlines about 8-12%
+  of the height, nothing under 3.5%: most people watch in a small window.
+- Keep text inside an 8% margin on every side.
+- Hold text still long enough to read it twice: about 2 s plus 0.3 s per word
+  after it has settled. End on a card held for 2 s or more.
+- Move things for 0.4-0.8 s with ease-out, stagger related items by 0.1-0.2 s,
+  and avoid constant motion. Two typefaces and one accent colour are enough.
+- 1920x1080 for landscape, 1080x1920 for phones, 1080x1080 for feeds. Size
+  things in `vh` / `vw` so one page works at any of them.
+
+### Workflow
+
+1. Write the page into this conversation's workspace, e.g.
+   `videos/intro/index.html`, with its assets next to it.
+2. `video_render` with `mode: "preview"`: a contact sheet of `frames` stills
+   spread over the duration, attached for you to look at.
+3. Inspect it: overflow, overlaps, tiny text, blank or half-faded frames,
+   missing images. Fix the page and preview again until it is right.
+4. `video_render` with `mode: "render"`. Read `warnings` in the result.
+5. If it returns `status: "running"`, call `video_render_status` until it is
+   `done`. The render goes on by itself, so other work can happen in between,
+   but the user is not told when it ends: collect it before you finish.
+6. Give the user the video as an ordinary markdown link,
+   `[Intro video](videos/intro.mp4)`, which opens it in the file viewer's
+   player, and say that it has no sound. Never use image syntax for a video:
+   `![Intro](videos/intro.mp4)` shows a broken image. A preview is a PNG, so
+   `![Preview](videos/intro-preview.png)` is fine.
+
+### Limits
+
+Up to {vr.VIDEO_MAX_DURATION} s, {vr.VIDEO_MAX_FPS} fps and {vr.VIDEO_MAX_FRAMES} frames per video; sides of {vr.VIDEO_MIN_SIDE}-{vr.VIDEO_MAX_SIDE} px, even;
+{vr.VIDEO_JOB_SECONDS // 60} minutes per job; {vr.VIDEO_MAX_PER_USER} render at a time per user (a refused one is not queued).
+Slow or out of memory: lower the fps or size, or drop heavy blur, shadow and
+filter effects. Jobs do not survive a server restart; start the render again.
+"""
+
+
 def _usage_stats_content(_base_url: str, _api_key: str) -> str:
     return """## Usage Stats (Your Own Quest Activity)
 
@@ -2411,6 +2549,16 @@ _register(SystemSkill(
     requires=BROWSER_SERVICE_KEY,
     content_builder=_browser_content,
     autoproject_run_note=_BROWSER_AUTOPROJECT_RUN_NOTE,
+))
+
+_register(SystemSkill(
+    id="system:video",
+    name="Video",
+    description="Render an HTML page you write into an MP4/WebM video: explainers, animated charts, title cards, product demos.",
+    when_to_load="Load before writing the page or calling a video_render* tool; the page must follow its contract.",
+    requires=VIDEO_SERVICE_KEY,
+    content_builder=_video_content,
+    autoproject_run_note=_VIDEO_AUTOPROJECT_RUN_NOTE,
 ))
 
 _register(SystemSkill(

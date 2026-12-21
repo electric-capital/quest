@@ -19,9 +19,10 @@ from api.airtable import get_instructions as airtable_instructions
 from api.ramp import get_instructions as ramp_instructions
 from chat.browser_sessions import BROWSER_SERVICE_KEY
 from chat.project_db import PROJECT_DB_SERVICE_KEY
+from chat.video_renders import VIDEO_SERVICE_KEY
 from chat.autoprojects.constants import AUTOPROJECTS_SERVICE_KEY
 from config.feature_gates import (
-    browser_enabled_for, autoprojects_enabled_for,
+    browser_enabled_for, autoprojects_enabled_for, video_rendering_enabled_for,
 )
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,7 @@ logger = logging.getLogger(__name__)
 # must skip them.
 PSEUDO_SERVICE_KEYS = frozenset({
     BROWSER_SERVICE_KEY, PROJECT_DB_SERVICE_KEY, AUTOPROJECTS_SERVICE_KEY,
+    VIDEO_SERVICE_KEY,
 })
 
 
@@ -52,8 +54,8 @@ def get_user_connected_services(user: dict) -> dict[str, bool]:
     visible after an admin disables the plugin's service server-side.
 
     The map also carries capability pseudo-keys (:data:`PSEUDO_SERVICE_KEYS`:
-    ``"autoprojects"`` for the AutoProjects feature gate, ``"browser"``
-    and ``"project_db"``) that gate tools and skills the same way but are
+    ``"autoprojects"`` and ``"video_rendering"`` for those feature gates,
+    ``"browser"`` and ``"project_db"``) that gate tools and skills the same way but are
     not connections.
     A plugin with neither a credential schema nor a user connection (a free public API, e.g.
     ``sec_edgar``) is always true here; GET /me's aggregate skips those
@@ -108,6 +110,9 @@ def get_user_connected_services(user: dict) -> dict[str, bool]:
     # requires "autoprojects"). The gate alone decides the key; the AutoProject-only
     # tools are additionally listed only inside an AutoProject run.
     services[AUTOPROJECTS_SERVICE_KEY] = autoprojects_enabled_for(email)
+    # The video tools and system:video. Callers building for an inference API
+    # or cross-user subagent run, which never have them, set the key False.
+    services[VIDEO_SERVICE_KEY] = video_rendering_enabled_for(email)
     # The browser tools exist for public projects only; their specs are
     # gated on this key so the regular prompts, which never carry a
     # public conversation, never advertise them. The public prompt takes
@@ -130,6 +135,7 @@ def get_public_connected_services(user: dict) -> dict[str, bool]:
     email = user.get("email") or ""
     return {
         BROWSER_SERVICE_KEY: browser_enabled_for(email),
+        VIDEO_SERVICE_KEY: video_rendering_enabled_for(email),
         PROJECT_DB_SERVICE_KEY: False,
         # False in a public AutoProject's run too: the key gates
         # system:autoprojects, which no public conversation loads.

@@ -804,6 +804,10 @@ async def run_conversation_turn(
         connected_services = await with_project_db_service_async(
             get_user_connected_services(user), project_id,
         )
+        from chat.video_renders import VIDEO_SERVICE_KEY
+        if is_user_subagent or is_inference_api:
+            # Refused at dispatch too (RunProfile.allow_video_rendering).
+            connected_services[VIDEO_SERVICE_KEY] = False
         # Never rendered into the public prompt (spec 11.5).
         connected_accounts = (
             "" if is_public else build_connected_accounts_paragraph(user)
@@ -847,12 +851,14 @@ async def run_conversation_turn(
             from config.feature_gates import browser_enabled_for
             browser_enabled = browser_enabled_for(user["email"])
             project_db_enabled = connected_services[PROJECT_DB_SERVICE_KEY]
+            video_enabled = connected_services.get(VIDEO_SERVICE_KEY, False)
             system_prompt = get_public_project_system_prompt(
                 user_name=user.get("name", ""),
                 user_email=user["email"],
                 project_guide=resolved_project_guide,
                 is_routine=bool(routine_id),
                 browser_enabled=browser_enabled,
+                video_enabled=video_enabled,
                 project_db_enabled=project_db_enabled,
                 legacy_shared_workspace=legacy_shared_workspace,
                 converted_from_standalone=converted_from_standalone,
@@ -864,6 +870,7 @@ async def run_conversation_turn(
             connected_services = {
                 PROJECT_DB_SERVICE_KEY: project_db_enabled,
                 BROWSER_SERVICE_KEY: browser_enabled,
+                VIDEO_SERVICE_KEY: video_enabled,
                 AUTOPROJECTS_SERVICE_KEY: autoproject_run is not None,
             }
         else:
