@@ -9,6 +9,7 @@ The `video_render*` tools turn an HTML page the model wrote into a silent MP4 or
 | File | Role |
 |------|------|
 | `chat/video_renders.py` | Limits, the `podman run` argv, the container output reader, and the job manager (`video_renders`) |
+| `video-render-agent.py` | The script inside the container (`/opt/quest-video/render.py`): serves the page, captures frames, encodes; its module docstring has the job and event formats |
 | `chat/llm/tools/video.py` | Tool specs |
 | `chat/gemini_api/tool_handlers/video.py` | Gate, argument and path checks, waiting, the inline contact sheet |
 | `chat/system_skills/catalog.py` | `system:video`: when to use it, the page contract, a starter page, design advice (`_video_content`) |

@@ -57,6 +57,7 @@ VIDEO_MAX_TOTAL = int(os.environ.get("QUEST_VIDEO_MAX_TOTAL", "2"))
 VIDEO_MIN_SIDE = int(os.environ.get("QUEST_VIDEO_MIN_SIDE", "16"))
 VIDEO_MAX_SIDE = int(os.environ.get("QUEST_VIDEO_MAX_SIDE", "1920"))
 VIDEO_MAX_FPS = int(os.environ.get("QUEST_VIDEO_MAX_FPS", "60"))
+VIDEO_MIN_DURATION = 0.1
 VIDEO_MAX_DURATION = int(os.environ.get("QUEST_VIDEO_MAX_DURATION", "120"))
 VIDEO_MAX_FRAMES = int(os.environ.get("QUEST_VIDEO_MAX_FRAMES", "3600"))
 VIDEO_MAX_PREVIEW_FRAMES = int(os.environ.get("QUEST_VIDEO_MAX_PREVIEW_FRAMES", "16"))
@@ -157,9 +158,9 @@ def check_limits(spec: RenderSpec) -> None:
             )
     if not 1 <= spec.fps <= VIDEO_MAX_FPS:
         raise bad(f"fps must be from 1 to {VIDEO_MAX_FPS} (got {spec.fps}).")
-    if not math.isfinite(spec.duration) or not 0 < spec.duration <= VIDEO_MAX_DURATION:
+    if not math.isfinite(spec.duration) or not VIDEO_MIN_DURATION <= spec.duration <= VIDEO_MAX_DURATION:
         raise bad(
-            f"duration must be more than 0 and at most {VIDEO_MAX_DURATION} "
+            f"duration must be {VIDEO_MIN_DURATION} to {VIDEO_MAX_DURATION} "
             f"seconds (got {spec.duration})."
         )
     if spec.mode == "preview":
@@ -414,8 +415,8 @@ def _died_outcome(
         return _failure(
             "out_of_memory",
             f"The render was killed, most likely for using more than its "
-            f"{VIDEO_CONTAINER_MEMORY} of memory. Use a smaller width and height, "
-            "smaller images, or a simpler page.",
+            f"{VIDEO_CONTAINER_MEMORY} of memory. Use smaller asset files, a smaller "
+            "width and height, or a simpler page.",
         )
     # podman's and the OCI runtime's own failures (125-127). Their text names
     # host paths, so it goes to the log only.

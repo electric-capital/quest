@@ -2135,7 +2135,7 @@ draw becomes video.
 ### The page contract
 
 **The frame at `t` seconds must be a pure function of `t`.** For each frame the
-renderer seeks every CSS animation, transition and WAAPI animation to `t`,
+renderer seeks every CSS and WAAPI animation to `t`,
 awaits `window.renderFrame(t)` if you define it, then captures. Frames may be
 captured out of order and on several copies of the page at once, so:
 
@@ -2144,12 +2144,22 @@ captured out of order and on several copies of the page at once, so:
 - Set every property you animate on every call, in both directions: a scene
   must hide itself again when `t` is outside it.
 - `renderFrame` may be async; it must resolve only when the frame is drawn.
-- Setup work goes in `window.videoReady`, an optional promise awaited once,
-  after load, fonts and images.
+- Setup work goes in `window.videoReady`, an optional promise awaited once
+  before the first frame. To measure text in it, first
+  `await document.fonts.load("48px MyFont")` yourself.
+- CSS transitions do not play: a change made in `renderFrame` shows its final
+  state at once. Compute the in-between values from `t`, as the template does.
+- CSS animation delays count from the start of the video, not from when a
+  class is added: give each scene's animation its start time as the delay. An
+  animation you pause yourself is left alone, so you can set its `currentTime`.
 - `window.VIDEO` = `{{width, height, fps, duration}}` is set for your scripts.
 - **There is no network.** Libraries, fonts and images must be files in this
   conversation's workspace, referenced relatively; a CDN link fails. `fetch()`
   and ES modules of workspace files work.
+- `<video>` files are not loaded and animated GIFs do not follow `t`. Extract
+  stills with `ffmpeg` and pick one per `t` instead.
+- Assets over 25 MB are left out, and many large ones hit the load timeout:
+  downscale photos to the size they are shown at.
 
 ### Starter template
 
@@ -2221,11 +2231,17 @@ canvas, clear and redraw everything from `t`.
 ### Workflow
 
 1. Write the page into this conversation's workspace, e.g.
-   `videos/intro/index.html`, with its assets next to it.
+   `videos/intro/index.html`, with its assets next to it. Keep each write
+   under about 200 lines: a reply that hits the model's output limit is cut
+   off and nothing is saved. Put a longer page's scenes in separate `.js` files.
 2. `video_render` with `mode: "preview"`: a contact sheet of `frames` stills
    spread over the duration, attached for you to look at.
 3. Inspect it: overflow, overlaps, tiny text, blank or half-faded frames,
    missing images. Fix the page and preview again until it is right.
+   If the result says the sheet could not be attached, you cannot see it: do
+   not measure pixels in `run_python` instead. Re-read the layout numbers in
+   your page for overlaps, check `warnings`, render, and tell the user that
+   you could not check the picture, with the preview shown for them to judge.
 4. `video_render` with `mode: "render"`. Read `warnings` in the result.
 5. If it returns `status: "running"`, call `video_render_status` until it is
    `done`. The render goes on by itself, so other work can happen in between,
