@@ -76,6 +76,15 @@ MAX_ERROR_CHARS = 1500
 
 JPEG_QUALITY = 95
 
+# Every copy of the page loads every file, through two processes and base64.
+MAX_ASSET_BYTES = 25 * 1024 * 1024
+
+MAX_READS = 2
+
+MEDIA_WARNING = (
+    "The page has <video> or <audio> elements. They are not synchronised with the "
+    "frames and were not loaded, and the output has no sound.")
+
 SHEET_MAX_SIDE = 2000
 SHEET_GAP = 12
 SHEET_LABEL = 30
@@ -88,6 +97,13 @@ class RenderError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+class AssetTooLarge(Exception):
+    def __init__(self, path, size):
+        super().__init__(
+            f"{path} is {size / 1024 / 1024:.0f} MB, over the limit of "
+            f"{MAX_ASSET_BYTES // 1024 // 1024} MB per file")
 
 
 # ---------------------------------------------------------------------------
@@ -220,7 +236,7 @@ def contained_path(root, relative):
 
 def read_workspace_file(root, relative):
     """Bytes of a regular workspace file, or None (missing, a directory, a
-    device, or outside the workspace)."""
+    device, or outside the workspace). Raises ``AssetTooLarge`` unread."""
     path = contained_path(root, relative)
     if path is None:
         return None
@@ -229,9 +245,13 @@ def read_workspace_file(root, relative):
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except (OSError, ValueError):
         return None
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
         os.close(fd)
         return None
+    if info.st_size > MAX_ASSET_BYTES:
+        os.close(fd)
+        raise AssetTooLarge(relative, info.st_size)
     with os.fdopen(fd, "rb") as handle:
         return handle.read()
 
@@ -272,11 +292,13 @@ def check_output(root, output):
     return target
 
 
-def place_output(root, output, source, on_partial=lambda path: None):
+def place_output(root, output, source, on_partial=lambda path: None,
+                 on_commit=lambda: None):
     """Copy ``source`` to ``output`` atomically and return its size.
 
-    ``on_partial`` is told the temporary sibling before it exists, and None
-    once it is renamed away, so a signal handler can remove it.
+    ``on_partial`` is told the temporary sibling before it exists, so a
+    signal handler can remove it; ``on_commit`` is called right before the
+    rename, from where on the job must not be cancelled.
     """
     try:
         os.makedirs(os.path.dirname(check_output(root, output)), exist_ok=True)
@@ -291,8 +313,8 @@ def place_output(root, output, source, on_partial=lambda path: None):
             with os.fdopen(fd, "wb") as dst, open(source, "rb") as src:
                 shutil.copyfileobj(src, dst, 1024 * 1024)
                 size = dst.tell()
+            on_commit()
             os.replace(partial, target)
-            on_partial(None)
         except BaseException:
             try:
                 os.unlink(partial)
@@ -539,6 +561,12 @@ CHROMIUM_ARGS = [
 INIT_SCRIPT = """
 (() => {
   window.VIDEO = Object.freeze(%s);
+  // An animation the page pauses is the page's to control: never seek it.
+  const pause = Animation.prototype.pause;
+  Animation.prototype.pause = function () {
+    try { window.top.__questVideo.release(this); } catch (e) {}
+    return pause.call(this);
+  };
   if (window !== window.top) return;
   const raf = window.requestAnimationFrame.bind(window);
   const later = window.setTimeout.bind(window);
@@ -560,20 +588,44 @@ INIT_SCRIPT = """
   // first drawn at: blurry when it grows, and differently so in each copy of
   // the page. will-change: filter has the same effect on layout (stacking
   // context, containing block) without that.
+  // (On a preserve-3d element, which has the layout effect anyway, filter
+  // would flatten the 3D scene.)
+  const styleOf = element => element.ownerDocument.defaultView.getComputedStyle(element);
   const sharpen = element => {
-    if (/transform|scale|rotate|translate/.test(getComputedStyle(element).willChange)) {
-      element.style.setProperty('will-change', 'filter', 'important');
-    }
+    const style = styleOf(element);
+    if (!/transform|scale|rotate|translate/.test(style.willChange)) return;
+    const value = style.transformStyle === 'preserve-3d' ? 'auto' : 'filter';
+    element.style.setProperty('will-change', value, 'important');
   };
-  const sharpenAll = () => document.querySelectorAll('*').forEach(sharpen);
 
+  // The document, open shadow roots and same-origin iframes, nested too.
+  const roots = () => {
+    const found = [document];
+    for (const root of found) {
+      for (const e of root.querySelectorAll('*')) {
+        if (e.shadowRoot) found.push(e.shadowRoot);
+        if (e.localName === 'iframe' || e.localName === 'frame') {
+          let inner = null;
+          try { inner = e.contentDocument; } catch (error) {}
+          if (inner && inner.defaultView) found.push(inner);
+        }
+      }
+    }
+    return found;
+  };
+  const inRoots = selector => roots().flatMap(root => [...root.querySelectorAll(selector)]);
+
+  // The animations this renderer paused and therefore seeks. Interfaces
+  // differ per iframe, so kinds are told apart by property, not instanceof.
   const held = new Set();
   let animated = false;
   const hold = () => {
     const fresh = [];
-    for (const a of document.getAnimations()) {
-      if (held.has(a) || (a.timeline && !(a.timeline instanceof DocumentTimeline))) continue;
-      try { a.pause(); } catch (e) { continue; }
+    for (const a of new Set(roots().flatMap(root => root.getAnimations()))) {
+      if (a.playState === 'paused') continue;  // held already, or the page's own
+      if (a.timeline && 'source' in a.timeline) continue;  // scroll-driven
+      try { pause.call(a); } catch (e) { continue; }
+      if (held.has(a)) continue;
       held.add(a); fresh.push(a); animated = true;
       if (a.effect && a.effect.target && !a.effect.pseudoElement) sharpen(a.effect.target);
     }
@@ -583,7 +635,25 @@ INIT_SCRIPT = """
     for (const a of animations) {
       // Cancelled: its element or style is gone; a seek would revive it.
       if (a.playState === 'idle') { held.delete(a); continue; }
-      try { a.currentTime = t * 1000; } catch (e) {}
+      try {
+        const start = a.playbackRate < 0 ? a.effect.getComputedTiming().endTime : 0;
+        a.currentTime = start + t * 1000 * a.playbackRate;
+      } catch (e) {}
+    }
+  };
+  // Animations that appeared while drawing. A transition would blend in
+  // what this copy of the page drew before, so it goes straight to its end;
+  // that can start another one further down the tree.
+  const seekNew = t => {
+    for (let round = 0; round < 5; round++) {
+      const fresh = hold();
+      if (!fresh.length) return;
+      for (const a of fresh) {
+        if ('transitionProperty' in a) {
+          held.delete(a);
+          try { a.finish(); } catch (e) { a.cancel(); }
+        } else seek([a], t);
+      }
     }
   };
   let watching = true, drawn = false;
@@ -591,19 +661,22 @@ INIT_SCRIPT = """
   raf(watch);
 
   const seekSvg = t => {
-    for (const svg of document.querySelectorAll('svg')) {
+    for (const svg of inRoots('svg')) {
       if (svg.ownerSVGElement || !svg.querySelector('animate,animateTransform,animateMotion,set')) continue;
       animated = true;
       svg.pauseAnimations(); svg.setCurrentTime(t);
     }
   };
+  const fontSets = () => roots().filter(root => root.fonts).map(root => root.fonts);
   const settle = async () => {
-    const loading = [...document.images].filter(i => !i.complete);
+    const loading = inRoots('img').filter(i => !i.complete);
     if (loading.length) {
       for (const i of loading) i.loading = 'eager';
       await within(Promise.allSettled(loading.map(i => i.decode())), 10000);
     }
-    if (document.fonts.status === 'loading') await within(document.fonts.ready, 10000);
+    for (const fonts of fontSets()) {
+      if (fonts.status === 'loading') await within(fonts.ready, 10000);
+    }
   };
   const describe = e => e instanceof Error
     ? `${e.name}: ${e.message}` + ((e.stack || '').split('\\n').filter(l => /^\\s*at /.test(l) && !l.includes('__questVideo')).slice(0, 2).map(l => ' ' + l.trim()).join(''))
@@ -624,20 +697,21 @@ INIT_SCRIPT = """
         } catch (e) { return { code: 'video_ready_failed', error: describe(e) }; }
       }
       // Also fonts and images that only appear later in the video.
-      await within(Promise.allSettled([...document.fonts].map(f => f.load())), 10000);
-      await within(document.fonts.ready, 10000);
+      await within(Promise.allSettled(fontSets().flatMap(fonts => [...fonts]).map(f => f.load())), 10000);
       await settle();
       return null;
     },
     async frame(t, index) {
       watching = false;
       seed = Math.imul(index + 1, 0x9E3779B1) | 0;
-      hold(); seek(held, t); seekSvg(t);
+      // Transitions started while loading play from t = 0; later ones do not.
+      if (drawn) seekNew(t); else hold();
+      seek(held, t); seekSvg(t);
       if (typeof window.renderFrame === 'function') {
         try { await window.renderFrame(t); } catch (e) { return describe(e); }
-        seek(hold(), t);
       }
-      if (!drawn) { drawn = true; sharpenAll(); }
+      seekNew(t); seekSvg(t);
+      if (!drawn) { drawn = true; inRoots('*').forEach(sharpen); }
       await settle();
       return null;
     },
@@ -645,10 +719,11 @@ INIT_SCRIPT = """
       await settle();
       await within(new Promise(done => raf(() => raf(done))), 1000);
     },
+    release(animation) { held.delete(animation); },
     facts() {
       return {
         animated, renderFrame: typeof window.renderFrame === 'function',
-        media: document.querySelectorAll('video,audio').length,
+        media: inRoots('video,audio').length,
       };
     },
   }});
@@ -662,10 +737,11 @@ PAINTED_TYPES = ("image", "font", "stylesheet")
 class Page:
     """One loaded copy of the job's page, in a browser context of its own."""
 
-    def __init__(self, job, root, warnings):
+    def __init__(self, job, root, warnings, reads):
         self._job = job
         self._root = root
         self._warnings = warnings
+        self._reads = reads  # shared by all copies: files in transit at once
         self._painted = 0    # requests of PAINTED_TYPES so far
         self._inflight = 0
         self._crashed = False
@@ -723,19 +799,32 @@ class Page:
                 self._external(request.url)
                 await route.abort("internetdisconnected")
                 return
-            body = await asyncio.to_thread(read_workspace_file, self._root, path)
-            if body is None:
-                if path != "favicon.ico":
-                    self._warnings.add(f"File not found in the workspace: {path}")
-                await route.fulfill(status=404, content_type="text/plain", body="Not found")
+            if request.resource_type == "media":
+                self._warnings.add(MEDIA_WARNING)
+                await route.abort("failed")
                 return
-            await route.fulfill(
-                status=200, body=body,
-                headers={"Content-Type": mime_type(path), "Access-Control-Allow-Origin": "*"})
+            async with self._reads:
+                await self._serve(route, path)
         except Exception as exc:  # the page or browser went away
             print(f"route {request.url}: {exc}", file=sys.stderr)
         finally:
             self._inflight -= 1
+
+    async def _serve(self, route, path):
+        try:
+            body = await asyncio.to_thread(read_workspace_file, self._root, path)
+        except AssetTooLarge as exc:
+            self._warnings.add(f"{exc}; it was left out. Use a smaller file.")
+            await route.abort("failed")
+            return
+        if body is None:
+            if path != "favicon.ico":
+                self._warnings.add(f"File not found in the workspace: {path}")
+            await route.fulfill(status=404, content_type="text/plain", body="Not found")
+            return
+        await route.fulfill(
+            status=200, body=body,
+            headers={"Content-Type": mime_type(path), "Access-Control-Allow-Origin": "*"})
 
     def _failure(self, exc, what):
         """The RenderError for a Playwright exception while doing ``what``."""
@@ -771,8 +860,9 @@ class Page:
         except TimeoutError:
             raise RenderError(
                 "page_load_timeout",
-                f"{html} did not finish loading in time. Look for an endless loop in "
-                "its scripts.") from None
+                f"{html} did not finish loading in time. Look for an endless loop in its "
+                "scripts, or large images, fonts or data files that need to be smaller.",
+            ) from None
         except Exception as exc:
             raise self._failure(exc, what) from exc
         if problem and problem["code"] == "video_ready_timeout":
@@ -900,6 +990,7 @@ class Renderer:
         self.warnings = Warnings()
         self.encoder = None
         self.partial = None
+        self.committed = False
         self.tmp = tempfile.mkdtemp(prefix="quest-video-")
 
     def abort(self):
@@ -916,13 +1007,24 @@ class Renderer:
                 pass
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _set_partial(self, path):
-        self.partial = path
+    def _place(self, source):
+        def on_partial(path):
+            self.partial = path
+
+        def on_commit():
+            self.committed = True
+
+        return place_output(self.root, self.job.output, source, on_partial, on_commit)
 
     async def run(self):
         job = self.job
-        if read_workspace_file(self.root, job.html) is None:
-            raise RenderError("html_not_found", f"{job.html} does not exist in the workspace.")
+        try:
+            if read_workspace_file(self.root, job.html) is None:
+                raise RenderError(
+                    "html_not_found", f"{job.html} does not exist in the workspace.")
+        except AssetTooLarge as exc:
+            raise RenderError(
+                "html_too_large", f"{exc}. Move embedded data into separate files.") from None
         check_output(self.root, job.output)  # before the work, not after it
         from playwright.async_api import async_playwright
 
@@ -942,7 +1044,8 @@ class Renderer:
         pw = await async_playwright().start()
         browsers = await asyncio.gather(*[
             pw.chromium.launch(args=CHROMIUM_ARGS) for _ in range(math.ceil(page_count / 2))])
-        pages = [Page(job, self.root, self.warnings) for _ in range(page_count)]
+        reads = asyncio.Semaphore(MAX_READS)
+        pages = [Page(job, self.root, self.warnings, reads) for _ in range(page_count)]
         await asyncio.gather(*[
             page.open(browsers[i % len(browsers)]) for i, page in enumerate(pages)])
 
@@ -977,13 +1080,14 @@ class Renderer:
 
         facts = await pages[0].facts()
         if facts["media"]:
-            self.warnings.add(
-                "The page has <video> or <audio> elements. They are not synchronised with the "
-                "frames, and the output has no sound.")
+            self.warnings.add(MEDIA_WARNING)
         if not facts["animated"] and not facts["renderFrame"]:
-            self.warnings.add(
-                "The page has no CSS or Web Animations and does not define window.renderFrame, "
-                "so every frame shows the same still picture.")
+            nothing = ("The page has no running CSS, Web or SVG animations and does not "
+                       "define window.renderFrame, so ")
+            self.warnings.add(nothing + (
+                "every frame shows the same still picture." if len(distinct) == 1 else
+                "what moves in it follows real time and plays at the wrong speed. Draw it from "
+                "t in window.renderFrame."))
         elif total > 1 and len(distinct) == 1:
             self.warnings.add(
                 "All captured frames are identical: nothing visible changes with t.")
@@ -1008,7 +1112,7 @@ class Renderer:
         await self._capture(pages, frames, self.encoder.write)
         self.events.progress("encoding", 0, len(frames))
         await self.encoder.finish()
-        size = place_output(self.root, job.output, destination, self._set_partial)
+        size = self._place(destination)
         return size, job.width, job.height
 
     async def _sheet(self, browser, pages, frames):
@@ -1026,7 +1130,7 @@ class Renderer:
         await page.set_content(sheet_html(layout, [t for _, t in frames], jpegs))
         destination = os.path.join(self.tmp, "sheet.png")
         await page.screenshot(path=destination, type="png")
-        size = place_output(self.root, job.output, destination, self._set_partial)
+        size = self._place(destination)
         return size, layout.width, layout.height
 
 
@@ -1046,6 +1150,11 @@ def main(argv):
         os._exit(0 if events.succeeded else 1)
 
     def on_signal(_signum, _frame):
+        # Python runs this between two steps of the code below. Past the
+        # point of no return let that code go on to its final event; masking
+        # the signal would not do, the file-reading threads still get it.
+        if events.finished or (renderer is not None and renderer.committed):
+            return
         events.error("cancelled", "The render was stopped before it finished.")
         leave()
 

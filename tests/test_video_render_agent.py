@@ -114,7 +114,8 @@ def test_place_output_creates_parents_and_replaces(tmp_path):
     agent.place_output(root, "a/b/v.mp4", source)
     assert (root / "a/b/v.mp4").read_bytes() == b"new"
     assert os.listdir(root / "a/b") == ["v.mp4"]
-    assert os.path.dirname(seen[0]) == str(root / "a/b") and seen[1] is None
+    assert os.path.dirname(seen[0]) == str(root / "a/b")
+    assert len(seen) == 1
 
 
 def test_place_output_refuses_links_and_non_files(tmp_path):
@@ -262,3 +263,72 @@ def test_program_reports_errors_as_one_event(argument, code):
     assert result.returncode == 1, result.stderr
     [event] = [json.loads(line) for line in result.stdout.splitlines()]
     assert (event["event"], event["code"]) == ("error", code)
+
+
+def test_oversized_files_are_refused_unread(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent, "MAX_ASSET_BYTES", 2 * 1024 * 1024)
+    with open(tmp_path / "big.png", "wb") as handle:
+        handle.truncate(2 * 1024 * 1024)
+    assert len(agent.read_workspace_file(tmp_path, "big.png")) == 2 * 1024 * 1024
+    with open(tmp_path / "big.png", "wb") as handle:
+        handle.truncate(5 * 1024 * 1024)
+    with pytest.raises(agent.AssetTooLarge, match="big.png is 5 MB, over the limit of 2 MB"):
+        agent.read_workspace_file(tmp_path, "big.png")
+
+
+# main() with the browser work replaced by placing a ready file, and a SIGTERM
+# sent to itself at one chosen point.
+_SIGNAL_DRIVER = """
+import importlib.util, json, os, signal, sys
+script, root, point = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("agent", script)
+agent = importlib.util.module_from_spec(spec)
+sys.modules["agent"] = agent
+spec.loader.exec_module(agent)
+stop = lambda: os.kill(os.getpid(), signal.SIGTERM)
+real_write, real_replace, real_copy = os.write, os.replace, agent.shutil.copyfileobj
+
+def write(fd, data):
+    if point == "final event" and b'"done"' in data:
+        stop()
+    return real_write(fd, data)
+
+def replace(a, b):
+    real_replace(a, b)
+    if point == "after rename":
+        stop()
+
+def copy(a, b, n):
+    real_copy(a, b, n)
+    if point == "copy":
+        stop()
+
+async def run(self):
+    source = os.path.join(self.tmp, "x")
+    open(source, "wb").write(b"new")
+    size = self._place(source)
+    self.events.finish({"event": "done", "bytes": size})
+
+os.write, os.replace, agent.shutil.copyfileobj = write, replace, copy
+agent.Renderer.run = run
+agent.WORKSPACE = root
+agent.Renderer.__init__.__defaults__ = (root,)
+agent.main(["render", json.dumps({"mode": "render", "html": "a.html", "output": "v.mp4",
+    "width": 640, "height": 360, "fps": 30, "duration": 1})])
+"""
+
+
+@pytest.mark.parametrize("point,event,content", [
+    ("never", "done", b"new"), ("copy", "error", b"old"),
+    ("after rename", "done", b"new"), ("final event", "done", b"new"),
+])
+def test_sigterm_agrees_with_the_output_file(tmp_path, point, event, content):
+    (tmp_path / "v.mp4").write_bytes(b"old")
+    result = subprocess.run(
+        [sys.executable, "-c", _SIGNAL_DRIVER, str(SCRIPT), str(tmp_path), point],
+        capture_output=True, text=True, timeout=60)
+    [last] = [json.loads(line) for line in result.stdout.splitlines()]
+    assert last["event"] == event, result.stderr
+    assert result.returncode == (0 if event == "done" else 1)
+    assert (tmp_path / "v.mp4").read_bytes() == content
+    assert os.listdir(tmp_path) == ["v.mp4"]
