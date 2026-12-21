@@ -56,7 +56,7 @@ def test_candidate_rules_matches_idle_opus():
 
 
 def test_candidate_rules_matches_all_opus_generations():
-    for model in ("claude-opus-4-6", "claude-opus-4-7", "claude-opus-5", "claude-opus-5-5"):
+    for model in ("claude-opus-4-6", "claude-opus-4-7", "claude-opus-5", "claude-opus-5-5", "claude-opus-5-6"):
         rules, _ = candidate_rules(model, _meta()["last_message_at"], 10, now=NOW)
         assert rules, model
 

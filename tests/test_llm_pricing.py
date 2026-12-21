@@ -136,6 +136,23 @@ def test_sonnet_5_5_prices_like_sonnet_5_with_standard_cache_rates():
     assert estimate_cost_usd("anthropic", "claude-sonnet-5", metrics) == pytest.approx(18.70)
 
 
+@pytest.mark.parametrize("model, expected", [
+    # input + output + read (5% of input) + 5m write (1.25x) + 1h write (2x)
+    ("claude-opus-5-6", 4 + 20 + 0.20 + 5 + 8),
+    ("claude-sonnet-5-6", 2 + 10 + 0.10 + 2.50 + 4),
+])
+def test_5_6_models_list_rates(model, expected):
+    metrics = {
+        "input_tokens": 1_000_000,
+        "output_tokens": 1_000_000,
+        "cache_read_input_tokens": 1_000_000,
+        "cache_creation_input_tokens": 2_000_000,
+        "cache_creation_5m_input_tokens": 1_000_000,
+        "cache_creation_1h_input_tokens": 1_000_000,
+    }
+    assert estimate_cost_usd("anthropic", model, metrics) == pytest.approx(expected)
+
+
 _HAIKU_5_5_METRICS = {
     "input_tokens": 1_000_000,
     "output_tokens": 1_000_000,

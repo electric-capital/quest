@@ -178,6 +178,76 @@ def test_sonnet_5_5_request_carries_adaptive_thinking_and_high_effort():
     assert "tool_choice" not in fake.captured_kwargs  # forced tool use 400s
 
 
+@pytest.mark.parametrize("model", ["claude-opus-5-6", "claude-sonnet-5-6"])
+def test_5_6_request_carries_adaptive_thinking_and_medium_effort(model):
+    provider = AnthropicProvider()
+    session = _make_session(provider, model)
+    _, fake = _run_stream(provider, session, "hello", _text_events())
+
+    assert fake.captured_kwargs["model"] == model
+    assert provider._resolve_region(model) == "global"
+    assert fake.captured_kwargs["max_tokens"] == 128_000
+    assert fake.captured_kwargs["thinking"] == {"type": "adaptive"}
+    assert fake.captured_kwargs["output_config"] == {"effort": "medium"}
+    assert "tool_choice" not in fake.captured_kwargs  # forced tool use 400s
+
+
+def _history_with_thinking():
+    return [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "", "signature": "sig"},
+            {"type": "redacted_thinking", "data": "x"},
+            {"type": "tool_use", "id": "t1", "name": "f", "input": {}},
+        ]},
+    ]
+
+
+@pytest.mark.parametrize("model", [
+    "claude-opus-5-6", "claude-sonnet-5-6", "anthropic:claude-opus-5-6",
+])
+def test_5_6_session_from_history_starts_without_thinking_blocks(model, monkeypatch):
+    """These models 400 on a thinking block whose prefix changed, and a
+    rebuilt session may have a new system prompt or tools."""
+    provider = AnthropicProvider()
+    if ":" in model:  # an Anthropic API instance's model, matched by wire id
+        monkeypatch.setattr(provider, "_get_vertex_model_id", lambda m: m.split(":")[1])
+    history = _history_with_thinking()
+    session = provider.create_session(model, "new prompt", [], history=history)
+    assert [b["type"] for b in session.messages[1]["content"]] == ["tool_use"]
+    assert history == _history_with_thinking()  # the caller's copy is untouched
+
+
+def test_5_6_live_session_replays_its_own_thinking_blocks():
+    provider = AnthropicProvider()
+    session = _make_session(provider, "claude-opus-5-6")
+    _run_stream(provider, session, "hello", [
+        _message_start(), _block_start("thinking"),
+        _delta("signature_delta", signature="sig"), _BLOCK_STOP,
+        _block_start("text"), _delta("text_delta", text="hi"), _BLOCK_STOP,
+    ])
+    _, fake = _run_stream(provider, session, "again", _text_events())
+    assert [b["type"] for b in fake.captured_kwargs["messages"][1]["content"]] == [
+        "thinking", "text",
+    ]
+
+
+def test_5_6_history_repair_drops_thinking_blocks():
+    provider = AnthropicProvider()
+    session = _make_session(provider, "claude-opus-5-6")
+    session.messages.extend(_history_with_thinking())
+    session.messages.append({"role": "user", "content": "never answered t1"})
+    assert provider.repair_session_history(session) == 1
+    assert [b["type"] for b in session.messages[1]["content"]] == ["tool_use"]
+
+
+def test_earlier_models_keep_thinking_blocks_from_history():
+    session = AnthropicProvider().create_session(
+        "claude-opus-4-8", "sys", [], history=_history_with_thinking(),
+    )
+    assert session.messages == _history_with_thinking()
+
+
 def test_haiku_5_5_request_carries_adaptive_thinking_and_medium_effort():
     """Haiku 5.5 thinks by default; the registry pins its effort at the
     model's own ``medium`` default and the 128K output cap. Sampling params
@@ -251,6 +321,8 @@ def test_registry_lists_selectable_levels_per_model():
     # Models that cannot run without thinking offer no "none"
     assert "none" not in resolve_model("claude-opus-5-5").thinking_efforts
     assert "none" not in resolve_model("claude-sonnet-5-5").thinking_efforts
+    assert "none" not in resolve_model("claude-opus-5-6").thinking_efforts
+    assert "none" not in resolve_model("claude-sonnet-5-6").thinking_efforts
     # Gemini entries document the API default and offer the three levels
     assert resolve_model("gemini-4-argon").thinking_efforts == ("low", "medium", "high")
     assert resolve_model("gemini-4-carbon").thinking_efforts == ("low", "medium", "high")

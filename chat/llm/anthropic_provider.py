@@ -47,6 +47,49 @@ logger = logging.getLogger(__name__)
 # once Vertex accepts a ``fallback-credit-*`` beta.
 REFUSAL_FALLBACK_BETAS: tuple[str, ...] = ()
 
+# Wire ids of models that reject, on every account, a request replaying a
+# thinking block whose prefix (system prompt, tools, every earlier message)
+# is not the one it was produced under. Earlier models with the same check
+# may only ignore it, depending on the account's age. Quest rebuilds a
+# session from its history whenever the system prompt or tools change, and
+# after a restart, so for these models a session starts without the
+# history's thinking blocks; blocks produced within the live session, whose
+# prefix is append-only, are replayed. The API's own remedy
+# (``block_binding.prefix_mismatch_behavior: "drop_block"``) needs a beta
+# header, which Vertex can reject outright -- see REFUSAL_FALLBACK_BETAS.
+STRICT_THINKING_PREFIX_MODELS = frozenset({"claude-opus-5-6", "claude-sonnet-5-6"})
+
+_THINKING_BLOCK_TYPES = frozenset({"thinking", "redacted_thinking"})
+
+
+def strip_thinking_blocks(messages: list) -> list:
+    """Copy of an Anthropic history without its thinking blocks.
+
+    Thinking blocks are bound to the exact request prefix they were produced
+    under (system prompt, tools, and every earlier message). Once that
+    prefix changes -- compaction puts a summary in front of the kept span, a
+    rebuilt session has a new system prompt -- replaying them is a 400 on
+    the models in ``STRICT_THINKING_PREFIX_MODELS``; on Opus 5.5, Sonnet 5.5
+    and Haiku 5.5 it is a 400 for accounts created on or after 2026-08-31
+    and may go unnoticed on older ones. Removing *all* thinking blocks is an
+    allowed edit (removing some from the middle is not); the model continues
+    without that earlier reasoning. Assistant turns that were only thinking
+    never persist (provider guard), so stripping can't leave an empty
+    assistant message behind. The input messages are not modified.
+    """
+    stripped = []
+    for msg in messages:
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if not isinstance(content, list) or msg.get("role") != "assistant":
+            stripped.append(msg)
+            continue
+        blocks = [
+            b for b in content
+            if not (isinstance(b, dict) and b.get("type") in _THINKING_BLOCK_TYPES)
+        ]
+        stripped.append(msg if len(blocks) == len(content) else {**msg, "content": blocks})
+    return stripped
+
 
 class AnthropicStreamRefusal(RuntimeError):
     """Raised when an Anthropic stream ends with ``stop_reason: "refusal"``.
@@ -342,11 +385,14 @@ class AnthropicProvider(LLMProvider):
             from anthropic import BetaFallbackState
 
             fallback_state = BetaFallbackState()
+        messages = list(history) if history else []
+        if self._get_vertex_model_id(model) in STRICT_THINKING_PREFIX_MODELS:
+            messages = strip_thinking_blocks(messages)
         session = AnthropicSession(
             model=model,
             system_prompt=system_prompt,
             tools=anthropic_tools,
-            messages=list(history) if history else [],
+            messages=messages,
             thinking_effort=thinking_effort,
             fallback_state=fallback_state,
         )
@@ -1030,6 +1076,13 @@ class AnthropicProvider(LLMProvider):
                     }]
                 msg["content"] = kept
                 repaired += dropped
+
+        if repaired and (
+            self._get_vertex_model_id(getattr(session, "model", ""))
+            in STRICT_THINKING_PREFIX_MODELS
+        ):
+            # The repair edited messages that later thinking blocks are bound to.
+            messages[:] = strip_thinking_blocks(messages)
 
         return repaired
 

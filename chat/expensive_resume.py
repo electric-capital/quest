@@ -58,6 +58,7 @@ EXPENSIVE_RESUME_RULES: tuple[ExpensiveResumeRule, ...] = (
             "claude-opus-4-8",
             "claude-opus-5",
             "claude-opus-5-5",
+            "claude-opus-5-6",
         ),
         min_context_tokens=300_000,
         min_idle_seconds=2 * 60 * 60,
