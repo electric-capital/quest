@@ -11,7 +11,7 @@ import { Download } from 'lucide-react';
 import { useWorkspaceDownload } from '../hooks/useWorkspaceDownload';
 import { getFileIconInfo } from '../utils/fileIcons';
 import { LazyFileViewerModal } from './LazyFileViewerModal';
-import { isImageFile, isJsonFile, isPdfFile, isCsvFile } from './FileBrowser';
+import { isImageFile, isJsonFile, isPdfFile, isCsvFile, isVideoFile } from './FileBrowser';
 import type { SubagentReturnFileEntry } from '../api/types';
 import './SubagentReturnFilesPreview.css';
 
@@ -81,6 +81,7 @@ export const SubagentReturnFilesPreview = React.memo(function SubagentReturnFile
           isJson={isJsonFile(viewerFile.name)}
           isPdf={isPdfFile(viewerFile.name)}
           isCsv={isCsvFile(viewerFile.name)}
+          isVideo={isVideoFile(viewerFile.name)}
           onClose={() => setViewerFile(null)}
           onDownload={() => void handleDownload(viewerFile)}
         />

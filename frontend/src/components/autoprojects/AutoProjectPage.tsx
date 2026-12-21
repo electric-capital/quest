@@ -10,7 +10,7 @@ import { overwritePromptText, useWorkspaceCopy } from '../../hooks/useWorkspaceC
 import { useWorkspaceDownload } from '../../hooks/useWorkspaceDownload'
 import { autoprojectRunPath, autoprojectPath } from '../../utils/autoprojectsRoute'
 import { DocConfirmDialog } from '../docs/DocConfirmDialog'
-import { FileBrowser, isCsvFile, isImageFile, isJsonFile, isPdfFile, isViewableFile, type FileBrowserListing } from '../FileBrowser'
+import { FileBrowser, isCsvFile, isImageFile, isJsonFile, isPdfFile, isVideoFile, isViewableFile, type FileBrowserListing } from '../FileBrowser'
 import { LazyFileViewerModal } from '../LazyFileViewerModal'
 import { AutoProjectAgentBrief } from './AutoProjectAgentBrief'
 import { AutoProjectArtifacts } from './AutoProjectArtifacts'
@@ -364,6 +364,7 @@ export function AutoProjectPage({ autoprojectId, runConversationId }: { autoproj
           isJson={isJsonFile(viewer.filename)}
           isPdf={isPdfFile(viewer.filename)}
           isCsv={isCsvFile(viewer.filename)}
+          isVideo={isVideoFile(viewer.filename)}
           onClose={() => setViewer(null)}
           onDownload={handleDownloadViewerFile}
         />
