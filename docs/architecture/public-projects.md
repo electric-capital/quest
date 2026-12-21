@@ -62,7 +62,7 @@ The `autoprojects` [feature gate](feature-gates.md#enforcement-layers-autoprojec
 
 ## Public sandbox profile (two images, one Dockerfile)
 
-There are two podman images, the `restricted` and `public` targets of the multi-stage `Dockerfile.script-runner`: a shared `base` stage (tools, pip packages, LibreOffice) built once, and a thin stage per image with its own packages and entrypoint, so the tooling inside can still be customized independently (see [Script Runner Architecture](script-runner.md)):
+There are two podman images, the `restricted` and `public` targets of the multi-stage `Dockerfile.script-runner`: a shared `base` stage (tools, pip packages, LibreOffice, FFmpeg) built once, and a thin stage per image with its own packages and entrypoint, so the tooling inside can still be customized independently (see [Script Runner Architecture](script-runner.md)):
 
 | | Restricted (default) | Public |
 |---|---|---|

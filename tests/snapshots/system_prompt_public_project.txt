@@ -105,7 +105,7 @@ filter is JSON: {"column": "<name>", "op": "<op>", "value": ...} leaves combined
 
 
 **The sandbox (run_script / run_python):**
-- Has open internet access: fetch public URLs and APIs with `requests` / `httpx` / `curl` / `wget`. Pre-installed Python packages include requests, httpx, beautifulsoup4, lxml, openpyxl, python-docx, matplotlib, seaborn, and pypdf.
+- Has open internet access: fetch public URLs and APIs with `requests` / `httpx` / `curl` / `wget`. Pre-installed Python packages include requests, httpx, beautifulsoup4, lxml, openpyxl, python-docx, matplotlib, seaborn, and pypdf. `ffmpeg` / `ffprobe` handle short video jobs (720p or lower): pass `-threads 2` both before `-i` and for the output or the encode runs out of memory, and write `.mp4` with `-c:v libx264 -preset veryfast -pix_fmt yuv420p -movflags +faststart`.
 - Private network destinations (LAN addresses, cloud metadata) are blocked; only the public internet is reachable.
 - This conversation's workspace is mounted read-write at `/workspace` and the project's shared workspace at `/project`, so scripts can read uploaded files from either and write results the user can see in the file browser (to `/workspace` unless the result is a finished deliverable for the project).
 

@@ -263,8 +263,8 @@ def warm_podman_image(image_name: str) -> Optional[float]:
     Every sandbox run (chat/gemini_api/tool_handlers/sandbox.py) starts the
     container with ``--userns=keep-id``. The first such run after an image is
     built or rebuilt makes podman copy ALL of the image's layers with shifted
-    ownership -- ~20 s of kernel time for the ~1 GB sandbox images on a fast
-    disk, longer on slow ones -- and a run killed mid-copy (the tool's
+    ownership -- ~20 s of kernel time per GB on a fast disk (the sandbox
+    images are ~1.4 GB), longer on slow ones -- and a run killed mid-copy (the tool's
     timeout) throws the partial copy away, so with short script timeouts
     every run dies at ``exit_code -9`` and the copy never completes. Doing it
     here, once, keeps that cost out of the tool timeouts. A warm image costs
@@ -383,7 +383,7 @@ def sandbox_image_builds(quest_env: str) -> list:
 
     The two sandbox images are two targets of one multi-stage Dockerfile:
     the ``base`` stage (Debian tools, pip packages, headless LibreOffice with
-    fonts, warm caches -- nearly all of the ~1 GB) is built once and its
+    fonts, FFmpeg, warm caches -- nearly all of the ~1.4 GB) is built once and its
     layers are shared, so the second image is a few seconds of thin layers
     on top. ``target`` is None for a single-stage Dockerfile. ``extra_sources``
     are the files the target COPYs; a change to any of them, or to the
@@ -429,7 +429,7 @@ def remove_superseded_podman_image(image_name: str, old_image_id: Optional[str])
     """Delete the image a rebuild of ``image_name`` just replaced.
 
     A rebuild leaves the previous build behind as an untagged ``<none>``
-    image: ~1 GB per sandbox image plus its ~1 GB id-mapped layer copy,
+    image: ~1.4 GB per sandbox image plus its ~1.4 GB id-mapped layer copy,
     twice per deploy, so a few deploys pile up many GB of dead layers and
     bloat the podman store. This removes exactly that one superseded
     image -- not a blanket ``podman image prune``, which would also throw
