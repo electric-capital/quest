@@ -19,7 +19,7 @@ import logging
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Select, and_, case, func, literal, or_, select
+from sqlalchemy import Select, case, func, literal, select
 
 from config.inference_providers import (
     INSTANCE_KINDS,
@@ -1401,7 +1401,7 @@ async def _collect_usage_buckets(
     way. The query splits each (conversation, model) into (at most) a
     normal- and a long-context bucket so tier pricing is exact, and into
     one bucket per pricing period (``pricing_period_starts()``: the
-    moments the model's rates changed) so every estimated bucket is priced
+    moments any model's rates changed) so every estimated bucket is priced
     at the rate set in force when its calls were made; the buckets merge
     back into one entry per key.
 
@@ -1448,7 +1448,7 @@ async def _collect_usage_buckets(
                 if overrides else LONG_CONTEXT_THRESHOLD
             )
             long_context = case((context_size > threshold, 1), else_=0)
-            pricing_period = _pricing_period_column(row_cls, provider)
+            pricing_period = _pricing_period_column(row_cls)
             if cost_spec is not None:
                 # Rows carrying a provider-reported amount are bucketed
                 # apart from the ones that must be estimated, so a mixed
@@ -1592,34 +1592,34 @@ async def _collect_usage_buckets(
     return by_key, user_ids
 
 
-def _pricing_period_column(row_cls, provider: str):
-    """Per-row pricing period of a ``provider`` table, for the GROUP BY.
+def _pricing_period_column(row_cls):
+    """Per-row pricing period, for the GROUP BY.
 
-    The ISO timestamp of the latest rate change at or before the row's
-    ``created_at`` for a model whose rates changed over time
-    (``pricing_period_starts()``), else ``''`` -- the open-ended first
-    period, which ``estimate_cost_usd(at=datetime.min)`` selects. None when
-    no model of the provider has a dated price (nothing to group on). The
-    model is matched on the full id for the Vertex tables and on the wire
-    id -- bare or behind an ``<instance>:`` qualifier -- for the shared
-    ``llm_calls_openrouter`` table.
+    The ISO timestamp of the latest rate change of ANY model
+    (``pricing_period_starts()``, all providers) at or before the row's
+    ``created_at``, else ``''`` -- the open-ended first period, which
+    ``estimate_cost_usd(at=datetime.min)`` selects. None when no model has a
+    dated price (nothing to group on).
+
+    Rows are deliberately not matched to the model whose price changed: one
+    dated entry also prices rows under other ids (a direct-API
+    ``<instance>:<wire_id>``, a Bedrock profile of the same Claude model).
+    Splitting an unaffected model's rows is harmless, since both buckets
+    price alike and merge back into one entry.
     """
-    whens = []
-    for model_key, starts in pricing_period_starts(provider).items():
-        if provider == "openrouter":
-            suffix = ":" + model_key
-            matches = or_(
-                row_cls.model == model_key,
-                func.substr(row_cls.model, -len(suffix)) == suffix,
-            )
-        else:
-            matches = row_cls.model == model_key
-        # Latest boundary first: the first true WHEN wins.
-        for start in reversed(starts):
-            whens.append((and_(matches, row_cls.created_at >= start), start.isoformat()))
-    if not whens:
+    moments = sorted({
+        start
+        for provider in _USAGE_FIELDS_BY_PROVIDER
+        for starts in pricing_period_starts(provider).values()
+        for start in starts
+    }, reverse=True)
+    if not moments:
         return None
-    return case(*whens, else_="")
+    # Latest boundary first: the first true WHEN wins.
+    return case(
+        *((row_cls.created_at >= start, start.isoformat()) for start in moments),
+        else_="",
+    )
 
 
 def _group_buckets_by_conversation(

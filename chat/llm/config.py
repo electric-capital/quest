@@ -400,6 +400,43 @@ MODEL_REGISTRY: dict[str, dict[str, Any]] = {
         # reasoning_extraction). Same client-side refusal-fallback chain.
         "refusal_fallback_models": ["claude-opus-4-8"],
     },
+    # Opus 5.6 and Sonnet 5.6, released 2026-12-21. Same limits and list
+    # prices as their 5.5 predecessors, served on Vertex's global and
+    # multi-region endpoints only. Thinking is always on for both
+    # (``disabled``, ``budget_tokens`` and Sonnet 5.5's ``between_tools``
+    # all 400) and both default to "medium" effort -- one level below
+    # Sonnet 5.5's "high". Replaying a thinking block after its prefix
+    # (system prompt, tools, earlier messages) changed is a 400 on every
+    # account; see STRICT_THINKING_PREFIX_MODELS in anthropic_provider.py.
+    # No earlier model reads their thinking blocks, so a refusal fallback
+    # or a switch away runs without them (dropped server-side, no error).
+    "claude-sonnet-5-6": {
+        "provider": "anthropic",
+        "display_name": "Claude Sonnet 5.6",
+        "vertex_model_id": "claude-sonnet-5-6",
+        "vertex_region": "global",
+        "max_input_tokens": 1_000_000,
+        "max_output_tokens": 128_000,
+        "thinking_effort": "medium",
+        "thinking_efforts": ["low", "medium", "high", "xhigh", "max"],
+        # Sonnet 5.5's decline categories plus cryptanalysis; same chain.
+        "refusal_fallback_models": ["claude-sonnet-5"],
+    },
+    # Requires 30-day data retention: the Google Cloud project has to
+    # enable the model (and accept that) on its Model Garden page first.
+    "claude-opus-5-6": {
+        "provider": "anthropic",
+        "display_name": "Claude Opus 5.6",
+        "vertex_model_id": "claude-opus-5-6",
+        "vertex_region": "global",
+        "max_input_tokens": 1_000_000,
+        "max_output_tokens": 128_000,
+        "thinking_effort": "medium",
+        "thinking_efforts": ["low", "medium", "high", "xhigh", "max"],
+        # Declines cyber, bio, cryptanalysis and frontier_llm requests.
+        # Opus 4.8 is a permitted fallback target, as for Opus 5.5.
+        "refusal_fallback_models": ["claude-opus-4-8"],
+    },
 }
 
 

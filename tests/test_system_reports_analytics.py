@@ -593,6 +593,38 @@ def test_pricing_periods_price_each_call_at_the_rate_in_force(_isolated_db, monk
     assert usage["total"]["estimated_cost_usd"] == pytest.approx(25.0)
 
 
+@pytest.mark.parametrize("provider, model", [
+    ("anthropic", "claude-sonnet-5-5"),
+    ("anthropic", "anthropic:claude-sonnet-5-5"),  # Claude API instance
+    ("openrouter", "bedrock:global.anthropic.claude-sonnet-5-5-20260928-v1:0"),
+])
+def test_sonnet_5_5_cache_read_cut_reaches_every_row_id(_isolated_db, monkeypatch, provider, model):
+    """The dated static rate also prices rows whose id is not the registry
+    id, so their buckets must be split at the change too."""
+    store, models_mod = _isolated_db
+    import config.inference_providers as ip
+    monkeypatch.setattr(ip, "instance_model_pricing", lambda wire_id, at=None: None)
+    raw_usage = (
+        {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 1_000_000}
+        if provider == "anthropic" else
+        {"prompt_tokens": 1_000_000, "completion_tokens": 0, "cached_prompt_tokens": 1_000_000}
+    )
+    row_cls = models_mod.LlmCallAnthropic if provider == "anthropic" else models_mod.LlmCallOpenRouter
+    conv = str(uuid.uuid4())
+    for created in (datetime(2026, 10, 1), datetime(2026, 11, 1)):
+        row = _run(store.record_api_call(
+            conversation_id=conv, user_id=1, model=model,
+            call_type=models_mod.ApiCallType.TOP_LEVEL,
+            input_tokens=0, output_tokens=0, duration_ms=1,
+            provider=provider, raw_usage=raw_usage,
+        ))
+        _set_created_at(store, row_cls, row["id"], created)
+
+    (entry,) = _run(store.get_usage_by_model_for_conversations([conv]))[conv]["models"]
+    assert entry["call_count"] == 2
+    assert entry["estimated_cost_usd"] == pytest.approx(0.20 + 0.10)
+
+
 def test_pricing_periods_follow_retired_instance_snapshots(_isolated_db):
     """A refreshed instance pricing snapshot prices the calls made before
     the refresh at the retired snapshot, whether the rows carry the

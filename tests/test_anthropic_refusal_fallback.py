@@ -87,6 +87,12 @@ def test_sonnet_5_5_resolves_sonnet_5_fallback_chain():
     assert provider._get_fallback_chain("claude-sonnet-5-5") == ("claude-sonnet-5",)
 
 
+def test_5_6_models_resolve_fallback_chains():
+    provider = AnthropicProvider()
+    assert provider._get_fallback_chain("claude-opus-5-6") == ("claude-opus-4-8",)
+    assert provider._get_fallback_chain("claude-sonnet-5-6") == ("claude-sonnet-5",)
+
+
 def test_haiku_5_5_resolves_haiku_4_5_fallback_chain():
     provider = AnthropicProvider()
     assert provider._get_fallback_chain("claude-haiku-5-5") == ("claude-haiku-4.5",)

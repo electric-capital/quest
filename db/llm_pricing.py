@@ -12,7 +12,12 @@ ESTIMATE, not billing truth:
   differences are not modeled (Vertex list prices match the providers' own).
 - Claude Sonnet 5's launch $2/$10 promo became its standard list rate
   (the scheduled 2026-09-01 increase to $3/$15 was cancelled; checked
-  2026-09-28). Sonnet 5.5 launched at the same $2/$10.
+  2026-09-28). Sonnet 5.5 launched at the same $2/$10,
+  with cache reads at $0.20 until Anthropic cut them to $0.10 on 2026-10-07
+  (its release notes; Vertex is assumed to have changed the same day).
+- Claude Opus 5.6 ($4/$20) and Sonnet 5.6 ($2/$10) both read cache at 5% of
+  the input rate (checked 2026-12-21). Global-endpoint rates; the us/eu
+  multi-regions bill 10% more.
 - Claude Haiku 5.5 is priced by prompt length: $0.10/$0.50 up to 100K
   prompt tokens, $0.50/$2.50 above (checked 2026-10-07).
 - Gemini 3.6/3.7/3.8 Flash have an introductory $0.75/$3.75 promo through
@@ -119,10 +124,10 @@ _GEMINI_PRICING: dict[str, dict] = {
 # Anthropic rates per 1M tokens. Cache rates derive from the input rate via
 # the standard multipliers below (read 0.1x; write 1.25x for 5m TTL, 2x for
 # 1h TTL). An entry may override the read multiplier with ``cache_read_mult``
-# (Opus 5.5 reads cache at 0.05x its input rate, checked 2026-09-22). The
+# (0.05x on Opus 5.5, the 5.6 models, and Sonnet 5.5 since 2026-10-07). The
 # multipliers apply to the tier's input rate, so a ``long_context`` block
 # only needs input/output.
-_ANTHROPIC_PRICING: dict[str, dict] = {
+_ANTHROPIC_PRICING: dict[str, dict | list[dict]] = {
     "claude-haiku-4.5": {"input": 1.00, "output": 5.00},
     "claude-haiku-5-5": {
         "input": 0.10, "output": 0.50,
@@ -131,12 +136,17 @@ _ANTHROPIC_PRICING: dict[str, dict] = {
     },
     "claude-sonnet-4-6": {"input": 3.00, "output": 15.00},
     "claude-sonnet-5": {"input": 2.00, "output": 10.00},
-    "claude-sonnet-5-5": {"input": 2.00, "output": 10.00},
+    "claude-sonnet-5-5": [
+        {"input": 2.00, "output": 10.00},
+        {"effective_from": "2026-10-07", "input": 2.00, "output": 10.00, "cache_read_mult": 0.05},
+    ],
+    "claude-sonnet-5-6": {"input": 2.00, "output": 10.00, "cache_read_mult": 0.05},
     "claude-opus-4-6": {"input": 5.00, "output": 25.00},
     "claude-opus-4-7": {"input": 5.00, "output": 25.00},
     "claude-opus-4-8": {"input": 5.00, "output": 25.00},
     "claude-opus-5": {"input": 5.00, "output": 25.00},
     "claude-opus-5-5": {"input": 4.00, "output": 20.00, "cache_read_mult": 0.05},
+    "claude-opus-5-6": {"input": 4.00, "output": 20.00, "cache_read_mult": 0.05},
 }
 
 _ANTHROPIC_CACHE_READ_MULT = 0.10
@@ -487,8 +497,8 @@ def pricing_period_starts(provider: str) -> dict[str, list[datetime]]:
     rows carry ``<instance>:<wire_id>`` or a bare legacy id) and the
     moments come from the static tables plus the retired instance pricing
     snapshots (``instance_pricing_period_starts()``). The grouped read
-    query turns this into a per-row pricing-period column so no bucket it
-    prices spans a rate change.
+    query splits its buckets at every one of these moments, whatever the
+    row's model, so no bucket it prices spans a rate change.
     """
     if provider == "openrouter":
         from config.inference_providers import instance_pricing_period_starts

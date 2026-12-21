@@ -566,49 +566,16 @@ def build_summary_message_text(summary: str, appendix: str) -> str:
     return "\n".join(parts)
 
 
-_ANTHROPIC_THINKING_BLOCK_TYPES = frozenset({"thinking", "redacted_thinking"})
-
-
-def _strip_anthropic_thinking(kept: list) -> list:
-    """Drop thinking blocks from the kept span of an Anthropic history.
-
-    Anthropic thinking blocks are bound to the exact request prefix they
-    were produced under (system prompt, tools, and every earlier message).
-    Compaction replaces everything before the kept span with a new summary
-    turn, so every kept block fails that prefix check on replay: older
-    accounts get the block silently ignored, while accounts created on or
-    after 2026-08-31 get a 400 on Opus 5.5 (and Fable-class) models. The
-    API strips prior-turn thinking before the model sees it anyway, so
-    removing the blocks loses nothing. Removing *all* thinking blocks is an
-    allowed edit (removing some from the middle is not). Assistant turns
-    that were only thinking never persist (provider guard), so stripping
-    can't leave an empty assistant message behind.
-    """
-    stripped = []
-    for msg in kept:
-        content = msg.get("content") if isinstance(msg, dict) else None
-        if msg.get("role") != "assistant" or not isinstance(content, list):
-            stripped.append(msg)
-            continue
-        blocks = [
-            b for b in content
-            if not (isinstance(b, dict) and b.get("type") in _ANTHROPIC_THINKING_BLOCK_TYPES)
-        ]
-        if len(blocks) == len(content):
-            stripped.append(msg)
-        else:
-            stripped.append({**msg, "content": blocks})
-    return stripped
-
-
 def _build_new_history(
     provider_name: str, summary_text: str, kept: list,
 ) -> list:
     if provider_name == "anthropic":
+        from chat.llm.anthropic_provider import strip_thinking_blocks
+
         return [
             {"role": "user", "content": summary_text},
             {"role": "assistant", "content": [{"type": "text", "text": _ACK_TEXT}]},
-        ] + _strip_anthropic_thinking(kept)
+        ] + strip_thinking_blocks(kept)
     return [
         {"role": "user", "parts": [{"text": summary_text}]},
         {"role": "model", "parts": [{"text": _ACK_TEXT}]},

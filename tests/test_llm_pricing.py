@@ -122,7 +122,7 @@ def test_opus_5_5_cache_read_override_is_five_percent_of_input():
     assert cost == pytest.approx(0.20)  # $4 input * 0.05
 
 
-def test_sonnet_5_5_prices_like_sonnet_5_with_standard_cache_rates():
+def test_sonnet_5_5_cache_read_cut_applies_from_its_date():
     metrics = {
         "input_tokens": 1_000_000,
         "output_tokens": 1_000_000,
@@ -131,9 +131,31 @@ def test_sonnet_5_5_prices_like_sonnet_5_with_standard_cache_rates():
         "cache_creation_5m_input_tokens": 1_000_000,
         "cache_creation_1h_input_tokens": 1_000_000,
     }
-    # $2 input + $10 output + $0.20 read + $2.50 (5m write) + $4 (1h write)
-    assert estimate_cost_usd("anthropic", "claude-sonnet-5-5", metrics) == pytest.approx(18.70)
-    assert estimate_cost_usd("anthropic", "claude-sonnet-5", metrics) == pytest.approx(18.70)
+    cost = lambda model, **kw: estimate_cost_usd("anthropic", model, metrics, **kw)
+    # $2 input + $10 output + read + $2.50 (5m write) + $4 (1h write), with
+    # the read at $0.20 before 2026-10-07 and $0.10 from then on.
+    assert cost("claude-sonnet-5-5", at=datetime(2026, 10, 6, 23, 59, 59)) == pytest.approx(18.70)
+    assert cost("claude-sonnet-5-5", at=datetime(2026, 10, 7)) == pytest.approx(18.60)
+    assert cost("claude-sonnet-5-5") == pytest.approx(18.60)
+    # Sonnet 5 keeps the standard 10% read rate.
+    assert cost("claude-sonnet-5") == pytest.approx(18.70)
+
+
+@pytest.mark.parametrize("model, expected", [
+    # input + output + read (5% of input) + 5m write (1.25x) + 1h write (2x)
+    ("claude-opus-5-6", 4 + 20 + 0.20 + 5 + 8),
+    ("claude-sonnet-5-6", 2 + 10 + 0.10 + 2.50 + 4),
+])
+def test_5_6_models_list_rates(model, expected):
+    metrics = {
+        "input_tokens": 1_000_000,
+        "output_tokens": 1_000_000,
+        "cache_read_input_tokens": 1_000_000,
+        "cache_creation_input_tokens": 2_000_000,
+        "cache_creation_5m_input_tokens": 1_000_000,
+        "cache_creation_1h_input_tokens": 1_000_000,
+    }
+    assert estimate_cost_usd("anthropic", model, metrics) == pytest.approx(expected)
 
 
 _HAIKU_5_5_METRICS = {
@@ -421,7 +443,7 @@ def test_date_ranged_entry_prices_each_period_at_its_own_rates(monkeypatch):
     # The threshold is read from the first set.
     assert long_context_threshold("anthropic", "claude-test") == 100_000
     assert long_context_threshold_overrides("anthropic")["claude-test"] == 100_000
-    assert pricing_period_starts("anthropic") == {"claude-test": [datetime(2026, 1, 1)]}
+    assert pricing_period_starts("anthropic")["claude-test"] == [datetime(2026, 1, 1)]
 
 
 def test_openrouter_periods_merge_static_dates_and_retired_snapshots(monkeypatch):
