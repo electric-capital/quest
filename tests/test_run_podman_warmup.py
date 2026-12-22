@@ -1,7 +1,7 @@
 """Tests for run.py's sandbox image warm-up (``warm_podman_image``).
 
 The first ``--userns=keep-id`` run of a freshly built image makes podman copy
-every layer with shifted ownership (tens of seconds for the ~1 GB sandbox
+every layer with shifted ownership (tens of seconds for the ~1.4 GB sandbox
 images). run.py pays that cost once at startup so it never lands inside a
 script's own timeout, where the kill discards the partial copy and every
 subsequent short-timeout run starts the copy over.

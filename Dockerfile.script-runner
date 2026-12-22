@@ -5,15 +5,15 @@
 #   podman build --target public -t quest-script-runner-public-<mode> -f Dockerfile.script-runner .
 #
 # The `base` stage holds everything the two sandboxes have in common (the
-# Debian tools, the pip packages, headless LibreOffice with fonts, the warm
-# caches). The `restricted` and `public` stages add what differs: the
+# Debian tools, the pip packages, headless LibreOffice with fonts, FFmpeg, the
+# warm caches). The `restricted` and `public` stages add what differs: the
 # restricted sandbox gets socat for the proxy bridge to the Quest API, the
 # public one gets the internet-workload packages (fetching, scraping, API
 # clients) -- each with its own entrypoint. Keep the stages separate rather
 # than a mode switch so the tooling in each can still diverge; keep the
 # shared part in `base` so podman builds it once: the two images share the
-# base layers (~850 MB, nearly all LibreOffice + fonts + pip), so the second
-# build is a few seconds of thin layers and the id-mapped layer copy that
+# base layers (~1.4 GB, nearly all LibreOffice + fonts + FFmpeg + pip), so the
+# second build is a few seconds of thin layers and the id-mapped layer copy that
 # run.py warms after a build is paid once for the shared part.
 FROM python:3.12-slim AS base
 
@@ -70,6 +70,17 @@ RUN chmod +x /usr/local/bin/soffice && ln -s soffice /usr/local/bin/libreoffice 
     LIBREOFFICE_PROFILE_DIR=/opt/libreoffice-profile \
         soffice --headless --convert-to pdf --outdir /tmp /tmp/warm-up.txt >/dev/null && \
     rm -f /tmp/warm-up.txt /tmp/warm-up.pdf && chmod -R a+rX /opt/libreoffice-profile
+
+# FFmpeg (ffmpeg + ffprobe) for trimming, converting, captioning and
+# assembling video inside the sandbox; matplotlib's FFMpegWriter picks it up
+# from PATH, so animations save as MP4. Debian's build has libx264, the AAC
+# encoder and libass / drawtext, which find the fonts installed above through
+# fontconfig. ~400 MB with its libraries, also without the recommended
+# packages: Debian links ffmpeg against its whole codec and device stack. Its
+# own layer, so a change here does not rebuild LibreOffice.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ffmpeg && \
+    rm -rf /var/lib/apt/lists/*
 
 ENV MPLBACKEND=Agg
 

@@ -8,7 +8,7 @@ import type { FileEntry } from '../api/types';
 import type { FileSource } from '../api/fileApi';
 import { FileBrowserStateProvider } from '../contexts/FileBrowserStateContext';
 import { DownloadWarningProvider } from '../contexts/DownloadWarningContext';
-import { FileBrowser, fileListEventMatchesSource } from './FileBrowser';
+import { FileBrowser, fileListEventMatchesSource, isVideoFile, isViewableFile } from './FileBrowser';
 
 const mocks = vi.hoisted(() => ({
   listFiles: vi.fn(),
@@ -52,8 +52,8 @@ vi.mock('../services/PersistentWebSocket', () => ({
 // The real modal is not under test; a stub (loaded through
 // LazyFileViewerModal's dynamic import) records its source.
 vi.mock('./FileViewerModal', () => ({
-  FileViewerModal: (props: { source?: FileSource; filePath: string }) => (
-    <div data-testid="file-viewer">{props.source?.kind}:{props.source?.id}|{props.filePath}</div>
+  FileViewerModal: (props: { source?: FileSource; filePath: string; isVideo?: boolean }) => (
+    <div data-testid="file-viewer" data-video={String(!!props.isVideo)}>{props.source?.kind}:{props.source?.id}|{props.filePath}</div>
   ),
 }));
 
@@ -160,6 +160,29 @@ describe('FileBrowser source', () => {
     renderCards(<FileBrowser source={PROJECT} />);
     fireEvent.click(await screen.findByText('notes.md'));
     expect((await screen.findByTestId('file-viewer')).textContent).toBe('project:p1|/notes.md');
+  });
+
+  it.each(['clip.mp4', 'CLIP.WEBM'])('opens %s in the viewer as a video', async (name) => {
+    serveListing({ 'project:p1:/': [entry(name)] });
+    renderCards(<FileBrowser source={PROJECT} />);
+    fireEvent.click(await screen.findByText(name));
+    const viewer = await screen.findByTestId('file-viewer');
+    expect(viewer.textContent).toBe(`project:p1|/${name}`);
+    expect(viewer.dataset.video).toBe('true');
+  });
+});
+
+describe('isVideoFile', () => {
+  it('covers the types the download route serves as video, all viewable', () => {
+    for (const name of ['clip.mp4', 'a.b.webm', 'CLIP.MP4']) {
+      expect(isVideoFile(name)).toBe(true);
+      expect(isViewableFile(name)).toBe(true);
+    }
+    for (const name of ['clip.mov', 'clip.avi', 'mp4']) {
+      expect(isVideoFile(name)).toBe(false);
+      expect(isViewableFile(name)).toBe(false);
+    }
+    expect(isVideoFile('report.pdf')).toBe(false);
   });
 });
 

@@ -771,6 +771,27 @@ directly, so LibreOffice is rarely needed for them). Do not pass
 `-env:UserInstallation` yourself; the `soffice` wrapper already provides a
 per-run profile.
 
+**Video (`ffmpeg` / `ffprobe`):** trim, convert, scale, caption
+(`subtitles=` / `drawtext=` filters), join clips, turn images into a video,
+or mux in an audio file you already have. Nothing in the sandbox generates
+speech or music. The container has 1 CPU, 512 MB of memory and at most
+150 s, so:
+- Always pass `-threads 2` twice, before each video `-i` (decoder) and among
+  the output options (encoder). By default ffmpeg starts threads for every
+  host CPU and is killed for memory (return code -9) even at 720p.
+- Encode at 720p or lower, scaling larger sources down first in the filter
+  chain, with `-preset veryfast`. A minute of 720p takes roughly 25 s: pass
+  `timeout=150` for longer jobs, or encode in parts over several runs and
+  join them with `-f concat -c copy`. `-c copy` trims without encoding
+  (cuts land on keyframes).
+- Write H.264 in `.mp4` with `-pix_fmt yuv420p -movflags +faststart` so it
+  plays in browsers and on iPhones (`-c:a aac` for audio; width and height
+  must be even):
+  `subprocess.run(["ffmpeg", "-y", "-v", "error", "-threads", "2", "-i", "in.mov", "-vf", "scale=-2:720", "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", "out.mp4"], check=True)`
+- matplotlib animations save as MP4 with the same limits (about 15 frames
+  per second of run time at 720p):
+  `anim.save("anim.mp4", writer=FFMpegWriter(fps=30, codec="libx264", extra_args=["-preset", "veryfast", "-threads", "2", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]))`
+
 - **run_python(script, args?, timeout?)** — pass inline Python source as a
   string. Nothing is written to the workspace. Use this for one-off,
   throwaway tasks: analysing an uploaded file, quick data processing,

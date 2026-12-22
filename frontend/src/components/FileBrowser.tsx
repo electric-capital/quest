@@ -28,12 +28,15 @@ const TEXT_EXTENSIONS = new Set(['.md', '.py', '.txt', '.json']);
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.bmp', '.ico', '.avif']);
 const PDF_EXTENSIONS = new Set(['.pdf']);
 const CSV_EXTENSIONS = new Set(['.csv']);
+// Mirrors _INLINE_VIDEO_MIMES in chat/file_routes.py: a <video> plays only
+// what the download route serves with a video MIME type.
+const VIDEO_EXTENSIONS = new Set(['.mp4', '.webm']);
 
-/** Whether FileViewerModal has a view for this file (text, image, PDF or CSV); anything else is download-only. */
+/** Whether FileViewerModal has a view for this file (text, image, PDF, CSV or video); anything else is download-only. */
 export function isViewableFile(name: string): boolean {
   const dotIndex = name.lastIndexOf('.');
   const ext = dotIndex >= 0 ? name.substring(dotIndex).toLowerCase() : '';
-  return TEXT_EXTENSIONS.has(ext) || IMAGE_EXTENSIONS.has(ext) || PDF_EXTENSIONS.has(ext) || CSV_EXTENSIONS.has(ext);
+  return TEXT_EXTENSIONS.has(ext) || IMAGE_EXTENSIONS.has(ext) || PDF_EXTENSIONS.has(ext) || CSV_EXTENSIONS.has(ext) || VIDEO_EXTENSIONS.has(ext);
 }
 
 // The type sniffers below are exported for reuse by other FileViewerModal
@@ -54,6 +57,12 @@ export function isPdfFile(name: string): boolean {
 
 export function isCsvFile(name: string): boolean {
   return name.toLowerCase().endsWith('.csv');
+}
+
+export function isVideoFile(name: string): boolean {
+  const dotIndex = name.lastIndexOf('.');
+  const ext = dotIndex >= 0 ? name.substring(dotIndex).toLowerCase() : '';
+  return VIDEO_EXTENSIONS.has(ext);
 }
 
 /** The row a per-row action was opened on. */
@@ -244,7 +253,7 @@ export function FileBrowser({ source, compact = false, toolbarLead, onListing, r
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragOver, setIsDragOver] = useState(false);
-  const [viewerFile, setViewerFile] = useState<{ path: string; name: string; isImage: boolean; isJson: boolean; isPdf: boolean; isCsv: boolean } | null>(null);
+  const [viewerFile, setViewerFile] = useState<{ path: string; name: string; isImage: boolean; isJson: boolean; isPdf: boolean; isCsv: boolean; isVideo: boolean } | null>(null);
   const [openMenuItemName, setOpenMenuItemName] = useState<string | null>(null);
   const [newFolderModalOpen, setNewFolderModalOpen] = useState(false);
   // Dotfiles (e.g. machine-written `.responses/`, scratch `.temp/`) are hidden
@@ -383,7 +392,7 @@ export function FileBrowser({ source, compact = false, toolbarLead, onListing, r
       navigateToFolder(item.name);
     } else if (isViewableFile(item.name)) {
       const filePath = currentPath === '/' ? `/${item.name}` : `${currentPath}/${item.name}`;
-      setViewerFile({ path: filePath, name: item.name, isImage: isImageFile(item.name), isJson: isJsonFile(item.name), isPdf: isPdfFile(item.name), isCsv: isCsvFile(item.name) });
+      setViewerFile({ path: filePath, name: item.name, isImage: isImageFile(item.name), isJson: isJsonFile(item.name), isPdf: isPdfFile(item.name), isCsv: isCsvFile(item.name), isVideo: isVideoFile(item.name) });
     }
   }, [navigateToFolder, currentPath]);
 
@@ -840,6 +849,7 @@ export function FileBrowser({ source, compact = false, toolbarLead, onListing, r
           isJson={viewerFile.isJson}
           isPdf={viewerFile.isPdf}
           isCsv={viewerFile.isCsv}
+          isVideo={viewerFile.isVideo}
           onClose={() => setViewerFile(null)}
           onDownload={async () => {
             try {

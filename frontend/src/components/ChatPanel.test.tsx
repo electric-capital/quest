@@ -82,6 +82,11 @@ vi.mock('./ConversationHeader', () => ({
   ConversationHeader: ({ title }: { title: string }) => <div data-testid="conversation-header">{title}</div>,
 }));
 vi.mock('./MemorySuggestions', () => ({ MemorySuggestionsBar: () => null }));
+vi.mock('./FileViewerModal', () => ({
+  FileViewerModal: (props: { source: { kind: string; id: string }; filePath: string; isVideo?: boolean }) => (
+    <div data-testid="file-viewer">{props.source.kind}:{props.source.id}|{props.filePath}|{String(props.isVideo)}</div>
+  ),
+}));
 
 function conversation(overrides: Record<string, unknown> = {}) {
   return {
@@ -245,5 +250,17 @@ describe('ChatPanel for an AutoProject run', () => {
     renderPanel();
     expect(mocks.hydrateModelForConversation).toHaveBeenCalledWith('c1', 'gemini-3.8-flash', null);
     expect(screen.getByTestId('replacement-notice').textContent).toBe('gemini-3.6-flash->gemini-3.8-flash');
+  });
+});
+
+describe('ChatPanel workspace links', () => {
+  it('opens a linked video in the file viewer', async () => {
+    mocks.conversation = conversation({
+      origin: 'web',
+      messages: [{ role: 'assistant', content: 'Done: [the clip](out/clip.mp4)', type: 'text' }],
+    });
+    renderPanel();
+    fireEvent.click(screen.getByRole('link', { name: 'the clip' }));
+    expect((await screen.findByTestId('file-viewer')).textContent).toBe('conversation:c1|out/clip.mp4|true');
   });
 });

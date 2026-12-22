@@ -1,5 +1,5 @@
 /**
- * Modal for viewing text file content, images, and PDFs from workspace files.
+ * Modal for viewing text file content, images, PDFs and videos from workspace files.
  * Reads from one file space: a conversation's workspace (`conversationId`,
  * the chat-side hosts -- attachments, doc image cards, subagent returns) or
  * any `source` (the FileBrowser cards, incl. Project Files and AutoProject files,
@@ -15,6 +15,8 @@ import { markdownComponents, MarkdownWorkspaceContext, type MarkdownWorkspaceCon
 import { parseCsv } from '../utils/csv';
 import { LazyBoundary, lazyNamed } from './LazyBoundary';
 import { ModalShell } from './ModalShell';
+import { VideoPlayer } from './VideoPlayer';
+import { formatVideoInfo, type VideoInfo } from '../utils/videoInfo';
 import './FileViewerModal.css';
 
 // pdf.js (~1 MB with its worker) is its own chunk, fetched on the first PDF.
@@ -63,15 +65,18 @@ type FileViewerModalProps = FileViewerSourceProps & {
   isJson?: boolean;       // Whether the file is JSON (renders via JsonTreeViewer instead of <pre>)
   isPdf?: boolean;        // Whether the file is a PDF (renders via PdfViewer instead of <pre>)
   isCsv?: boolean;        // Whether the file is CSV (renders as a styled sortable table instead of <pre>)
+  isVideo?: boolean;      // Whether the file is a video (streams into VideoPlayer instead of being fetched)
   onClose: () => void;
   onDownload: () => void; // Triggers the existing download flow
 };
 
-export function FileViewerModal({ isOpen, source: sourceProp, conversationId, filePath, fileName, isImage, isJson, isPdf, isCsv, onClose, onDownload }: FileViewerModalProps) {
+export function FileViewerModal({ isOpen, source: sourceProp, conversationId, filePath, fileName, isImage, isJson, isPdf, isCsv, isVideo, onClose, onDownload }: FileViewerModalProps) {
   // Primitives for effect deps: hosts may pass a fresh object every render.
   const sourceKind: FileSource['kind'] = sourceProp ? sourceProp.kind : 'conversation';
   const sourceId: string = sourceProp ? sourceProp.id : conversationId ?? '';
   const source = useMemo<FileSource>(() => ({ kind: sourceKind, id: sourceId }), [sourceKind, sourceId]);
+
+  const videoUrl = fileDownloadUrl(source, filePath);
 
   const [content, setContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -81,6 +86,7 @@ export function FileViewerModal({ isOpen, source: sourceProp, conversationId, fi
   const [imageObjectUrl, setImageObjectUrl] = useState<string | null>(null);
   const [pdfData, setPdfData] = useState<ArrayBuffer | null>(null);
   const [pdfPages, setPdfPages] = useState<number | null>(null);
+  const [videoInfo, setVideoInfo] = useState<VideoInfo | null>(null);
 
   // Markdown preview view mode: rendered HTML (default, switch ON) vs. raw source (switch OFF).
   const [showRendered, setShowRendered] = useState(true);
@@ -123,6 +129,7 @@ export function FileViewerModal({ isOpen, source: sourceProp, conversationId, fi
       setFileSize(null);
       setPdfData(null);
       setPdfPages(null);
+      setVideoInfo(null);
       if (imageObjectUrl) {
         URL.revokeObjectURL(imageObjectUrl);
         setImageObjectUrl(null);
@@ -137,6 +144,7 @@ export function FileViewerModal({ isOpen, source: sourceProp, conversationId, fi
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setVideoInfo(null);
     // Each newly-opened file starts in the default rendered view.
     setShowRendered(true);
     // CSV defaults to the styled table (raw off) and unsorted (file order).
@@ -144,7 +152,10 @@ export function FileViewerModal({ isOpen, source: sourceProp, conversationId, fi
     setCsvSortBy(null);
     setCsvSortDir('asc');
 
-    if (isImage) {
+    if (isVideo) {
+      // VideoPlayer streams the download URL and shows its own loading state.
+      setLoading(false);
+    } else if (isImage) {
       // Fetch image as a blob to get accurate file size and create an object URL
       const url = fileDownloadUrl(source, filePath);
       fetch(url)
@@ -218,7 +229,7 @@ export function FileViewerModal({ isOpen, source: sourceProp, conversationId, fi
     return () => {
       cancelled = true;
     };
-  }, [isOpen, source, filePath, isImage, isPdf]);
+  }, [isOpen, source, filePath, isImage, isPdf, isVideo]);
 
   const handlePdfMetadata = useCallback((info: { numPages: number }) => {
     setPdfPages(info.numPages);
@@ -370,7 +381,7 @@ export function FileViewerModal({ isOpen, source: sourceProp, conversationId, fi
 
   return (
     <ModalShell isOpen={isOpen} onClose={onClose} overlayClassName="file-viewer-overlay" modalClassName="file-viewer-modal">
-      <div className="file-viewer-header">
+      <div className={`file-viewer-header${isVideo ? ' file-viewer-header--video' : ''}`}>
         <div className="file-viewer-title-group">
           <h2 className="file-viewer-title" title={fileName}>{fileName}</h2>
           {isImage && (imageDimensions || fileSize) && (
@@ -386,6 +397,9 @@ export function FileViewerModal({ isOpen, source: sourceProp, conversationId, fi
               {pdfPages !== null && fileSize && ' \u00b7 '}
               {fileSize}
             </span>
+          )}
+          {isVideo && videoInfo && formatVideoInfo(videoInfo) && (
+            <span className="file-viewer-image-meta">{formatVideoInfo(videoInfo)}</span>
           )}
           <button className="file-viewer-download-button" onClick={onDownload}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -443,7 +457,17 @@ export function FileViewerModal({ isOpen, source: sourceProp, conversationId, fi
         </button>
       </div>
       <div className={`file-viewer-content${isPdf ? ' file-viewer-content--pdf' : ''}`}>
-        {isPdf ? (
+        {isVideo ? (
+          error ? renderError(error) : (
+            <VideoPlayer
+              key={videoUrl}
+              url={videoUrl}
+              fileName={fileName}
+              onInfo={setVideoInfo}
+              onError={setError}
+            />
+          )
+        ) : isPdf ? (
           <>
             {loading && <div className="file-viewer-loading">Loading...</div>}
             {error && renderError(error)}

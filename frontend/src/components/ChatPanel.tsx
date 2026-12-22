@@ -33,7 +33,7 @@ import { MemorySuggestionsBar } from './MemorySuggestions';
 import { ConversationHeader } from './ConversationHeader';
 import { LazyFileViewerModal } from './LazyFileViewerModal';
 import { conversationSource, uploadFiles, type FileSource } from '../api/fileApi';
-import { isCsvFile, isImageFile, isJsonFile, isPdfFile, isViewableFile } from './FileBrowser';
+import { isCsvFile, isImageFile, isJsonFile, isPdfFile, isVideoFile, isViewableFile } from './FileBrowser';
 import { useWorkspaceDownload } from '../hooks/useWorkspaceDownload';
 import { buildSlackThreadUrl } from '../utils/slackLinks';
 import { seedNewConversation } from '../utils/newConversation';
@@ -1002,6 +1002,7 @@ export const ChatPanel = React.memo(function ChatPanel({ conversationId, onProje
           isJson={isJsonFile(attachmentViewer.filename)}
           isPdf={isPdfFile(attachmentViewer.filename)}
           isCsv={isCsvFile(attachmentViewer.filename)}
+          isVideo={isVideoFile(attachmentViewer.filename)}
           onClose={handleCloseAttachmentViewer}
           onDownload={handleDownloadAttachment}
         />

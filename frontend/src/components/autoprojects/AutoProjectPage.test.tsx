@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { AutoProject, AutoProjectRun } from '../../api/types';
+import type { FileSource } from '../../api/fileApi';
 import { AutoProjectPage } from './AutoProjectPage';
 
 const mocks = vi.hoisted(() => ({
@@ -62,12 +63,23 @@ vi.mock('../FileBrowser', async (importOriginal) => ({
   FileBrowser: () => null,
 }));
 vi.mock('./AutoProjectBrief', () => ({ AutoProjectBrief: () => null }));
+vi.mock('../FileViewerModal', () => ({
+  FileViewerModal: (props: { source: FileSource; filePath: string; isVideo?: boolean }) => (
+    <div data-testid="file-viewer">{props.source.kind}:{props.source.id}|{props.filePath}|{String(props.isVideo)}</div>
+  ),
+}));
 vi.mock('./AutoProjectAgentBrief', () => ({ AutoProjectAgentBrief: () => null }));
 vi.mock('./AutoProjectMainColumn', () => ({
-  AutoProjectMainColumn: ({ onNewestVisibleChange }: { onNewestVisibleChange: (v: boolean) => void }) => (
+  AutoProjectMainColumn: ({ onNewestVisibleChange, onOpenFile }: {
+    onNewestVisibleChange: (v: boolean) => void;
+    onOpenFile: (path: string, name: string, source: FileSource) => void;
+  }) => (
     <div>
       <button type="button" onClick={() => onNewestVisibleChange(true)}>newest on screen</button>
       <button type="button" onClick={() => onNewestVisibleChange(false)}>newest off screen</button>
+      <button type="button" onClick={() => onOpenFile('out/clip.mp4', 'clip.mp4', { kind: 'autoproject', id: 'ap1' })}>
+        video link
+      </button>
     </div>
   ),
 }));
@@ -152,5 +164,13 @@ describe('AutoProjectPage read rule', () => {
     mocks.runs = [];
     renderPage();
     expect(lastSeen()).toBe(true);
+  });
+});
+
+describe('AutoProjectPage file links', () => {
+  it('opens a linked video in the file viewer', async () => {
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: 'video link' }));
+    expect((await screen.findByTestId('file-viewer')).textContent).toBe('autoproject:ap1|out/clip.mp4|true');
   });
 });

@@ -79,8 +79,8 @@ def _sniff_image_mime(data: bytes) -> Optional[str]:
 # <img src=".../files/download?path=...."> (inline markdown images and
 # composer-attachment thumbnails). SVG is deliberately NOT here: served
 # inline as image/svg+xml, a workspace SVG opened directly would execute
-# its scripts on the app origin. Everything else stays a generic
-# octet-stream attachment download.
+# its scripts on the app origin. Whatever is in neither map stays a
+# generic octet-stream attachment download.
 _INLINE_IMAGE_MIMES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -88,6 +88,17 @@ _INLINE_IMAGE_MIMES = {
     ".gif": "image/gif",
     ".webp": "image/webp",
 }
+
+# Video types served the same way, for the file viewer's <video>: Safari
+# plays only a real video MIME type from a route that answers Range requests
+# (FileResponse does). VIDEO_EXTENSIONS in the frontend's FileBrowser.tsx
+# mirrors the keys.
+_INLINE_VIDEO_MIMES = {
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+}
+
+_INLINE_MIMES = {**_INLINE_IMAGE_MIMES, **_INLINE_VIDEO_MIMES}
 
 logger = logging.getLogger(__name__)
 
@@ -251,10 +262,10 @@ async def _read_content(root: Path, path: str) -> dict:
 
 
 def _download(root: Path, path: str) -> FileResponse:
-    """Serve one file; raster images inline with their real MIME."""
+    """Serve one file; raster images and videos inline with their real MIME."""
     with _file_errors():
         file_path, filename = get_file_download(root, path)
-    inline_mime = _INLINE_IMAGE_MIMES.get(os.path.splitext(filename)[1].lower())
+    inline_mime = _INLINE_MIMES.get(os.path.splitext(filename)[1].lower())
     if inline_mime:
         return FileResponse(
             path=file_path,
