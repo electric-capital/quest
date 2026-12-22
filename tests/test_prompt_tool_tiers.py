@@ -52,13 +52,16 @@ class TestRegistryTiers:
 
     def test_public_system_skills_document_public_tools_only(self):
         # A public system skill's tools are all in the public allowlist;
-        # the browser tools are documented by exactly that skill.
-        assert PUBLIC_SYSTEM_SKILLS == {"system:browser"}
+        # the browser and video tools are documented by exactly those skills.
+        assert PUBLIC_SYSTEM_SKILLS == {"system:browser", "system:video"}
         for skill_id in PUBLIC_SYSTEM_SKILLS:
             assert skill_id in CATALOG
             assert set(tools_for_skill(skill_id)) <= PUBLIC_TOOL_CALL_ALLOWLIST
         assert set(tools_for_skill("system:browser")) == {
             n for n in TOOL_CALL_REGISTRY if n.startswith("browser_")
+        }
+        assert set(tools_for_skill("system:video")) == {
+            n for n in TOOL_CALL_REGISTRY if n.startswith("video_")
         }
 
     def test_every_documenting_skill_exists(self):
@@ -170,7 +173,7 @@ class TestPrompts:
 
     def test_public_prompt_inlines_every_offered_tool(self):
         prompt = get_public_project_system_prompt(
-            browser_enabled=True, project_db_enabled=True,
+            browser_enabled=True, video_enabled=True, project_db_enabled=True,
         )
         for name in PUBLIC_TOOL_CALL_ALLOWLIST - PROJECT_HIDDEN_WORKSPACE_TOOLS:
             if name not in TOOL_CALL_REGISTRY:
@@ -191,7 +194,7 @@ class TestPrompts:
         assert "load_skills" not in prompt
         assert "System Skills" not in prompt
         assert "system:" not in prompt
-        for name in tools_for_skill("system:browser"):
+        for name in tools_for_skill("system:browser") + tools_for_skill("system:video"):
             assert not tool_offered(prompt, name), name
 
     def test_fully_connected_prompt_stays_compact(self):

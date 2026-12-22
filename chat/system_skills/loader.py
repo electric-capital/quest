@@ -9,6 +9,7 @@ from typing import Callable, Optional
 
 from chat.browser_sessions import BROWSER_SERVICE_KEY, browser_disabled_message
 from chat.project_db import PROJECT_DB_SERVICE_KEY, project_db_retired_message
+from chat.video_renders import VIDEO_SERVICE_KEY, video_rendering_disabled_message
 from chat.autoprojects.constants import AUTOPROJECTS_SERVICE_KEY, autoprojects_disabled_message
 from chat.llm.tool_schemas import (
     TOOL_CALL_REGISTRY,
@@ -207,6 +208,8 @@ def load_system_skills(
                 error = autoprojects_disabled_message()
             elif skill.requires == BROWSER_SERVICE_KEY:
                 error = browser_disabled_message()
+            elif skill.requires == VIDEO_SERVICE_KEY:
+                error = video_rendering_disabled_message()
             elif skill.requires == PROJECT_DB_SERVICE_KEY:
                 error = project_db_retired_message()
             else:

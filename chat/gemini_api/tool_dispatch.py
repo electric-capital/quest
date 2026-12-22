@@ -117,9 +117,13 @@ def _get_connected_services(ctx: "ToolContext") -> dict[str, bool]:
     database pseudo-key."""
     from api.instructions import get_user_connected_services
     from chat.project_db import with_project_db_service
-    return with_project_db_service(
+    from chat.video_renders import VIDEO_SERVICE_KEY
+    services = with_project_db_service(
         get_user_connected_services(ctx.user), ctx.project_id,
     )
+    if not ctx.profile.allow_video_rendering:
+        services[VIDEO_SERVICE_KEY] = False
+    return services
 
 
 def _log_large_tool_result(

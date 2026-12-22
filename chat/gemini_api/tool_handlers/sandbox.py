@@ -37,12 +37,13 @@ def _build_script_podman_cmd(
     interactive: bool = False,
     project_dir=None,
     autoproject_dir=None,
+    workspace_shared: bool = False,
 ) -> list[str]:
     """Build the ``podman run`` argv for a sandboxed script execution.
 
     Mounts: the conversation workspace at ``/workspace`` (``:Z``, private
-    SELinux relabel -- only this conversation's containers use it; also the
-    working directory) in every conversation, plus, for project
+    SELinux relabel -- only this conversation's containers use it -- or
+    ``:z`` with ``workspace_shared``; also the working directory) in every conversation, plus, for project
     conversations, the project workspace at ``/project`` with the SHARED
     ``:z`` relabel, since sibling conversations of one project can run
     containers concurrently against the same host directory, and for runs of
@@ -97,6 +98,8 @@ def _build_script_podman_cmd(
             (``:z``); ``None`` outside project conversations (no mount).
         autoproject_dir: AutoProject workspace root, mounted read-write at /autoproject
             (``:z``); ``None`` outside AutoProject runs (no mount).
+        workspace_shared: Another container has the conversation workspace
+            mounted (see ``_workspace_shared``): label it ``:z``.
 
     Returns:
         Full podman argv list.
@@ -157,7 +160,7 @@ def _build_script_podman_cmd(
         "--cap-add=NET_ADMIN",
         "--cap-add=SETPCAP",
         f"--security-opt=seccomp={get_sandbox_seccomp_profile_path()}",
-        "-v", f"{workspace_dir}:/workspace:Z",
+        "-v", f"{workspace_dir}:/workspace:{'z' if workspace_shared else 'Z'}",
     ]
     if project_dir is not None:
         cmd += ["-v", f"{project_dir}:/project:z"]
@@ -187,6 +190,24 @@ def _build_script_podman_cmd(
         *exec_cmd,
     ]
     return cmd
+
+
+def _workspace_shared(conversation_id: str) -> bool:
+    """Whether a video render of this conversation is running, which has the
+    conversation workspace mounted for minutes.
+
+    ``:Z`` relabels the directory with this container's own SELinux
+    category, so on an enforcing host the render would lose access to its
+    page and its output half-way through. ``:z`` is the shared label the
+    render itself uses, and both containers can work under it. A render that
+    starts while a script is already running does not disturb it: the
+    script can still use the ``:z`` label. What remains is a narrow window:
+    podman applies the label while it creates the container, after this
+    check, so a render starting in between can still have its mount
+    relabelled ``:Z`` and fail.
+    """
+    from chat.video_renders import video_renders
+    return video_renders.is_active(conversation_id)
 
 
 def _publish_mount_changes(
@@ -366,6 +387,7 @@ async def _handle_run_script(
             podman_cmd = _build_script_podman_cmd(
                 workspace_dir, exec_cmd, sandbox_token, public=public,
                 project_dir=project_dir, autoproject_dir=autoproject_dir,
+                workspace_shared=_workspace_shared(conversation_id),
             )
             try:
                 process = await asyncio.create_subprocess_exec(
@@ -509,6 +531,7 @@ async def _handle_run_python(
                 workspace_dir, exec_cmd, sandbox_token, public=public,
                 interactive=True, project_dir=project_dir,
                 autoproject_dir=autoproject_dir,
+                workspace_shared=_workspace_shared(conversation_id),
             )
             try:
                 process = await asyncio.create_subprocess_exec(

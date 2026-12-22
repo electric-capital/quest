@@ -834,7 +834,10 @@ async def delete_account(
 
         await asyncio.to_thread(_sweep_autoproject_dirs)
 
-    # Delete each conversation's filesystem directory individually (off-thread)
+    # Delete each conversation's filesystem directory individually
+    # (off-thread), once no render container has it mounted
+    from chat.video_renders import video_renders
+    await video_renders.cancel_conversations([conv["id"] for conv in conversations_meta])
     await ChatStorage.delete_conversation_dirs_async(
         [conv["id"] for conv in conversations_meta],
     )

@@ -19,6 +19,7 @@ from chat.llm.tools.loop_tools import LOOP_TOOL_DEFINITIONS
 from chat.llm.tools.memory import MEMORY_TOOL_DEFINITIONS
 from chat.llm.tools.tables import TABLES_TOOL_DEFINITIONS
 from chat.llm.tools.usage import USAGE_TOOL_DEFINITIONS
+from chat.llm.tools.video import VIDEO_TOOL_DEFINITIONS
 from chat.llm.tools.workspace import (
     PROJECT_WORKSPACE_TOOL_DEFINITIONS,
     WORKSPACE_TOOL_DEFINITIONS,
@@ -38,6 +39,7 @@ ALL_CORE_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
     *TABLES_TOOL_DEFINITIONS,
     *USAGE_TOOL_DEFINITIONS,
     *BROWSER_TOOL_DEFINITIONS,
+    *VIDEO_TOOL_DEFINITIONS,
     *BASE_TOOL_DEFINITIONS,
     *LOOP_TOOL_DEFINITIONS,
 )

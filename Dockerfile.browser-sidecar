@@ -34,9 +34,25 @@ RUN pip install --no-cache-dir playwright==1.64.0 && \
     rm -rf /var/lib/apt/lists/* && \
     chmod -R a+rX /opt/ms-playwright
 
+# The video renderer (video-render-agent.py) encodes with FFmpeg; Playwright's
+# own bundled ffmpeg only does VP8. Fonts: Playwright's dependencies bring
+# Liberation, CJK, Thai and colour emoji; Noto and DejaVu add the scripts and
+# weights those lack, Carlito and Caladea stand in for Calibri and Cambria.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        ffmpeg fonts-noto-core fonts-dejavu fonts-crosextra-carlito fonts-crosextra-caladea && \
+    rm -rf /var/lib/apt/lists/* && \
+    fc-cache -f
+
 COPY browser-sidecar-agent.py /opt/quest-browser/agent.py
 COPY script-runner-entry-public.sh /usr/local/bin/script-runner-entry-public.sh
 RUN chmod +x /usr/local/bin/script-runner-entry-public.sh && chmod -R a+rX /opt/quest-browser
+
+# A second program for a different launch: the video renderer runs with
+# --entrypoint python3, no network and the workspace mounted, never through
+# the entrypoint below.
+COPY video-render-agent.py /opt/quest-video/render.py
+RUN chmod -R a+rX /opt/quest-video
 
 ENTRYPOINT ["/usr/local/bin/script-runner-entry-public.sh"]
 CMD ["python3", "-u", "/opt/quest-browser/agent.py"]

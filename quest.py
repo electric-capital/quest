@@ -337,6 +337,20 @@ async def lifespan(app: FastAPI):
         logger.exception("Stale browser container sweep failed; continuing")
     browser_reaper_task = asyncio.create_task(browser_sessions.reaper_loop())
 
+    # Video renders (chat/video_renders.py): the jobs of a previous process
+    # are gone with its memory, so its containers only burn CPU.
+    from chat import video_renders as video_renders_module
+    video_renders = video_renders_module.video_renders
+    try:
+        stale = await asyncio.to_thread(
+            remove_stale_containers, video_renders_module.INSTANCE_LABEL,
+        )
+        if stale:
+            logger.info("Removed %d stale video render container(s)", stale)
+    except Exception:
+        logger.exception("Stale video render container sweep failed; continuing")
+    video_renders.resume()
+
     # Start the loopback-only sandbox tool API server: the sole surface
     # run_script/run_python containers can reach (their QUEST_PORT points
     # here, and their iptables rules block every other host port). Guarded
@@ -382,6 +396,13 @@ async def lifespan(app: FastAPI):
         await browser_sessions.stop_all()
     except Exception:
         logger.exception("Stopping browser sessions failed; continuing")
+
+    # Shutdown: stop the running video renders by container name (their
+    # containers do not end with this process).
+    try:
+        await video_renders.stop_all()
+    except Exception:
+        logger.exception("Stopping video renders failed; continuing")
 
     # Shutdown: stop the sandbox tool API server
     if sandbox_server is not None:

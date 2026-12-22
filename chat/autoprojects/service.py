@@ -792,6 +792,10 @@ async def _sweep_conversations(user_id: int, conversation_ids) -> None:
     conversation's ``CHATS_DIR`` directory. Best-effort per id."""
     ids = list(dict.fromkeys(conversation_ids))
     await _cancel_live_runs(ids)
+    # A render outlives the run that started it; its container must be gone
+    # before the directory it mounts.
+    from chat.video_renders import video_renders
+    await video_renders.cancel_conversations(ids)
     for conversation_id in ids:
         try:
             remove_chat_session(user_id, conversation_id)

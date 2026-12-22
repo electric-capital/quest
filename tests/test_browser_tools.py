@@ -309,7 +309,7 @@ class TestPublicSkill:
         _open_gate()
         out = json.loads(self._load(["system:gmail", "system:browser"]))
         assert "not available in public-project" in out["error"]
-        assert out["available_skills"] == ["system:browser"]
+        assert out["available_skills"] == ["system:browser", "system:video"]
 
     def test_private_conversation_never_sees_the_skill(self, gates_file):
         # Regular prompts gate the skill on the browser pseudo-key, which

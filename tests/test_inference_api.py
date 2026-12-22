@@ -393,6 +393,9 @@ _CORE_READ_OR_WORKSPACE_TOOLS = {
     # User self-stats reads: read-only, and gated by RunProfile.allow_usage_stats
     # so inference runs and cross-user subagents cannot invoke them.
     "get_my_usage_summary", "query_my_tool_calls", "list_my_action_requests",
+    # Video renders write a workspace file only; RunProfile.allow_video_rendering
+    # refuses them in inference runs and cross-user subagents.
+    "video_render", "video_render_status", "video_render_cancel",
 }
 _CORE_MUTATING_TOOLS = {
     "archive_gmail_message", "unarchive_gmail_message", "triage_gmail_messages",

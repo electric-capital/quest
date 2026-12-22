@@ -508,7 +508,10 @@ async def delete_user_project(
     # Delete filesystem: project workspace
     await ChatStorage.delete_project_workspace_async(project_id)
 
-    # Delete filesystem: each conversation's chat directory
+    # Delete filesystem: each conversation's chat directory, once no render
+    # container has it mounted
+    from chat.video_renders import video_renders
+    await video_renders.cancel_conversations([conv["id"] for conv in conversations])
     await ChatStorage.delete_conversation_dirs_async(
         [conv["id"] for conv in conversations],
     )

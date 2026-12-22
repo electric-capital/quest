@@ -407,12 +407,17 @@ def sandbox_image_builds(quest_env: str) -> list:
         ),
         # The public-project browser sidecar (chat/browser_sessions.py):
         # headless Chromium behind the public entrypoint's network rules.
+        # Also carries FFmpeg and the video renderer, launched separately.
         # Its own single-stage Dockerfile: it needs Chromium, not LibreOffice.
         (
             f"quest-browser-sidecar-{quest_env}",
             "Dockerfile.browser-sidecar",
             None,
-            ["script-runner-entry-public.sh", "browser-sidecar-agent.py"],
+            [
+                "script-runner-entry-public.sh",
+                "browser-sidecar-agent.py",
+                "video-render-agent.py",
+            ],
         ),
     ]
 
