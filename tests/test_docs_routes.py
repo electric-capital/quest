@@ -1142,6 +1142,93 @@ class TestSaveToDrive:
         assert resp.status_code == 401
         assert detail(resp)["error"] == "google_services_auth_required"
 
+    def test_embeds_referenced_assets_as_docx_and_excludes_unreferenced(
+        self, docs_env, monkeypatch,
+    ):
+        from PIL import Image
+        from chat.google_doc_export import DOCX_CONTENT_TYPE
+
+        buf = io.BytesIO()
+        Image.new("RGB", (120, 60), (20, 90, 200)).save(buf, format="PNG")
+        real_png = buf.getvalue()
+        buf2 = io.BytesIO()
+        Image.new("RGB", (80, 80), (200, 30, 30)).save(buf2, format="PNG")
+        secret_png = buf2.getvalue()
+
+        doc = seed_doc(
+            docs_env,
+            "Visual Brief",
+            "# Visual Brief\n\n![Main Chart](assets/chart.png)\n",
+            shares=[("bob", "read")],
+        )
+        files.add_asset(doc["id"], "chart.png", real_png)
+        files.add_asset(doc["id"], "removed.png", secret_png)
+        calls = self._mock_drive(monkeypatch)
+
+        resp = client(docs_env, "bob").post(
+            f"/app/api/docs/{doc['id']}/save-to-drive",
+            json={"title": "Visual Brief"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert len(calls) == 1
+        raw_body = calls[0]["content"]
+        assert DOCX_CONTENT_TYPE.encode("utf-8") in raw_body
+
+        # Extract the second multipart part (the .docx ZIP bytes).
+        ct_header = calls[0]["headers"]["Content-Type"]
+        boundary = ct_header.split("boundary=")[1].encode("utf-8")
+        parts = raw_body.split(b"--" + boundary)
+        media_part = parts[2]
+        docx_bytes = media_part.split(b"\r\n\r\n", 1)[1].rstrip(b"\r\n")
+
+        with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+            media = [n for n in zf.namelist() if n.startswith("word/media/")]
+            assert media == ["word/media/image1.png"]
+            assert zf.read("word/media/image1.png") == real_png
+            assert secret_png not in docx_bytes
+            assert b"Visual Brief" in zf.read("word/document.xml")
+
+    def test_traversal_image_ref_never_loads_outside_assets(
+        self, docs_env, monkeypatch,
+    ):
+        from chat.google_doc_export import MARKDOWN_CONTENT_TYPE
+
+        doc = seed_doc(
+            docs_env,
+            "Traversal",
+            "# Test\n\n![bad](assets/../doc.md)\n![bad2](../other.png)\n",
+        )
+        calls = self._mock_drive(monkeypatch)
+        resp = client(docs_env).post(
+            f"/app/api/docs/{doc['id']}/save-to-drive",
+            json={"title": "Traversal"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert MARKDOWN_CONTENT_TYPE.encode("utf-8") in calls[0]["content"]
+
+    def test_oversized_embedded_images_return_400_without_calling_drive(
+        self, docs_env, monkeypatch,
+    ):
+        from PIL import Image
+        from chat import google_doc_export as gde
+
+        buf = io.BytesIO()
+        Image.new("RGB", (60, 60), (0, 128, 0)).save(buf, format="PNG")
+        real_png = buf.getvalue()
+        monkeypatch.setattr(gde, "MAX_EMBEDDED_IMAGES_BYTES", len(real_png) - 1)
+
+        doc = seed_doc(docs_env, "Huge", "![big](assets/big.png)\n")
+        files.add_asset(doc["id"], "big.png", real_png)
+        calls = self._mock_drive(monkeypatch)
+
+        resp = client(docs_env).post(
+            f"/app/api/docs/{doc['id']}/save-to-drive",
+            json={"title": "Huge"},
+        )
+        assert resp.status_code == 400
+        assert detail(resp)["error"] == "payload_too_large"
+        assert calls == []
+
 
 # ---------------------------------------------------------------------------
 # Delete

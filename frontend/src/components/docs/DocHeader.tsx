@@ -450,11 +450,6 @@ export function DocHeader({
                 <SaveToDriveDialog
         isOpen={saveToDriveOpen}
         defaultName={doc.title}
-        note={
-          doc.assets.length > 0
-            ? 'Embedded images are not included when saving to Google Docs.'
-            : undefined
-        }
         onSave={handleSaveToDrive}
         onClose={() => setSaveToDriveOpen(false)}
       />
@@ -596,11 +591,6 @@ export function DocHeader({
       <SaveToDriveDialog
         isOpen={saveToDriveOpen}
         defaultName={doc.title}
-        note={
-          doc.assets.length > 0
-            ? 'Embedded images are not included when saving to Google Docs.'
-            : undefined
-        }
         onSave={handleSaveToDrive}
         onClose={() => setSaveToDriveOpen(false)}
       />

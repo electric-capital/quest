@@ -530,18 +530,5 @@ describe('DocHeader', () => {
         'https://docs.google.com/document/d/gdoc-1/edit',
       );
     });
-
-    it('shows the embedded-images note when the doc has assets', () => {
-      renderHeader(
-        detail({
-          assets: [{ name: 'chart.png', size: 1024, mime: 'image/png' }],
-        }),
-      );
-      const menu = openMenu();
-      fireEvent.click(within(menu).getByRole('menuitem', { name: 'Save to Google Drive' }));
-      expect(
-        screen.getByText('Embedded images are not included when saving to Google Docs.'),
-      ).toBeTruthy();
-    });
   });
 });

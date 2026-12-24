@@ -56,7 +56,7 @@ The FileViewerModal provides a "Save to Drive" button for markdown files viewed 
 - Workspace files: POST `/app/api/conversations/{conversation_id}/files/save-to-drive` (and the sibling `/projects/{project_id}/files/save-to-drive` and `/autoprojects/{autoproject_id}/files/save-to-drive` routes)
 - Quest Docs: POST `/app/api/docs/{doc_id}/save-to-drive` (see [Quest Docs API](quest-docs-api.md#docs))
 
-**Implementation:** `upload_markdown_to_google_doc()` in `chat/file_routes.py`, shared by `_save_to_drive()` in `chat/file_routes.py` and `save_ui_doc_to_drive()` in `chat/docs/routes.py`. See those functions for request/response fields.
+**Implementation:** `upload_to_google_doc()` in `chat/file_routes.py` and `prepare_google_doc_payload()` in `chat/google_doc_export.py`, shared by `_save_to_drive()` in `chat/file_routes.py` and `save_ui_doc_to_drive()` in `chat/docs/routes.py`. Markdown with no referenced local images uploads as `text/markdown; charset=UTF-8`; markdown referencing local raster images (Quest Doc `assets/<name>` or workspace-relative image paths) is converted into an in-memory `.docx` (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`) with those images embedded privately so Google Drive imports both the formatted text and images in one authenticated request. See those modules for request/response fields and size caps.
 
 **Auth:** Session cookie or API key Bearer token (same as other file browser and Quest Docs endpoints)
 
