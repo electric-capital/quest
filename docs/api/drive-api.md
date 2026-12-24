@@ -50,19 +50,21 @@ Native Google Workspace files have no `alt=media` bytes. They are exported to th
 
 ## Save to Drive (via File Browser)
 
-The FileViewerModal provides a "Save to Drive" button for markdown files viewed in the file browser. This uploads the raw markdown content to Google Drive, where Google natively converts it to a Google Document.
+The FileViewerModal provides a "Save to Drive" button for markdown files viewed in the file browser, and Quest Docs provides a "Save to Google Drive" item in the viewer's title menu (`DocHeader.tsx`). Both upload raw markdown content to Google Drive, where Google natively converts it to a Google Document.
 
-**Endpoint:** POST `/app/api/conversations/{conversation_id}/files/save-to-drive`
+**Endpoints:**
+- Workspace files: POST `/app/api/conversations/{conversation_id}/files/save-to-drive` (and the sibling `/projects/{project_id}/files/save-to-drive` and `/autoprojects/{autoproject_id}/files/save-to-drive` routes)
+- Quest Docs: POST `/app/api/docs/{doc_id}/save-to-drive` (see [Quest Docs API](quest-docs-api.md#docs))
 
-**Implementation:** `_save_to_drive()` in `chat/file_routes.py`, behind the per-space `save_file_to_drive` routes. See that function for request/response fields.
+**Implementation:** `upload_to_google_doc()` in `chat/file_routes.py` and `prepare_google_doc_payload()` in `chat/google_doc_export.py`, shared by `_save_to_drive()` in `chat/file_routes.py` and `save_ui_doc_to_drive()` in `chat/docs/routes.py`. Markdown with no referenced local images uploads as `text/markdown; charset=UTF-8`; markdown referencing local raster images (Quest Doc `assets/<name>` or workspace-relative image paths) is converted into an in-memory `.docx` (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`) with those images embedded privately so Google Drive imports both the formatted text and images in one authenticated request. See those modules for request/response fields and size caps.
 
-**Auth:** Session cookie or API key Bearer token (same as other file browser endpoints)
+**Auth:** Session cookie or API key Bearer token (same as other file browser and Quest Docs endpoints)
 
 Creates a new Google Document in the user's Drive root via multipart upload to the Google Drive API v3 with `application/vnd.google-apps.document` MIME type. Authentication handled via `make_authenticated_request()` from `auth/google_credentials.py`.
 
 **OAuth scope required:** `drive.file` (per-app file creation scope, part of `GOOGLE_SERVICE_SCOPES` in `auth/config.py`). Users who connected Google Services before this scope was added must reconnect via Settings > Data Connections to grant the updated permissions.
 
-**Frontend:** `saveFileToDrive()` in `frontend/src/api/fileApi.ts`. "Save to Drive" button appears in the FileViewerModal when viewing `.md` files.
+**Frontend:** Shared `SaveToDriveDialog` in `frontend/src/components/SaveToDriveDialog.tsx`, backed by `saveFileToDrive()` in `frontend/src/api/fileApi.ts` (FileViewerModal for `.md` files) and `saveDocToDrive()` in `frontend/src/api/docsApi.ts` (Quest Docs title menu).
 
 ## Drive Upload (via `upload_to_drive` Action Request)
 

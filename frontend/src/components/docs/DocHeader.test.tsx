@@ -11,12 +11,14 @@ import { DocHeader } from './DocHeader';
 const mocks = vi.hoisted(() => ({
   updateDoc: vi.fn(),
   deleteDoc: vi.fn(),
+  saveDocToDrive: vi.fn(),
 }));
 
 vi.mock('../../api/docsApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/docsApi')>()),
   updateDoc: mocks.updateDoc,
   deleteDoc: mocks.deleteDoc,
+  saveDocToDrive: mocks.saveDocToDrive,
 }));
 
 vi.mock('../../contexts/ProjectsContext', () => ({
@@ -102,6 +104,7 @@ describe('DocHeader', () => {
   beforeEach(() => {
     mocks.updateDoc.mockReset();
     mocks.deleteDoc.mockReset();
+    mocks.saveDocToDrive.mockReset();
   });
 
   afterEach(() => {
@@ -116,6 +119,7 @@ describe('DocHeader', () => {
         'RenameR',
         'Download Markdown',
         'Download with images (.zip)',
+        'Save to Google Drive',
         'DeleteD',
       ]);
       expect(within(menu).queryByText(/share|history|edit/i)).toBeNull();
@@ -132,6 +136,7 @@ describe('DocHeader', () => {
         'RenameR',
         'Download Markdown',
         'Download with images (.zip)',
+        'Save to Google Drive',
         'DeleteD',
       ]);
     });
@@ -155,10 +160,14 @@ describe('DocHeader', () => {
       }
     });
 
-    it('non-owner gets only the two downloads, as cookie-authed links', () => {
+    it('non-owner gets the downloads and Save to Google Drive', () => {
       renderHeader(NON_OWNER_DOC);
       const menu = openMenu();
-      expect(menuItemLabels(menu)).toEqual(['Download Markdown', 'Download with images (.zip)']);
+      expect(menuItemLabels(menu)).toEqual([
+        'Download Markdown',
+        'Download with images (.zip)',
+        'Save to Google Drive',
+      ]);
       expect(within(menu).queryByRole('menuitemcheckbox')).toBeNull();
       const [md, zip] = within(menu).getAllByRole('menuitem');
       expect(md.getAttribute('href')).toBe('/app/api/docs/d1/download?format=md');
@@ -390,6 +399,7 @@ describe('DocHeader', () => {
         'HistoryH',
         'Download Markdown',
         'Download with images (.zip)',
+        'Save to Google Drive',
         'DeleteD',
       ]);
       fireEvent.click(within(menu).getByText('History'));
@@ -397,13 +407,14 @@ describe('DocHeader', () => {
       expect(screen.queryByRole('menu')).toBeNull();
     });
 
-    it('a read-share recipient gets the downloads only (no Edit, Share or History)', () => {
+    it('a read-share recipient gets the downloads and Save to Google Drive (no Edit, Share or History)', () => {
       renderHeader(NON_OWNER_DOC, viewerHandlers());
       expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Share' })).toBeNull();
       expect(menuItemLabels(openMenu())).toEqual([
         'Download Markdown',
         'Download with images (.zip)',
+        'Save to Google Drive',
       ]);
     });
 
@@ -420,6 +431,7 @@ describe('DocHeader', () => {
         'HistoryH',
         'Download Markdown',
         'Download with images (.zip)',
+        'Save to Google Drive',
       ]);
       expect(screen.getByText('Shared by Bea · Can edit')).toBeTruthy();
     });
@@ -449,6 +461,7 @@ describe('DocHeader', () => {
         'RenameR',
         'Download Markdown',
         'Download with images (.zip)',
+        'Save to Google Drive',
         'DeleteD',
       ]);
     });
@@ -488,6 +501,34 @@ describe('DocHeader', () => {
       expect(screen.getByText('Project doc')).toBeTruthy();
       expect(screen.queryByRole('link')).toBeNull();
       expect(screen.getByText('Shared by Bea · Can view')).toBeTruthy();
+    });
+  });
+
+  describe('save to Google Drive', () => {
+    it('opens the dialog pre-filled with the doc title and calls saveDocToDrive', async () => {
+      mocks.saveDocToDrive.mockResolvedValueOnce({
+        id: 'gdoc-1',
+        name: 'Roadmap',
+        url: 'https://docs.google.com/document/d/gdoc-1/edit',
+      });
+      renderHeader(OWNER_USER_DOC);
+
+      const menu = openMenu();
+      fireEvent.click(within(menu).getByRole('menuitem', { name: 'Save to Google Drive' }));
+      expect(screen.queryByRole('menu')).toBeNull();
+
+      const input = screen.getByLabelText('Document name') as HTMLInputElement;
+      expect(input.value).toBe('Roadmap');
+      expect(screen.queryByText(/Embedded images/)).toBeNull();
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      });
+      expect(mocks.saveDocToDrive).toHaveBeenCalledWith('d1', 'Roadmap');
+      expect(screen.getByText('Saved successfully!')).toBeTruthy();
+      expect(screen.getByRole('link', { name: 'Open in Google Docs' }).getAttribute('href')).toBe(
+        'https://docs.google.com/document/d/gdoc-1/edit',
+      );
     });
   });
 });

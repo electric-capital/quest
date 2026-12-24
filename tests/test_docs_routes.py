@@ -963,6 +963,274 @@ class TestDownload:
 
 
 # ---------------------------------------------------------------------------
+# Save to Google Drive
+# ---------------------------------------------------------------------------
+
+
+class TestSaveToDrive:
+    def _mock_drive(self, monkeypatch, *, response=None, exc=None):
+        from chat import file_routes
+
+        calls = []
+
+        class _OkResp:
+            is_success = True
+            status_code = 200
+
+            def json(self):
+                return {"id": "gdoc-1", "name": "Uploaded Doc"}
+
+        async def fake_request(http_client, user, method, url, content=None, headers=None):
+            calls.append({
+                "user": user,
+                "method": method,
+                "url": url,
+                "content": content,
+                "headers": headers,
+            })
+            if exc is not None:
+                raise exc
+            return response or _OkResp()
+
+        monkeypatch.setattr(file_routes, "make_authenticated_request", fake_request)
+        return calls
+
+    def test_owner_saves_with_custom_title(self, docs_env, monkeypatch):
+        doc = seed_doc(docs_env, "Quarterly Plan", "# Plan\nHello über\n")
+        calls = self._mock_drive(monkeypatch)
+
+        resp = client(docs_env).post(
+            f"/app/api/docs/{doc['id']}/save-to-drive",
+            json={"title": "  Q4 Plan  "},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {
+            "id": "gdoc-1",
+            "name": "Uploaded Doc",
+            "url": "https://docs.google.com/document/d/gdoc-1/edit",
+        }
+        assert len(calls) == 1
+        call = calls[0]
+        assert call["user"]["id"] == uid(docs_env, "alice")
+        assert call["method"] == "POST"
+        assert call["url"].endswith("/files?uploadType=multipart")
+        assert call["headers"]["Content-Type"].startswith("multipart/related; boundary=")
+        assert b'"name": "Q4 Plan"' in call["content"]
+        assert b'"mimeType": "application/vnd.google-apps.document"' in call["content"]
+        assert "# Plan\nHello über\n".encode("utf-8") in call["content"]
+
+    def test_omitted_title_defaults_to_doc_title(self, docs_env, monkeypatch):
+        doc = seed_doc(docs_env, "Architecture Notes", "Body text\n")
+        calls = self._mock_drive(monkeypatch)
+
+        resp = client(docs_env).post(f"/app/api/docs/{doc['id']}/save-to-drive")
+        assert resp.status_code == 200, resp.text
+        assert len(calls) == 1
+        assert b'"name": "Architecture Notes"' in calls[0]["content"]
+
+    def test_read_share_recipient_can_save_to_own_drive(self, docs_env, monkeypatch):
+        doc = seed_doc(
+            docs_env, "Shared Brief", "# Shared\n", shares=[("bob", "read")],
+        )
+        calls = self._mock_drive(monkeypatch)
+
+        resp = client(docs_env, "bob").post(
+            f"/app/api/docs/{doc['id']}/save-to-drive",
+            json={"title": "Bob Copy"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert len(calls) == 1
+        assert calls[0]["user"]["id"] == uid(docs_env, "bob")
+        assert b"# Shared\n" in calls[0]["content"]
+
+    def test_hidden_or_missing_doc_returns_404_without_calling_drive(
+        self, docs_env, monkeypatch,
+    ):
+        doc = seed_doc(docs_env, "Secret", "classified\n")
+        calls = self._mock_drive(monkeypatch)
+
+        for target_id in (doc["id"], str(uuid.uuid4())):
+            resp = client(docs_env, "bob").post(
+                f"/app/api/docs/{target_id}/save-to-drive",
+                json={"title": "Stolen"},
+            )
+            assert resp.status_code == 404
+            assert detail(resp)["error"] == "doc_not_found"
+        assert calls == []
+
+    def test_blank_title_returns_400_without_calling_drive(self, docs_env, monkeypatch):
+        doc = seed_doc(docs_env, "Plan", "body\n")
+        calls = self._mock_drive(monkeypatch)
+
+        resp = client(docs_env).post(
+            f"/app/api/docs/{doc['id']}/save-to-drive",
+            json={"title": "   "},
+        )
+        assert resp.status_code == 400
+        assert detail(resp)["error"] == "invalid_title"
+        assert calls == []
+
+    def test_invalid_doc_files_returns_400_without_calling_drive(
+        self, docs_env, monkeypatch,
+    ):
+        doc = seed_doc(docs_env, "Broken", "body\n")
+        (docs_env.dirs["docs"] / doc["id"] / "doc.md").unlink()
+        calls = self._mock_drive(monkeypatch)
+
+        resp = client(docs_env).post(
+            f"/app/api/docs/{doc['id']}/save-to-drive",
+            json={"title": "Broken"},
+        )
+        assert resp.status_code == 400
+        assert detail(resp)["error"] == "invalid_doc_files"
+        assert calls == []
+
+    def test_drive_api_error_propagates(self, docs_env, monkeypatch):
+        doc = seed_doc(docs_env, "Plan", "body\n")
+
+        class _ErrResp:
+            is_success = False
+            status_code = 403
+
+            def json(self):
+                return {"error": {"message": "Insufficient Permission"}}
+
+        self._mock_drive(monkeypatch, response=_ErrResp())
+        resp = client(docs_env).post(
+            f"/app/api/docs/{doc['id']}/save-to-drive",
+            json={"title": "Plan"},
+        )
+        assert resp.status_code == 403
+        assert resp.json()["detail"] == "Insufficient Permission"
+
+    def test_drive_non_json_error_falls_back(self, docs_env, monkeypatch):
+        doc = seed_doc(docs_env, "Plan", "body\n")
+
+        class _BadGatewayResp:
+            is_success = False
+            status_code = 502
+
+            def json(self):
+                raise ValueError("not json")
+
+        self._mock_drive(monkeypatch, response=_BadGatewayResp())
+        resp = client(docs_env).post(
+            f"/app/api/docs/{doc['id']}/save-to-drive",
+            json={"title": "Plan"},
+        )
+        assert resp.status_code == 502
+        assert resp.json()["detail"] == "Drive API error"
+
+    def test_missing_google_auth_propagates_401(self, docs_env, monkeypatch):
+        from fastapi import HTTPException
+
+        doc = seed_doc(docs_env, "Plan", "body\n")
+        self._mock_drive(
+            monkeypatch,
+            exc=HTTPException(
+                status_code=401,
+                detail={
+                    "error": "google_services_auth_required",
+                    "message": "Google services authorization required.",
+                },
+            ),
+        )
+        resp = client(docs_env).post(
+            f"/app/api/docs/{doc['id']}/save-to-drive",
+            json={"title": "Plan"},
+        )
+        assert resp.status_code == 401
+        assert detail(resp)["error"] == "google_services_auth_required"
+
+    def test_embeds_referenced_assets_as_docx_and_excludes_unreferenced(
+        self, docs_env, monkeypatch,
+    ):
+        from PIL import Image
+        from chat.google_doc_export import DOCX_CONTENT_TYPE
+
+        buf = io.BytesIO()
+        Image.new("RGB", (120, 60), (20, 90, 200)).save(buf, format="PNG")
+        real_png = buf.getvalue()
+        buf2 = io.BytesIO()
+        Image.new("RGB", (80, 80), (200, 30, 30)).save(buf2, format="PNG")
+        secret_png = buf2.getvalue()
+
+        doc = seed_doc(
+            docs_env,
+            "Visual Brief",
+            "# Visual Brief\n\n![Main Chart](assets/chart.png)\n",
+            shares=[("bob", "read")],
+        )
+        files.add_asset(doc["id"], "chart.png", real_png)
+        files.add_asset(doc["id"], "removed.png", secret_png)
+        calls = self._mock_drive(monkeypatch)
+
+        resp = client(docs_env, "bob").post(
+            f"/app/api/docs/{doc['id']}/save-to-drive",
+            json={"title": "Visual Brief"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert len(calls) == 1
+        raw_body = calls[0]["content"]
+        assert DOCX_CONTENT_TYPE.encode("utf-8") in raw_body
+
+        # Extract the second multipart part (the .docx ZIP bytes).
+        ct_header = calls[0]["headers"]["Content-Type"]
+        boundary = ct_header.split("boundary=")[1].encode("utf-8")
+        parts = raw_body.split(b"--" + boundary)
+        media_part = parts[2]
+        docx_bytes = media_part.split(b"\r\n\r\n", 1)[1].rstrip(b"\r\n")
+
+        with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+            media = [n for n in zf.namelist() if n.startswith("word/media/")]
+            assert media == ["word/media/image1.png"]
+            assert zf.read("word/media/image1.png") == real_png
+            assert secret_png not in docx_bytes
+            assert b"Visual Brief" in zf.read("word/document.xml")
+
+    def test_traversal_image_ref_never_loads_outside_assets(
+        self, docs_env, monkeypatch,
+    ):
+        from chat.google_doc_export import MARKDOWN_CONTENT_TYPE
+
+        doc = seed_doc(
+            docs_env,
+            "Traversal",
+            "# Test\n\n![bad](assets/../doc.md)\n![bad2](../other.png)\n",
+        )
+        calls = self._mock_drive(monkeypatch)
+        resp = client(docs_env).post(
+            f"/app/api/docs/{doc['id']}/save-to-drive",
+            json={"title": "Traversal"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert MARKDOWN_CONTENT_TYPE.encode("utf-8") in calls[0]["content"]
+
+    def test_oversized_embedded_images_return_400_without_calling_drive(
+        self, docs_env, monkeypatch,
+    ):
+        from PIL import Image
+        from chat import google_doc_export as gde
+
+        buf = io.BytesIO()
+        Image.new("RGB", (60, 60), (0, 128, 0)).save(buf, format="PNG")
+        real_png = buf.getvalue()
+        monkeypatch.setattr(gde, "MAX_EMBEDDED_IMAGES_BYTES", len(real_png) - 1)
+
+        doc = seed_doc(docs_env, "Huge", "![big](assets/big.png)\n")
+        files.add_asset(doc["id"], "big.png", real_png)
+        calls = self._mock_drive(monkeypatch)
+
+        resp = client(docs_env).post(
+            f"/app/api/docs/{doc['id']}/save-to-drive",
+            json={"title": "Huge"},
+        )
+        assert resp.status_code == 400
+        assert detail(resp)["error"] == "payload_too_large"
+        assert calls == []
+
+
+# ---------------------------------------------------------------------------
 # Delete
 # ---------------------------------------------------------------------------
 

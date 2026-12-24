@@ -94,7 +94,11 @@ from chat.docs import service as doc_service
 from chat.docs import ui_writes
 from chat.docs.access import DocAccess, effective_share, resolve_doc_access
 from chat.docs.constants import doc_not_found_message
-from chat.file_routes import _INLINE_IMAGE_MIMES
+from chat.file_routes import _INLINE_IMAGE_MIMES, upload_to_google_doc
+from chat.google_doc_export import (
+    ExportPayloadTooLargeError,
+    prepare_google_doc_payload,
+)
 from db.project_store import get_project
 from db import action_request_store, doc_store, user_store
 
@@ -144,6 +148,10 @@ class UpdateDocRequest(BaseModel):
 
 class SetDocModeRequest(BaseModel):
     mode: Optional[str] = None
+
+
+class SaveDocToDriveRequest(BaseModel):
+    title: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -991,6 +999,64 @@ async def download_ui_doc(
         headers={"Content-Disposition": disposition},
         background=BackgroundTask(os.unlink, zip_path),
     )
+
+
+def _prepare_doc_google_doc(doc_id: str) -> tuple[bytes, str]:
+    """Read ``doc.md`` and any referenced ``assets/<name>`` images under the
+    per-doc lock so the body and its embedded images come from one snapshot.
+
+    Only assets referenced by ``doc.md`` are ever read, so read-only share
+    recipients cannot pull unreferenced images.
+    """
+    with doc_files.doc_lock(doc_id):
+        content = doc_files.read_body(doc_id)
+
+        def _load_asset(src: str) -> Optional[bytes]:
+            cleaned = src.split("#", 1)[0].split("?", 1)[0].strip()
+            if cleaned.startswith("./"):
+                cleaned = cleaned[2:]
+            if not cleaned.startswith("assets/"):
+                return None
+            name = cleaned[len("assets/"):]
+            if not name or "/" in name or "\\" in name:
+                return None
+            try:
+                return doc_files.read_asset(doc_id, name)
+            except (doc_files.DocFileError, OSError):
+                return None
+
+        return prepare_google_doc_payload(content, _load_asset)
+
+
+@router.post("/docs/{doc_id}/save-to-drive")
+async def save_ui_doc_to_drive(
+    doc_id: str,
+    body: Optional[SaveDocToDriveRequest] = None,
+    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+):
+    """Upload a Quest Doc (with any referenced embedded images) to Google Drive
+    as a Google Doc.
+
+    Available to any viewer who can read the doc (owner, write share or
+    read share); missing or hidden docs return 404 ``doc_not_found`` before
+    reading files or calling Drive. ``title`` defaults to the doc's own
+    title when omitted; an explicit blank title is 400 ``invalid_title``.
+    Docs without local images upload as ``text/markdown``; docs referencing
+    embedded ``assets/<name>`` images are packaged as a ``.docx`` with the
+    images embedded privately. Returns ``{id, name, url}``.
+    """
+    doc, _access = await _get_doc_for_ui(user, doc_id)
+    raw_title = body.title if body is not None else None
+    title = doc["title"] if raw_title is None else raw_title.strip()
+    if not title:
+        raise _http_error(400, "invalid_title", "Document name cannot be empty.")
+    try:
+        payload, content_type = await _doc_files_call(
+            _prepare_doc_google_doc, doc["id"],
+        )
+    except ExportPayloadTooLargeError as exc:
+        raise _http_error(400, "payload_too_large", str(exc))
+    return await upload_to_google_doc(user, title, payload, content_type)
 
 
 @router.delete("/docs/{doc_id}")

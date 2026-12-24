@@ -1,0 +1,167 @@
+/* Shared Save to Google Drive dialog (SaveToDriveDialog).
+ * Drawn with design tokens so both colour schemes and every theme follow.
+ * z-index sits above FileViewerModal (1000) so it layers cleanly when opened
+ * from inside the workspace file viewer as well as standalone from Quest Docs. */
+
+.save-to-drive-overlay {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+  z-index: 1100;
+  animation: save-to-drive-fade 0.15s ease-out;
+}
+
+.save-to-drive-dialog {
+  background-color: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 1.25rem 1.5rem;
+  width: 420px;
+  max-width: 100%;
+  box-sizing: border-box;
+  box-shadow: var(--shadow-card);
+  color: var(--text);
+  animation: save-to-drive-rise 0.15s ease-out;
+}
+
+@keyframes save-to-drive-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes save-to-drive-rise {
+  from { transform: translateY(8px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+.save-to-drive-title {
+  margin: 0 0 1rem;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.save-to-drive-label {
+  display: block;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  margin-bottom: 0.375rem;
+}
+
+.save-to-drive-input {
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background-color: var(--hover);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.875rem;
+  outline: none;
+  box-sizing: border-box;
+  transition: border-color 0.15s;
+}
+
+.save-to-drive-input:focus {
+  border-color: var(--accent);
+}
+
+.save-to-drive-input:disabled {
+  opacity: 0.6;
+}
+
+.save-to-drive-note {
+  margin: 0.5rem 0 0;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.save-to-drive-error {
+  margin-top: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid rgba(255, 107, 107, 0.3);
+  border-radius: 6px;
+  background-color: rgba(255, 107, 107, 0.1);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: #ff6b6b;
+}
+
+.save-to-drive-success {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  font-size: 0.875rem;
+  color: var(--text);
+}
+
+.save-to-drive-link {
+  color: var(--accent-text);
+  text-decoration: none;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.save-to-drive-link:hover {
+  text-decoration: underline;
+  color: var(--accent);
+}
+
+.save-to-drive-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1.25rem;
+}
+
+.save-to-drive-btn {
+  padding: 0.5rem 1rem;
+  border-radius: 8px;
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s, opacity 0.15s;
+}
+
+.save-to-drive-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.save-to-drive-btn-primary {
+  border: 1px solid transparent;
+  background-color: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.save-to-drive-btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+}
+
+.save-to-drive-btn-secondary {
+  border: 1px solid var(--border-strong);
+  background: none;
+  color: var(--text-secondary);
+}
+
+.save-to-drive-btn-secondary:hover:not(:disabled) {
+  background-color: var(--hover);
+  color: var(--text);
+}
+
+@media (prefers-color-scheme: light) {
+  .save-to-drive-error {
+    border-color: rgba(211, 47, 47, 0.3);
+    background-color: rgba(211, 47, 47, 0.05);
+    color: #d32f2f;
+  }
+}

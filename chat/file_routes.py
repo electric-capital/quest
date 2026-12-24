@@ -13,10 +13,11 @@ import asyncio
 import json
 import logging
 import os
+import posixpath
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import httpx
 from fastapi import HTTPException, Depends, APIRouter, UploadFile, File, Query, Form
@@ -48,6 +49,11 @@ from chat.file_storage import (
     is_scratch_source,
 )
 from config.limits import max_upload_bytes
+from chat.google_doc_export import (
+    ExportPayloadTooLargeError,
+    MARKDOWN_CONTENT_TYPE,
+    prepare_google_doc_payload,
+)
 from chat.image_sanitizer import ImageSanitizeError, sanitize_image
 from auth.google_credentials import make_authenticated_request
 
@@ -387,21 +393,22 @@ class SaveToDriveRequest(BaseModel):
     title: str
 
 
-async def _save_to_drive(root: Path, body: SaveToDriveRequest, user: dict) -> dict:
-    """Upload a markdown file to Google Drive as a Google Doc.
+async def upload_to_google_doc(
+    user: dict,
+    title: str,
+    payload: bytes,
+    content_type: str = MARKDOWN_CONTENT_TYPE,
+) -> dict:
+    """Upload a document payload (markdown or DOCX) to Google Drive as a Google Doc.
 
-    Reads the raw markdown from ``root`` and uploads it to Google Drive,
-    which natively converts markdown to a Google Document. Returns
-    ``{id, name, url}`` of the created Doc.
+    Shared by the workspace file browser's ``/files/save-to-drive`` routes
+    and Quest Docs' ``/docs/{doc_id}/save-to-drive`` route. Drive converts
+    the uploaded bytes (tagged with ``content_type``) into a native Google
+    Document. Returns ``{id, name, url}`` of the created Doc.
     """
-    with _file_errors():
-        content, filename, size = get_file_content(root, body.path)
-
-    # Upload markdown to Google Drive via multipart upload.
-    # Drive natively converts markdown to Google Docs format on import.
-    boundary = "----quest_doc_import_boundary"
+    boundary = f"----quest_doc_import_{uuid.uuid4().hex}"
     metadata = json.dumps({
-        "name": body.title,
+        "name": title,
         "mimeType": "application/vnd.google-apps.document",
     })
     multipart_body = (
@@ -409,36 +416,84 @@ async def _save_to_drive(root: Path, body: SaveToDriveRequest, user: dict) -> di
         f"Content-Type: application/json; charset=UTF-8\r\n\r\n"
         f"{metadata}\r\n"
         f"--{boundary}\r\n"
-        f"Content-Type: text/markdown; charset=UTF-8\r\n\r\n"
-        f"{content}\r\n"
-        f"--{boundary}--"
-    )
+        f"Content-Type: {content_type}\r\n\r\n"
+    ).encode("utf-8") + payload + f"\r\n--{boundary}--".encode("utf-8")
 
     url = f"{DRIVE_UPLOAD_BASE}/files?uploadType=multipart"
 
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(timeout=120.0) as client:
         response = await make_authenticated_request(
             client,
             user,
             "POST",
             url,
-            content=multipart_body.encode("utf-8"),
+            content=multipart_body,
             headers={"Content-Type": f"multipart/related; boundary={boundary}"},
         )
 
-    data = response.json()
+    try:
+        data = response.json()
+    except ValueError:
+        data = {}
 
     if not response.is_success:
-        error_msg = data.get("error", {}).get("message", "Drive API error")
+        error_msg = (
+            data.get("error", {}).get("message")
+            if isinstance(data, dict) and isinstance(data.get("error"), dict)
+            else None
+        ) or "Drive API error"
         raise HTTPException(status_code=response.status_code, detail=error_msg)
 
-    doc_id = data.get("id", "")
-    doc_name = data.get("name", body.title)
+    doc_id = data.get("id", "") if isinstance(data, dict) else ""
+    doc_name = data.get("name", title) if isinstance(data, dict) else title
     return {
         "id": doc_id,
         "name": doc_name,
         "url": f"https://docs.google.com/document/d/{doc_id}/edit",
     }
+
+
+def _prepare_workspace_google_doc(root: Path, rel_path: str) -> tuple[bytes, str]:
+    """Read a workspace markdown file and embed any referenced local images."""
+    content, _filename, _size = get_file_content(root, rel_path)
+    parent_dir = PurePosixPath(rel_path.lstrip("/")).parent
+
+    def _load_image(src: str) -> Optional[bytes]:
+        cleaned = src.split("#", 1)[0].split("?", 1)[0].strip()
+        if not cleaned:
+            return None
+        candidate = (
+            cleaned.lstrip("/")
+            if cleaned.startswith("/")
+            else str(parent_dir / cleaned)
+        )
+        normalized = posixpath.normpath(candidate)
+        if normalized in (".", "") or normalized == ".." or normalized.startswith("../"):
+            return None
+        try:
+            data, _name = read_file_bytes(root, normalized)
+            return data
+        except (ValueError, FileNotFoundError, OSError):
+            return None
+
+    return prepare_google_doc_payload(content, _load_image)
+
+
+async def _save_to_drive(root: Path, body: SaveToDriveRequest, user: dict) -> dict:
+    """Upload a workspace markdown file (with any referenced local images) to
+    Google Drive as a Google Doc. Returns ``{id, name, url}``."""
+    with _file_errors():
+        try:
+            payload, content_type = await asyncio.to_thread(
+                _prepare_workspace_google_doc, root, body.path,
+            )
+        except ExportPayloadTooLargeError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"error": "payload_too_large", "message": str(exc)},
+            )
+
+    return await upload_to_google_doc(user, body.title, payload, content_type)
 
 
 # Create APIRouter for file endpoints

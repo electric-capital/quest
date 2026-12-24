@@ -203,6 +203,48 @@ class TestProjectRoutes:
         assert sent["user"]["id"] == 1
         assert sent["user"]["email"] == "a@example.test"
 
+    def test_save_to_drive_embeds_workspace_images_as_docx(self, env, monkeypatch):
+        import io
+        import zipfile
+        from PIL import Image
+        from chat.google_doc_export import DOCX_CONTENT_TYPE
+
+        buf = io.BytesIO()
+        Image.new("RGB", (100, 50), (10, 140, 90)).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+        (env["proj_root"] / "charts").mkdir()
+        (env["proj_root"] / "charts" / "plot.png").write_bytes(png_bytes)
+        (env["proj_root"] / "report.md").write_text(
+            "# Report\n\n![Plot](charts/plot.png)\n", encoding="utf-8",
+        )
+
+        sent = {}
+
+        class _Resp:
+            is_success = True
+
+            def json(self):
+                return {"id": "doc2", "name": "Report"}
+
+        async def fake_request(client, user, method, url, content=None, headers=None):
+            sent["body"] = content
+            sent["headers"] = headers
+            return _Resp()
+
+        monkeypatch.setattr(file_routes, "make_authenticated_request", fake_request)
+        r = env["client"].post(
+            "/app/api/projects/p1/files/save-to-drive",
+            json={"path": "report.md", "title": "Report"},
+        )
+        assert r.status_code == 200, r.text
+        assert DOCX_CONTENT_TYPE.encode("utf-8") in sent["body"]
+        boundary = sent["headers"]["Content-Type"].split("boundary=")[1].encode("utf-8")
+        media_part = sent["body"].split(b"--" + boundary)[2]
+        docx_bytes = media_part.split(b"\r\n\r\n", 1)[1].rstrip(b"\r\n")
+        with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+            assert zf.read("word/media/image1.png") == png_bytes
+
     @pytest.mark.parametrize("pid", ["p2", "missing", "..", "p1%2F..%2Fp2"])
     def test_ownership_404(self, env, pid, monkeypatch):
         async def no_drive(*a, **kw):
