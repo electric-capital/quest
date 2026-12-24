@@ -6,15 +6,15 @@
  * and markdown references into another space such as `autoproject://`).
  */
 
-import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { RichMarkdown } from './RichMarkdown';
-import { errorMessage } from '../utils/errorMessage';
 import { fetchFileContent, fileDownloadUrl, saveFileToDrive, type FileSource } from '../api/fileApi';
 import { JsonTreeViewer } from './JsonTreeViewer';
 import { markdownComponents, MarkdownWorkspaceContext, type MarkdownWorkspaceContextValue } from './Message';
 import { parseCsv } from '../utils/csv';
 import { LazyBoundary, lazyNamed } from './LazyBoundary';
 import { ModalShell } from './ModalShell';
+import { SaveToDriveDialog } from './SaveToDriveDialog';
 import { VideoPlayer } from './VideoPlayer';
 import { formatVideoInfo, type VideoInfo } from '../utils/videoInfo';
 import './FileViewerModal.css';
@@ -114,11 +114,6 @@ export function FileViewerModal({ isOpen, source: sourceProp, conversationId, fi
 
   // Save to Google Drive dialog state
   const [saveToDriveOpen, setSaveToDriveOpen] = useState(false);
-  const [docName, setDocName] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
-  const docNameInputRef = useRef<HTMLInputElement>(null);
 
   // Fetch file content when modal opens
   useEffect(() => {
@@ -299,53 +294,17 @@ export function FileViewerModal({ isOpen, source: sourceProp, conversationId, fi
   }, []);
 
   const handleOpenSaveToDrive = useCallback(() => {
-    setDocName(computeDefaultDocName(fileName));
-    setSaveError(null);
-    setSaveSuccess(null);
     setSaveToDriveOpen(true);
-    // Auto-select the input text after the dialog renders
-    setTimeout(() => {
-      docNameInputRef.current?.select();
-    }, 0);
-  }, [fileName]);
+  }, []);
 
   const handleCloseSaveToDrive = useCallback(() => {
-    if (!saving) {
-      setSaveToDriveOpen(false);
-      setSaveError(null);
-      setSaveSuccess(null);
-    }
-  }, [saving]);
+    setSaveToDriveOpen(false);
+  }, []);
 
-  const handleSaveToDrive = useCallback(async () => {
-    if (!docName.trim()) {
-      setSaveError('Document name cannot be empty');
-      return;
-    }
-    setSaving(true);
-    setSaveError(null);
-    try {
-      const result = await saveFileToDrive(source, filePath, docName.trim());
-      setSaveSuccess(result.url);
-    } catch (err) {
-      setSaveError(errorMessage(err, 'Failed to save to Google Drive'));
-    } finally {
-      setSaving(false);
-    }
-  }, [source, filePath, docName]);
-
-  // Handle Escape in save-to-drive dialog (prevent it from closing the main modal)
-  useEffect(() => {
-    if (!saveToDriveOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        handleCloseSaveToDrive();
-      }
-    };
-    document.addEventListener('keydown', handleKeyDown, true);
-    return () => document.removeEventListener('keydown', handleKeyDown, true);
-  }, [saveToDriveOpen, handleCloseSaveToDrive]);
+  const handleSaveToDrive = useCallback(
+    (title: string) => saveFileToDrive(source, filePath, title),
+    [source, filePath],
+  );
 
   // Shared error state: a descriptive message plus a Download affordance so the
   // "use Download" guidance (e.g. for oversized files) is directly actionable.
@@ -577,57 +536,12 @@ export function FileViewerModal({ isOpen, source: sourceProp, conversationId, fi
           </>
         )}
       </div>
-      {saveToDriveOpen && (
-        <div className="save-to-drive-overlay" onClick={(e) => { if (e.target === e.currentTarget) handleCloseSaveToDrive(); }}>
-          <div className="save-to-drive-dialog">
-            <h3 className="save-to-drive-title">Save to Google Drive</h3>
-            {saveSuccess ? (
-              <div className="save-to-drive-success">
-                <span>Saved successfully!</span>
-                <a href={saveSuccess} target="_blank" rel="noopener noreferrer" className="save-to-drive-link">
-                  Open in Google Docs
-                </a>
-                <div className="save-to-drive-actions">
-                  <button className="save-to-drive-btn save-to-drive-btn-secondary" onClick={handleCloseSaveToDrive}>
-                    Close
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <>
-                <label className="save-to-drive-label">Document name</label>
-                <input
-                  ref={docNameInputRef}
-                  className="save-to-drive-input"
-                  type="text"
-                  value={docName}
-                  onChange={(e) => setDocName(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && !saving) handleSaveToDrive(); }}
-                  disabled={saving}
-                  autoFocus
-                />
-                {saveError && <div className="save-to-drive-error">{saveError}</div>}
-                <div className="save-to-drive-actions">
-                  <button
-                    className="save-to-drive-btn save-to-drive-btn-secondary"
-                    onClick={handleCloseSaveToDrive}
-                    disabled={saving}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    className="save-to-drive-btn save-to-drive-btn-primary"
-                    onClick={handleSaveToDrive}
-                    disabled={saving}
-                  >
-                    {saving ? 'Saving...' : 'Save'}
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      )}
+      <SaveToDriveDialog
+        isOpen={isOpen && saveToDriveOpen}
+        defaultName={computeDefaultDocName(fileName)}
+        onSave={handleSaveToDrive}
+        onClose={handleCloseSaveToDrive}
+      />
     </ModalShell>
   );
 }

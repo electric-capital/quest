@@ -387,21 +387,18 @@ class SaveToDriveRequest(BaseModel):
     title: str
 
 
-async def _save_to_drive(root: Path, body: SaveToDriveRequest, user: dict) -> dict:
-    """Upload a markdown file to Google Drive as a Google Doc.
+async def upload_markdown_to_google_doc(user: dict, title: str, content: str) -> dict:
+    """Upload raw markdown to Google Drive, converting it to a Google Doc.
 
-    Reads the raw markdown from ``root`` and uploads it to Google Drive,
-    which natively converts markdown to a Google Document. Returns
+    Shared by the workspace file browser's ``/files/save-to-drive`` routes
+    and Quest Docs' ``/docs/{doc_id}/save-to-drive`` route. Returns
     ``{id, name, url}`` of the created Doc.
     """
-    with _file_errors():
-        content, filename, size = get_file_content(root, body.path)
-
     # Upload markdown to Google Drive via multipart upload.
     # Drive natively converts markdown to Google Docs format on import.
-    boundary = "----quest_doc_import_boundary"
+    boundary = f"----quest_doc_import_{uuid.uuid4().hex}"
     metadata = json.dumps({
-        "name": body.title,
+        "name": title,
         "mimeType": "application/vnd.google-apps.document",
     })
     multipart_body = (
@@ -426,19 +423,39 @@ async def _save_to_drive(root: Path, body: SaveToDriveRequest, user: dict) -> di
             headers={"Content-Type": f"multipart/related; boundary={boundary}"},
         )
 
-    data = response.json()
+    try:
+        data = response.json()
+    except ValueError:
+        data = {}
 
     if not response.is_success:
-        error_msg = data.get("error", {}).get("message", "Drive API error")
+        error_msg = (
+            data.get("error", {}).get("message")
+            if isinstance(data, dict) and isinstance(data.get("error"), dict)
+            else None
+        ) or "Drive API error"
         raise HTTPException(status_code=response.status_code, detail=error_msg)
 
-    doc_id = data.get("id", "")
-    doc_name = data.get("name", body.title)
+    doc_id = data.get("id", "") if isinstance(data, dict) else ""
+    doc_name = data.get("name", title) if isinstance(data, dict) else title
     return {
         "id": doc_id,
         "name": doc_name,
         "url": f"https://docs.google.com/document/d/{doc_id}/edit",
     }
+
+
+async def _save_to_drive(root: Path, body: SaveToDriveRequest, user: dict) -> dict:
+    """Upload a markdown file to Google Drive as a Google Doc.
+
+    Reads the raw markdown from ``root`` and uploads it to Google Drive,
+    which natively converts markdown to a Google Document. Returns
+    ``{id, name, url}`` of the created Doc.
+    """
+    with _file_errors():
+        content, filename, size = get_file_content(root, body.path)
+
+    return await upload_markdown_to_google_doc(user, body.title, content)
 
 
 # Create APIRouter for file endpoints

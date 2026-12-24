@@ -10,8 +10,9 @@
  * flips the doc's `require_approval` switch through the rename endpoint, so
  * every change a conversation proposes goes through a write_doc approval
  * card even on an unshared doc; the menu stays open so the new state is
- * visible), the two downloads (always), Delete (can_delete, behind a
- * confirm). There is no mode switch: user docs are always private and a
+ * visible), the two downloads and Save to Google Drive (always), Delete
+ * (can_delete, behind a confirm). There is no mode switch: user docs are
+ * always private and a
  * project or AutoProject doc takes that parent's mode
  * (`access.can_switch_mode` is always false).
  *
@@ -42,6 +43,7 @@ import {
   FileArchive,
   FileDown,
   FilePen,
+  FileUp,
   Folder,
   History,
   Pencil,
@@ -55,6 +57,7 @@ import {
   deleteDoc,
   docDownloadUrl,
   isStaleUpdateError,
+  saveDocToDrive,
   staleUpdateCurrent,
   updateDoc,
 } from '../../api/docsApi';
@@ -67,6 +70,7 @@ import { autoprojectPath } from '../../utils/autoprojectsRoute';
 import { docsListPath } from '../../utils/docsRoute';
 import { DocConfirmDialog } from './DocConfirmDialog';
 import { DocModeBadge } from './DocModeBadge';
+import { SaveToDriveDialog } from '../SaveToDriveDialog';
 import './DocHeader.css';
 
 /** Server cap on a doc title (chat/docs/constants.py DOC_TITLE_MAX_LEN). */
@@ -152,6 +156,7 @@ export function DocHeader({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [saveToDriveOpen, setSaveToDriveOpen] = useState(false);
   const [approvalSaving, setApprovalSaving] = useState(false);
 
   // A doc shared from someone else's project: that project is not in the
@@ -266,6 +271,17 @@ export function DocHeader({
       setApprovalSaving(false);
     }
   }, [approvalSaving, canRequireApproval, doc.id, doc.require_approval, onRowApplied, showNotice]);
+
+  const openSaveToDrive = useCallback(() => {
+    setMenuOpen(false);
+    setNotice(null);
+    setSaveToDriveOpen(true);
+  }, []);
+
+  const handleSaveToDrive = useCallback(
+    (title: string) => saveDocToDrive(doc.id, title),
+    [doc.id],
+  );
 
   const openDelete = useCallback(() => {
     if (!canDelete) return;
@@ -421,7 +437,29 @@ export function DocHeader({
                   <FileArchive size={16} className="doc-header-menu-icon" />
                   <span>Download with images (.zip)</span>
                 </a>
-                {canDelete && (
+                <button
+                  type="button"
+                  className="doc-header-menu-item"
+                  role="menuitem"
+                  onClick={openSaveToDrive}
+                  title="Save to Google Drive as a Google Doc"
+                >
+                  <FileUp size={16} className="doc-header-menu-icon" />
+                  <span>Save to Google Drive</span>
+                </button>
+                <SaveToDriveDialog
+        isOpen={saveToDriveOpen}
+        defaultName={doc.title}
+        note={
+          doc.assets.length > 0
+            ? 'Embedded images are not included when saving to Google Docs.'
+            : undefined
+        }
+        onSave={handleSaveToDrive}
+        onClose={() => setSaveToDriveOpen(false)}
+      />
+
+      {canDelete && (
                   <>
                     <div className="doc-header-menu-separator" role="separator" />
                     <button
@@ -554,6 +592,18 @@ export function DocHeader({
           {notice.text}
         </div>
       )}
+
+      <SaveToDriveDialog
+        isOpen={saveToDriveOpen}
+        defaultName={doc.title}
+        note={
+          doc.assets.length > 0
+            ? 'Embedded images are not included when saving to Google Docs.'
+            : undefined
+        }
+        onSave={handleSaveToDrive}
+        onClose={() => setSaveToDriveOpen(false)}
+      />
 
       {canDelete && (
         <DocConfirmDialog

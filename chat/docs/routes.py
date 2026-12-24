@@ -94,7 +94,7 @@ from chat.docs import service as doc_service
 from chat.docs import ui_writes
 from chat.docs.access import DocAccess, effective_share, resolve_doc_access
 from chat.docs.constants import doc_not_found_message
-from chat.file_routes import _INLINE_IMAGE_MIMES
+from chat.file_routes import _INLINE_IMAGE_MIMES, upload_markdown_to_google_doc
 from db.project_store import get_project
 from db import action_request_store, doc_store, user_store
 
@@ -144,6 +144,10 @@ class UpdateDocRequest(BaseModel):
 
 class SetDocModeRequest(BaseModel):
     mode: Optional[str] = None
+
+
+class SaveDocToDriveRequest(BaseModel):
+    title: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -991,6 +995,30 @@ async def download_ui_doc(
         headers={"Content-Disposition": disposition},
         background=BackgroundTask(os.unlink, zip_path),
     )
+
+
+@router.post("/docs/{doc_id}/save-to-drive")
+async def save_ui_doc_to_drive(
+    doc_id: str,
+    body: Optional[SaveDocToDriveRequest] = None,
+    user: dict = Depends(get_current_user_cookie_or_apikey_checked),
+):
+    """Upload a Quest Doc's markdown body to Google Drive as a Google Doc.
+
+    Available to any viewer who can read the doc (owner, write share or
+    read share); missing or hidden docs return 404 ``doc_not_found`` before
+    reading files or calling Drive. ``title`` defaults to the doc's own
+    title when omitted; an explicit blank title is 400 ``invalid_title``.
+    Embedded images are not uploaded (Drive's markdown import takes only
+    ``doc.md``). Returns ``{id, name, url}``.
+    """
+    doc, _access = await _get_doc_for_ui(user, doc_id)
+    raw_title = body.title if body is not None else None
+    title = doc["title"] if raw_title is None else raw_title.strip()
+    if not title:
+        raise _http_error(400, "invalid_title", "Document name cannot be empty.")
+    content = await _doc_files_call(doc_files.read_body, doc["id"])
+    return await upload_markdown_to_google_doc(user, title, content)
 
 
 @router.delete("/docs/{doc_id}")

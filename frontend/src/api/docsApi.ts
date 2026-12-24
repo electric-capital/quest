@@ -139,6 +139,17 @@ export function deleteDoc(id: string): Promise<{ deleted: boolean }> {
   return apiDelete(docEndpoint(id));
 }
 
+/**
+ * Upload a Quest Doc's markdown body to Google Drive as a Google Doc.
+ * Returns the created document's id, name and editor URL.
+ */
+export function saveDocToDrive(
+  id: string,
+  title: string,
+): Promise<{ id: string; name: string; url: string }> {
+  return apiPost(`${docEndpoint(id)}/save-to-drive`, { body: { title } });
+}
+
 // --- Sharing (owner only) --------------------------------------------------
 
 /**
