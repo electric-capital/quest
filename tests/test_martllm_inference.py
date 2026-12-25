@@ -180,12 +180,12 @@ def fake_urlopen(monkeypatch):
 def test_fetch_catalog_filters_sorts_and_dedupes(fake_urlopen):
     fake_urlopen["payload"] = {"object": "list", "data": [
         _raw("z-ai/glm-5.3-flash"),
-        _raw("anthropic/claude-sonnet-5"),
-        _raw("anthropic/claude-sonnet-5"),
+        _raw("deepseek/deepseek-v4.1-flash"),
+        _raw("deepseek/deepseek-v4.1-flash"),
         _raw("vendor/offline", available=False),
         "garbage",
     ]}
-    assert [m["id"] for m in ub.fetch_catalog()] == ["anthropic/claude-sonnet-5", "z-ai/glm-5.3-flash"]
+    assert [m["id"] for m in ub.fetch_catalog()] == ["deepseek/deepseek-v4.1-flash", "z-ai/glm-5.3-flash"]
     request = fake_urlopen["seen"][0]
     assert request.full_url == ub.CATALOG_URL == f"{MARTLLM_URL}/models"
     assert not request.has_header("Authorization")
